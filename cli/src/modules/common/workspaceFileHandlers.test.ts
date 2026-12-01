@@ -103,7 +103,8 @@ describe('workspace file RPC handlers', () => {
         })
     })
 
-    it('rejects oversized and non-regular files before reading them', async () => {
+    it('rejects oversized (>10 MiB) and non-regular files before reading them', async () => {
+        expect(MAX_WORKSPACE_FILE_BYTES).toBe(10 * 1024 * 1024)
         const oversizedPath = join(rootDir, 'oversized.bin')
         await writeFile(oversizedPath, '')
         await truncate(oversizedPath, MAX_WORKSPACE_FILE_BYTES + 1)
@@ -112,7 +113,13 @@ describe('workspace file RPC handlers', () => {
             cwd: rootDir,
             path: 'oversized.bin',
         })
-        expect(oversized).toEqual({ success: false, error: 'File is too large to display inline' })
+        expect(oversized).toEqual({
+            success: false,
+            error: 'File is too large to display inline',
+            code: 'file_too_large',
+            size: MAX_WORKSPACE_FILE_BYTES + 1,
+            maxBytes: MAX_WORKSPACE_FILE_BYTES,
+        })
 
         const directoryPath = join(rootDir, 'not-a-file')
         await mkdir(directoryPath)
@@ -120,7 +127,7 @@ describe('workspace file RPC handlers', () => {
             cwd: rootDir,
             path: 'not-a-file',
         })
-        expect(directory).toEqual({ success: false, error: 'Path is not a regular file' })
+        expect(directory).toEqual({ success: false, error: 'Path is not a regular file', code: 'not_regular_file' })
 
         if (process.platform !== 'win32') {
             const fifoPath = join(rootDir, 'named-pipe')
@@ -129,7 +136,7 @@ describe('workspace file RPC handlers', () => {
                 cwd: rootDir,
                 path: 'named-pipe',
             })
-            expect(fifo).toEqual({ success: false, error: 'Path is not a regular file' })
+            expect(fifo).toEqual({ success: false, error: 'Path is not a regular file', code: 'not_regular_file' })
         }
     })
 
@@ -187,7 +194,7 @@ describe('workspace file RPC handlers', () => {
                 cwd: outsideDir,
                 path: 'secret.txt',
             })
-            expect(result).toEqual({ success: false, error: 'Path is outside workspace roots' })
+            expect(result).toEqual({ success: false, error: 'Path is outside workspace roots', code: 'outside_workspace' })
         } finally {
             await rm(outsideDir, { recursive: true, force: true })
         }
@@ -203,7 +210,7 @@ describe('workspace file RPC handlers', () => {
                 cwd: rootDir,
                 path: `../${outsideFile.split(/[\\/]/).pop()}`,
             })
-            expect(result).toEqual({ success: false, error: 'Path is outside the session workspace' })
+            expect(result).toEqual({ success: false, error: 'Path is outside the session workspace', code: 'outside_workspace' })
         } finally {
             await rm(outsideFile, { force: true })
         }

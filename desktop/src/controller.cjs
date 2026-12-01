@@ -18,13 +18,18 @@ class Controller {
         this.resources = resources; this.home = home; this.backend = backend; this.config = loadConfig(home);
         this.managerToken = require('node:crypto').randomBytes(32).toString('hex');
         this.hub = null; this.runner = null; this.origin = ''; this.publicUrl = ''; this.token = ensureToken(home);
-        this.phase = 'stopped'; this.error = ''; this.logs = []; this.jwt = ''; this.busy = false; this.startedAt = null;
+        this.phase = 'stopped'; this.error = ''; this.logs = []; this.jwt = ''; this.busy = false; this.reloadingRunner = false; this.startedAt = null;
         this.port = readJson(path.join(home, 'connection.json'), {}).port;
         if (this.port !== undefined && (!Number.isInteger(this.port) || this.port < 1024 || this.port > 65535)) throw new Error('持久连接端口无效');
     }
     log(line) {
         // Hub pairing links/token belong only in the pairing view, never logs.
-        const clean = String(line).replaceAll(this.token, '[凭据已隐藏]').replaceAll(this.managerToken, '[管理凭据已隐藏]').replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[JWT]');
+        const clean = String(line)
+            .replaceAll(this.token, '[凭据已隐藏]')
+            .replaceAll(this.managerToken, '[管理凭据已隐藏]')
+            .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[JWT]')
+            .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [已隐藏]')
+            .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[API_KEY]');
         this.logs.push(clean); if (this.logs.length > 160) this.logs.shift();
     }
     child(args) {
@@ -102,19 +107,7 @@ class Controller {
             this.hub = this.child(['hub', this.config.relay && !this.config.publicUrl ? '--relay' : '--no-relay']);
             await this.waitFor(async () => { try { return (await fetch(this.origin + '/health', { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; } });
             this.jwt = (await this.api('/api/manager/auth', { managerToken: this.managerToken })).token;
-            const args = ['runner', 'start-sync'];
-            for (const root of this.config.workspaceRoots) args.push('--workspace-root', root);
-            this.runner = this.child(args);
-            const machine = await this.waitFor(async () => {
-                const machine = (await this.api('/api/machines')).machines.find(row => row.active);
-                if (!machine || !this.sameRoots(machine.metadata?.workspaceRoots, this.config.workspaceRoots)) return false;
-                try { return Array.isArray((await this.api(`/api/machines/${machine.id}/agent-availability`)).agents) ? machine : false; }
-                catch (error) {
-                    if (/RPC handler not registered|offline|not connected/i.test(error.message)) return false;
-                    throw error;
-                }
-            });
-            this.machineId = machine.id;
+            await this.startRunnerProcess();
             if (!this.config.projectMigrationComplete) {
                 const migration = this.config.projects.length ? await this.importProjects(this.config.projects) : { items: [] };
                 if (migration.items.some(item => item.status === 'failed')) {
@@ -130,23 +123,52 @@ class Controller {
             await this.stopProcesses(); this.error = error.message; this.phase = 'error'; throw error;
         } finally { this.busy = false; }
     }
-    async stopProcesses() {
-        this.phase = 'stopping'; this.publicUrl = '';
+    async startRunnerProcess() {
+        const args = ['runner', 'start-sync'];
+        for (const root of this.config.workspaceRoots) args.push('--workspace-root', root);
+        this.runner = this.child(args);
+        const machine = await this.waitFor(async () => {
+            const machine = (await this.api('/api/machines')).machines.find(row => row.active);
+            if (!machine || !this.sameRoots(machine.metadata?.workspaceRoots, this.config.workspaceRoots)) return false;
+            try { return Array.isArray((await this.api(`/api/machines/${machine.id}/agent-availability`)).agents) ? machine : false; }
+            catch (error) {
+                if (/RPC handler not registered|offline|not connected/i.test(error.message)) return false;
+                throw error;
+            }
+        });
+        this.machineId = machine.id;
+        return machine;
+    }
+    async stopRunnerProcess() {
+        // Detach this.runner before stopping so its expected exit does not mark the controller errored.
+        const previous = this.runner;
+        this.runner = null;
+        if (!previous || previous.exitCode !== null) return;
         // Runner's stop operation leaves agent sessions alive. A restart will
         // reconnect them; it never archives tasks or replays unresolved input.
-        if (this.runner && this.runner.exitCode === null && this.origin && this.jwt) {
+        if (this.origin && this.jwt) {
             try {
                 const stopper = this.child(['runner', 'stop']);
                 await Promise.race([new Promise(resolve => stopper.once('exit', resolve)), sleep(5000)]);
                 if (stopper.exitCode === null) stopper.kill();
             } catch { /* direct owned process cleanup below */ }
         }
-        for (const child of [this.runner, this.hub]) {
-            if (!child || child.exitCode !== null) continue;
-            const exited = new Promise(resolve => child.once('exit', resolve));
-            child.kill(); await Promise.race([exited, sleep(5000)]);
+        if (previous.exitCode === null) {
+            const exited = new Promise(resolve => previous.once('exit', resolve));
+            previous.kill();
+            await Promise.race([exited, sleep(5000)]);
         }
-        this.runner = null; this.hub = null; this.phase = 'stopped'; this.jwt = '';
+    }
+    async stopProcesses() {
+        this.phase = 'stopping'; this.publicUrl = '';
+        await this.stopRunnerProcess();
+        const hub = this.hub;
+        this.hub = null;
+        if (hub && hub.exitCode === null) {
+            const exited = new Promise(resolve => hub.once('exit', resolve));
+            hub.kill(); await Promise.race([exited, sleep(5000)]);
+        }
+        this.phase = 'stopped'; this.jwt = '';
     }
     async stop() {
         if (this.busy) throw new Error('服务操作进行中，请稍候');
@@ -160,12 +182,58 @@ class Controller {
     discover() {
         return discoverAgents(this.config);
     }
+    hubConfigChanged(previous, next) {
+        return previous.relay !== next.relay
+            || previous.relayForceTcp !== next.relayForceTcp
+            || (previous.publicUrl || '') !== (next.publicUrl || '');
+    }
+    runnerConfigChanged(previous, next) {
+        return !this.sameRoots(previous.workspaceRoots, next.workspaceRoots)
+            || JSON.stringify(previous.agents ?? {}) !== JSON.stringify(next.agents ?? {});
+    }
+    async reloadRunner(nextConfig) {
+        this.busy = true;
+        this.reloadingRunner = true;
+        this.error = '';
+        try {
+            this.config = nextConfig;
+            writeJson(path.join(this.home, 'desktop.json'), this.config);
+            this.environment = buildEnvironment(this.home, this.config, this.token, this.port);
+            this.environment.ANYHARNESS_UPDATE_DIR = path.join(this.resources, 'updates');
+            this.log('工作区或 CLI 配置已更新，正在平滑重载 Runner（Hub 保持在线不断连）...');
+            await this.stopRunnerProcess();
+            await this.startRunnerProcess();
+            this.log('Runner 平滑重载完成，新目录与环境已生效。');
+        } catch (error) {
+            this.error = error.message;
+            throw error;
+        } finally {
+            this.reloadingRunner = false;
+            this.busy = false;
+        }
+    }
     async apply(input) {
         const config = validateConfig(input);
         if (this.busy || !['running', 'stopped', 'error'].includes(this.phase)) throw new Error('连接操作进行中，请稍候');
-        const restart = this.phase === 'running';
-        await this.stop(); this.save(config);
-        if (restart) await this.start();
+        if (this.phase !== 'running') {
+            await this.stop();
+            this.save(config);
+            return { reloaded: 'saved', hubPid: null };
+        }
+        const hubRunning = Boolean(this.hub && this.hub.exitCode === null);
+        if (!hubRunning || this.hubConfigChanged(this.config, config)) {
+            await this.stop();
+            this.save(config);
+            await this.start();
+            return { reloaded: 'full', hubPid: this.hub?.pid ?? null };
+        }
+        if (this.runnerConfigChanged(this.config, config)) {
+            await this.reloadRunner(config);
+            return { reloaded: 'runner', hubPid: this.hub?.pid ?? null };
+        }
+        this.config = config;
+        writeJson(path.join(this.home, 'desktop.json'), this.config);
+        return { reloaded: 'saved', hubPid: this.hub?.pid ?? null };
     }
     async library() {
         if (this.phase !== 'running') return { sessions: [], machines: [] };
@@ -295,7 +363,7 @@ class Controller {
         });
     }
     snapshot() { return { config: this.config, phase: this.phase, error: this.error, origin: this.origin,
-        publicUrl: this.phase === 'running' ? this.publicUrl : '', linkState: this.phase !== 'running' ? 'not_started' : this.publicUrl ? (this.config.publicUrl ? 'manual_unchecked' : 'ready') : this.startedAt && Date.now() - this.startedAt > 90000 ? 'unavailable' : this.config.relay ? 'waiting' : 'not_configured', startedAt: this.startedAt, home: this.home, logs: this.logs.slice(-60) }; }
+        publicUrl: this.phase === 'running' ? this.publicUrl : '', linkState: this.phase !== 'running' ? 'not_started' : this.publicUrl ? (this.config.publicUrl ? 'manual_unchecked' : 'ready') : this.startedAt && Date.now() - this.startedAt > 90000 ? 'unavailable' : this.config.relay ? 'waiting' : 'not_configured', startedAt: this.startedAt, home: this.home, reloadingRunner: this.reloadingRunner, hubAlive: Boolean(this.hub && this.hub.exitCode === null), logs: this.logs.slice(-60) }; }
     async rotatePairing() {
         if (this.busy || this.phase !== 'stopped') throw new Error('请先停止连接服务，再更换旧共享凭据');
         // Rotate both pairing access and existing JWT signing material.

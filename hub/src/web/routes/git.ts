@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
+import { MAX_WORKSPACE_FILE_READ_BYTES } from '@hapi/protocol/apiTypes'
 import { z } from 'zod'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
@@ -19,7 +20,7 @@ const filePathSchema = z.object({
 })
 
 const boundedFileReadSchema = filePathSchema.extend({
-    maxBytes: z.coerce.number().int().min(1).max(10 * 1024 * 1024).optional()
+    maxBytes: z.coerce.number().int().min(1).optional()
 })
 
 const generatedImageSchema = z.object({
@@ -284,12 +285,46 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
         if (!parsed.success) {
             return c.json({ error: 'Invalid file path' }, 400)
         }
+        if (parsed.data.maxBytes !== undefined && parsed.data.maxBytes > MAX_WORKSPACE_FILE_READ_BYTES) {
+            return c.json({
+                success: false,
+                code: 'file_too_large',
+                maxBytes: MAX_WORKSPACE_FILE_READ_BYTES,
+                error: 'Requested file read exceeds 10 MiB limit'
+            }, 413)
+        }
 
+        const effectiveMaxBytes = parsed.data.maxBytes ?? MAX_WORKSPACE_FILE_READ_BYTES
         const result = await runRpc(() => engine.readSessionFile(
             sessionResult.sessionId,
             parsed.data.path,
-            parsed.data.maxBytes === undefined ? undefined : { maxBytes: parsed.data.maxBytes }
+            { maxBytes: effectiveMaxBytes }
         ))
+        if (!result.success) {
+            if ('code' in result && result.code === 'file_too_large' || /too large/i.test(result.error ?? '')) {
+                return c.json({
+                    ...result,
+                    code: 'file_too_large',
+                    maxBytes: ('maxBytes' in result ? result.maxBytes : undefined) ?? effectiveMaxBytes
+                }, 413)
+            }
+            if ('code' in result && result.code === 'outside_workspace' || /outside/i.test(result.error ?? '')) {
+                return c.json({
+                    ...result,
+                    code: 'outside_workspace'
+                }, 403)
+            }
+            return c.json(result)
+        }
+        if (result.size !== undefined && result.size > MAX_WORKSPACE_FILE_READ_BYTES) {
+            return c.json({
+                success: false,
+                code: 'file_too_large',
+                size: result.size,
+                maxBytes: MAX_WORKSPACE_FILE_READ_BYTES,
+                error: 'File exceeds 10 MiB limit'
+            }, 413)
+        }
         return c.json(result)
     })
 
@@ -526,6 +561,9 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
 
         const path = parsed.data.path ?? ''
         const result = await runRpc(() => engine.listDirectory(sessionResult.sessionId, path))
+        if (!result.success && /outside/i.test(result.error ?? '')) {
+            return c.json({ ...result, code: 'outside_workspace' }, 403)
+        }
         return c.json(result)
     })
 

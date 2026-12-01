@@ -100,6 +100,69 @@ describe('session file route', () => {
         expect(response.status).toBe(200)
         expect(readOptions).toEqual({ maxBytes: 1024 })
     })
+
+    it('defaults to the 10 MiB ceiling and rejects oversized requests or files with HTTP 413', async () => {
+        const session = { id: 'session-1', namespace: 'default', active: true, metadata: { path: '/workspace' } } as unknown as Session
+        let readOptions: { maxBytes?: number } | undefined
+        let rpcCalls = 0
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readSessionFile: async (_sessionId: string, _path: string, options?: { maxBytes?: number }) => {
+                rpcCalls += 1
+                readOptions = options
+                return {
+                    success: false,
+                    code: 'file_too_large' as const,
+                    size: 11 * 1024 * 1024,
+                    maxBytes: 10 * 1024 * 1024,
+                    error: 'File is too large to display inline'
+                }
+            }
+        } as unknown as Partial<SyncEngine>
+
+        const app = buildApp(engine)
+        // Explicitly requesting >10 MiB fails before hitting RPC.
+        const overQuery = await app.request(`/api/sessions/session-1/file?path=big.bin&maxBytes=${10 * 1024 * 1024 + 1}`)
+        expect(overQuery.status).toBe(413)
+        expect(await overQuery.json()).toMatchObject({ success: false, code: 'file_too_large', maxBytes: 10 * 1024 * 1024 })
+        expect(rpcCalls).toBe(0)
+
+        // Omitting maxBytes forwards the 10 MiB cap and maps oversized RPC failure to 413.
+        const oversized = await app.request('/api/sessions/session-1/file?path=big.bin')
+        expect(oversized.status).toBe(413)
+        expect(readOptions).toEqual({ maxBytes: 10 * 1024 * 1024 })
+        expect(await oversized.json()).toMatchObject({
+            success: false,
+            code: 'file_too_large',
+            size: 11 * 1024 * 1024,
+            maxBytes: 10 * 1024 * 1024
+        })
+    })
+
+    it('returns HTTP 403 for paths outside the workspace sandbox', async () => {
+        const session = { id: 'session-1', namespace: 'default', active: true, metadata: { path: '/workspace' } } as unknown as Session
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            readSessionFile: async () => ({
+                success: false,
+                code: 'outside_workspace' as const,
+                error: 'Path is outside workspace roots'
+            }),
+            listDirectory: async () => ({
+                success: false,
+                error: 'Access denied: resolved path is outside the working directory'
+            })
+        } as unknown as Partial<SyncEngine>
+
+        const app = buildApp(engine)
+        const fileRes = await app.request('/api/sessions/session-1/file?path=..%2Fsecret.txt')
+        expect(fileRes.status).toBe(403)
+        expect(await fileRes.json()).toMatchObject({ success: false, code: 'outside_workspace' })
+
+        const dirRes = await app.request('/api/sessions/session-1/directory?path=..')
+        expect(dirRes.status).toBe(403)
+        expect(await dirRes.json()).toMatchObject({ success: false, code: 'outside_workspace' })
+    })
 })
 
 describe('file search route', () => {

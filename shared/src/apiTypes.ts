@@ -821,12 +821,18 @@ export type CommandResponse = {
 
 export type GitCommandResponse = CommandResponse
 
+export const MAX_WORKSPACE_FILE_READ_BYTES = 10 * 1024 * 1024
+
+export type FileReadErrorCode = 'file_too_large' | 'outside_workspace' | 'not_regular_file'
+
 export type FileReadResponse = {
     success: boolean
     content?: string
     size?: number
     modified?: number
     error?: string
+    code?: FileReadErrorCode
+    maxBytes?: number
 }
 
 export type GeneratedImageResponse = {

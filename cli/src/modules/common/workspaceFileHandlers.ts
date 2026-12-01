@@ -1,18 +1,19 @@
 import { readdir, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type {
-    CommandResponse,
-    DirectoryEntry,
-    FileMetadataEntry,
-    FileReadResponse,
-    ListDirectoryResponse,
-    StatFilesResponse,
+import {
+    MAX_WORKSPACE_FILE_READ_BYTES,
+    type CommandResponse,
+    type DirectoryEntry,
+    type FileMetadataEntry,
+    type FileReadResponse,
+    type ListDirectoryResponse,
+    type StatFilesResponse,
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
-import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
+import { BoundedFileReadError, readBoundedRegularFile } from './generatedImages'
 import { getErrorMessage, rpcError } from './rpcResponses'
 
 /**
@@ -70,7 +71,7 @@ type ResolvedWorkspacePath = { cwd: string; path: string } | { error: string }
 
 const OUTSIDE_WORKSPACE_ERROR = 'Path is outside workspace roots'
 const OUTSIDE_SESSION_WORKSPACE_ERROR = 'Path is outside the session workspace'
-export const MAX_WORKSPACE_FILE_BYTES = MAX_GENERATED_IMAGE_BYTES
+export const MAX_WORKSPACE_FILE_BYTES = MAX_WORKSPACE_FILE_READ_BYTES
 
 function isWithinRoot(root: string, target: string): boolean {
     const child = relative(root, target)
@@ -174,18 +175,30 @@ export function registerWorkspaceFileHandlers(
         async (data) => {
             const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path)
             if ('error' in resolved) {
-                return rpcError(resolved.error)
+                const isOutside = resolved.error === OUTSIDE_WORKSPACE_ERROR || resolved.error === OUTSIDE_SESSION_WORKSPACE_ERROR
+                return isOutside
+                    ? { success: false, error: resolved.error, code: 'outside_workspace' }
+                    : rpcError(resolved.error)
             }
 
             try {
                 const stats = await stat(resolved.path)
                 if (!stats.isFile()) {
-                    throw new Error('Path is not a regular file')
+                    return { success: false, error: 'Path is not a regular file', code: 'not_regular_file' }
                 }
                 const requestedMaxBytes = typeof data.maxBytes === 'number' && Number.isFinite(data.maxBytes) && data.maxBytes > 0
                     ? Math.floor(data.maxBytes)
                     : MAX_WORKSPACE_FILE_BYTES
                 const maxBytes = Math.min(requestedMaxBytes, MAX_WORKSPACE_FILE_BYTES)
+                if (stats.size > maxBytes) {
+                    return {
+                        success: false,
+                        error: 'File is too large to display inline',
+                        code: 'file_too_large',
+                        size: stats.size,
+                        maxBytes,
+                    }
+                }
                 const buffer = await readBoundedRegularFile(resolved.path, maxBytes)
                 return {
                     success: true,
@@ -194,6 +207,20 @@ export function registerWorkspaceFileHandlers(
                     modified: stats.mtime.getTime(),
                 }
             } catch (error) {
+                if (error instanceof BoundedFileReadError) {
+                    if (error.code === 'file_too_large') {
+                        return {
+                            success: false,
+                            error: error.message,
+                            code: 'file_too_large',
+                            size: error.size,
+                            maxBytes: error.maxBytes,
+                        }
+                    }
+                    if (error.code === 'not_regular_file') {
+                        return { success: false, error: error.message, code: 'not_regular_file' }
+                    }
+                }
                 return rpcError(getErrorMessage(error, 'Failed to read file'))
             }
         },

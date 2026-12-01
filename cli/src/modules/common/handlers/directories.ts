@@ -47,7 +47,14 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
         }
 
         try {
-            const resolvedPath = resolve(workingDirectory, targetPath)
+            const [realWorkingDirectory, resolvedPath] = await Promise.all([
+                realpath(workingDirectory),
+                realpath(resolve(workingDirectory, targetPath))
+            ])
+            const realValidation = validatePath(resolvedPath, realWorkingDirectory)
+            if (!realValidation.valid) {
+                return rpcError(realValidation.error ?? 'Access denied: resolved path is outside the working directory')
+            }
             const entries = await readdir(resolvedPath, { withFileTypes: true })
 
             const directoryEntries: DirectoryEntry[] = await Promise.all(
@@ -159,7 +166,21 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
             return rpcError(validation.error ?? 'Invalid directory path')
         }
 
-        const resolvedRoot = resolve(workingDirectory, targetPath)
+        let resolvedRoot: string
+        try {
+            const [realWorkingDirectory, realTarget] = await Promise.all([
+                realpath(workingDirectory),
+                realpath(resolve(workingDirectory, targetPath))
+            ])
+            const realValidation = validatePath(realTarget, realWorkingDirectory)
+            if (!realValidation.valid) {
+                return rpcError(realValidation.error ?? 'Access denied: resolved path is outside the working directory')
+            }
+            resolvedRoot = realTarget
+        } catch (error) {
+            logger.debug('Failed to resolve directory tree root:', error)
+            return rpcError(getErrorMessage(error, 'Failed to get directory tree'))
+        }
 
         async function buildTree(path: string, name: string, currentDepth: number): Promise<TreeNode | null> {
             try {

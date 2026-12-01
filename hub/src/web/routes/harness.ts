@@ -37,10 +37,41 @@ const TaskMessage = SendMessageRequestSchema.safeExtend({
 }).strict()
 type HarnessEvent = Extract<SyncEvent, { resourceId: string }>
 
+function normalizePathForMatch(raw: string): string {
+    const slashed = raw.replaceAll('\\', '/')
+    if (slashed === '/' || /^[A-Za-z]:\/$/.test(slashed)) return slashed
+    return slashed.replace(/\/+$/, '')
+}
+
 function isWithin(path: string, root: string): boolean {
-    const value = path.replaceAll('\\', '/').replace(/\/$/, '')
-    const parent = root.replaceAll('\\', '/').replace(/\/$/, '')
-    return value === parent || value.startsWith(parent + '/')
+    const value = normalizePathForMatch(path)
+    const parent = normalizePathForMatch(root)
+    const windows = /^[A-Za-z]:\//.test(parent) || /^[A-Za-z]:\//.test(value)
+    const left = windows ? value.toLowerCase() : value
+    const right = windows ? parent.toLowerCase() : parent
+    if (left === right) return true
+    const prefix = right.endsWith('/') ? right : `${right}/`
+    return left.startsWith(prefix)
+}
+
+function sessionProjectPaths(session: { metadata?: { path?: string; worktree?: { basePath?: string } } | null }): string[] {
+    const paths: string[] = []
+    if (session.metadata?.worktree?.basePath) paths.push(session.metadata.worktree.basePath)
+    if (session.metadata?.path) paths.push(session.metadata.path)
+    return paths
+}
+
+function resolveSessionOwnerProject(
+    projects: HarnessProject[],
+    session: { metadata?: { machineId?: string; path?: string; worktree?: { basePath?: string } } | null }
+): HarnessProject | undefined {
+    for (const candidatePath of sessionProjectPaths(session)) {
+        const owner = projects
+            .filter(item => isWithin(candidatePath, item.path))
+            .sort((a, b) => normalizePathForMatch(b.path).length - normalizePathForMatch(a.path).length)[0]
+        if (owner) return owner
+    }
+    return undefined
 }
 
 type HistoryRequest = (path: string, authorization: string, body?: unknown) => Promise<Response>
@@ -145,8 +176,9 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
             ? main?.session?.metadata?.name?.trim() || main?.session?.metadata?.summary?.text?.trim() || task.title || '未命名任务'
             : task.title
         const access = main?.session?.active ? 'live' : task.configSnapshotId && main?.session ? 'restorable' : main?.session ? 'read_only' : 'unavailable'
+        const flavor = main?.session?.metadata?.flavor ?? null
         return {
-            ...task, title, members, sessionId: main?.member.sessionId ?? null, session: main?.session ?? null,
+            ...task, title, members, sessionId: main?.member.sessionId ?? null, session: main?.session ?? null, flavor,
             status: { phase, access, collaborative, requests, running: running.length > 0, observedAt: Date.now(),
                 startedAt: running.map(item => item.session?.activeTurnStartedAt).filter((at): at is number => Boolean(at)).sort((a, b) => a - b)[0] }
         }
@@ -177,18 +209,46 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
     app.get('/machines/:id/runtime-definitions', async c => {
         const machine = engine().getMachineByNamespace(c.req.param('id'), c.get('namespace'))
         if (!machine) throw new HarnessStoreError('not_found')
-        if (!machine.active) return c.json({ items: [{ runtimeDefinitionId: `pi:${machine.id}`, flavor: 'pi', readiness: 'offline', missingCapabilities: ['machine_offline'] }] })
-        const availability = await engine().getAgentAvailability(machine.id)
-        const pi = availability.agents.find(item => item.agent === 'pi')
-        let sdk = false
-        if (pi?.available) {
-            const result = await engine().modelConnectionControl(machine.id, 'providers', {}) as { success?: boolean }
-            sdk = result?.success === true
+        if (!machine.active) {
+            return c.json({
+                items: (['agy', 'codex', 'dsh', 'pi'] as const).map(flavor => ({
+                    runtimeDefinitionId: `${flavor}:${machine.id}`,
+                    flavor,
+                    readiness: 'offline' as const,
+                    missingCapabilities: ['machine_offline'],
+                    verification: flavor === 'pi' ? 'startup_readback_required' : 'cli_availability'
+                }))
+            })
         }
-        return c.json({ items: [{ runtimeDefinitionId: `pi:${machine.id}`, flavor: 'pi',
-            readiness: pi?.available && sdk ? 'configured' : 'unavailable',
-            missingCapabilities: [...(!pi?.available ? ['supported_cli_entry'] : []), ...(!sdk ? ['matched_sdk'] : [])],
-            verification: 'startup_readback_required' }] })
+        const availability = await engine().getAgentAvailability(machine.id)
+        const items = await Promise.all(availability.agents.map(async entry => {
+            if (entry.agent === 'pi') {
+                let sdk = false
+                if (entry.available) {
+                    try {
+                        const result = await engine().modelConnectionControl(machine.id, 'providers', {}) as { success?: boolean }
+                        sdk = result?.success === true
+                    } catch {
+                        sdk = false
+                    }
+                }
+                return {
+                    runtimeDefinitionId: `pi:${machine.id}`,
+                    flavor: 'pi',
+                    readiness: entry.available && sdk ? 'configured' : 'unavailable',
+                    missingCapabilities: [...(!entry.available ? ['supported_cli_entry'] : []), ...(!sdk ? ['matched_sdk'] : [])],
+                    verification: 'startup_readback_required'
+                }
+            }
+            return {
+                runtimeDefinitionId: `${entry.agent}:${machine.id}`,
+                flavor: entry.agent,
+                readiness: entry.available ? 'configured' : 'unavailable',
+                missingCapabilities: entry.available ? [] : [entry.reason ?? 'supported_cli_entry'],
+                verification: 'cli_availability'
+            }
+        }))
+        return c.json({ items })
     })
     app.post('/configuration/resolve', async c => {
         const body = HarnessConfigurationResolveSchema.parse(await c.req.json())
@@ -201,6 +261,7 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
         const value = project(c, body.projectId)
         const { configuration, modelSource } = inspectHarnessConfiguration(store.harness, namespace, body.projectId, body.expectedRevision, body.overrides)
         const { main, worker } = configuration
+        const runtimeFlavor = configuration.runtimeDefinitionId.split(':')[0] || 'pi'
         let blocked: string | undefined
         if (!runner.getMachineByNamespace(value.machineId, namespace)?.active) blocked = '电脑执行环境离线，请在电脑工作台检查 Runner'
         else {
@@ -210,10 +271,15 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
             ])
             const resolved = ResolveProjectDirectoryResponseSchema.parse(directory)
             if (!resolved.success || resolved.path !== value.path) blocked = '项目目录不可用，请在电脑的项目页检查开放范围或重新关联'
-            else if (!availability.agents.some(item => item.agent === 'pi' && item.available)) blocked = '请在电脑的 Agent 环境配置 Pi'
-            else {
-                const bridge = await runner.modelConnectionControl(value.machineId, 'providers', {}) as { success?: boolean }
-                if (bridge?.success !== true) blocked = 'Pi SDK 尚未就绪，请在电脑的 Agent 环境检查 Pi 安装'
+            else if (!availability.agents.some(item => item.agent === runtimeFlavor && item.available)) {
+                blocked = runtimeFlavor === 'pi' ? '请在电脑的 Agent 环境配置 Pi' : `请在电脑的 Agent 环境配置 ${runtimeFlavor}`
+            } else if (runtimeFlavor === 'pi') {
+                try {
+                    const bridge = await runner.modelConnectionControl(value.machineId, 'providers', {}) as { success?: boolean }
+                    if (bridge?.success !== true) blocked = 'Pi SDK 尚未就绪，请在电脑的 Agent 环境检查 Pi 安装'
+                } catch {
+                    blocked = 'Pi SDK 尚未就绪，请在电脑的 Agent 环境检查 Pi 安装'
+                }
             }
         }
         return c.json({ main, worker, modelSource, blocked })
@@ -277,13 +343,54 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
         return c.json({ operation, ...((operation.result ?? {}) as object) }, operation.state === 'succeeded' ? 201 : 202)
     })
     app.get('/projects', c => {
+        const namespace = c.get('namespace')
         const visibility = z.enum(['visible', 'removed', 'all']).default('visible').parse(c.req.query('visibility'))
-        const items = store.harness.projects(c.get('namespace'), c.req.query('machineId'))
-            .filter(item => visibility === 'all' || item.visibility === visibility).sort((a, b) => a.projectId.localeCompare(b.projectId))
+        const includeSummary = c.req.query('includeSummary') === 'true'
+        const allProjects = store.harness.projects(namespace, c.req.query('machineId'))
+        const items = allProjects
+            .filter(item => visibility === 'all' || item.visibility === visibility)
+            .sort((a, b) => a.projectId.localeCompare(b.projectId))
         const cursor = c.req.query('cursor')
         const remaining = cursor ? items.filter(item => item.projectId > cursor) : items
         const page = remaining.slice(0, 100)
-        return c.json({ items: page, nextCursor: remaining.length > page.length ? page.at(-1)?.projectId : null })
+        if (!includeSummary) {
+            return c.json({ items: page, nextCursor: remaining.length > page.length ? page.at(-1)?.projectId : null })
+        }
+        const live = getEngine()
+        const sessions = live?.getSessionsByNamespace?.(namespace) ?? []
+        const visibleProjects = allProjects.filter(item => item.visibility === 'visible')
+        const sessionsByProject = new Map<string, typeof sessions>()
+        for (const session of sessions) {
+            const machineId = session.metadata?.machineId
+            if (!machineId) continue
+            const candidates = visibleProjects.filter(item => item.machineId === machineId)
+            const owner = resolveSessionOwnerProject(candidates, session)
+            if (!owner) continue
+            const bucket = sessionsByProject.get(owner.projectId) ?? []
+            bucket.push(session)
+            sessionsByProject.set(owner.projectId, bucket)
+        }
+        const enriched = page.map(item => {
+            const matched = (sessionsByProject.get(item.projectId) ?? []).slice().sort((a, b) => b.updatedAt - a.updatedAt)
+            const active = matched.filter(s => s.active)
+            const running = matched.filter(s => s.active && s.thinking)
+            const waiting = matched.filter(s => s.active && Object.keys(s.agentState?.requests ?? {}).length > 0)
+            const activeFlavors = [...new Set(active.map(s => s.metadata?.flavor).filter((f): f is string => Boolean(f)))]
+            const lastFlavor = matched.find(s => Boolean(s.metadata?.flavor))?.metadata?.flavor ?? null
+            return {
+                ...item,
+                summary: {
+                    totalCount: matched.length,
+                    activeCount: active.length,
+                    runningCount: running.length,
+                    waitingCount: waiting.length,
+                    activeFlavors,
+                    lastFlavor,
+                    occupied: running.length > 0
+                }
+            }
+        })
+        return c.json({ items: enriched, nextCursor: remaining.length > page.length ? page.at(-1)?.projectId : null })
     })
     app.get('/projects/:id', c => c.json(project(c, c.req.param('id'))))
     app.post('/projects/import', async c => {
@@ -340,52 +447,90 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
             throw error
         }
     })
-    app.get('/projects/:id/tasks', async c => {
+    app.get('/projects/:id/tasks', c => {
         const value = project(c, c.req.param('id'))
         const namespace = c.get('namespace')
         const live = getEngine()
-        const includeHistory = c.req.query('history') !== 'false'
         const sources: Array<{ source: string; status: string; error?: string }> = [{ source: 'hub', status: live ? 'available' : 'offline' }]
-        if (includeHistory && live && historyRequest && c.req.query('archived') !== 'true') {
-            for (const source of ['pi', 'codex', 'opencode']) {
-                try {
-                    const query = new URLSearchParams({ machineId: value.machineId, cwd: value.path })
-                    const response = await historyRequest(`/api/${source}/sessions?${query}`, c.req.header('Authorization') ?? '')
-                    const listed = await response.json() as { success?: boolean; sessions?: Array<{ id: string; cwd?: string }>; error?: unknown }
-                    if (!response.ok || !listed.success || !Array.isArray(listed.sessions)) throw new Error(typeof listed.error === 'string' ? listed.error : '读取失败')
-                    const nativeKey = `${source}SessionId` as 'piSessionId' | 'codexSessionId' | 'opencodeSessionId'
-                    const active = new Set(live.getSessionsByNamespace(namespace).filter(item => item.active && item.metadata?.machineId === value.machineId)
-                        .map(item => item.metadata?.[nativeKey]))
-                    const ids = listed.sessions.filter(item => item.cwd && isWithin(item.cwd, value.path) && !active.has(item.id)).map(item => item.id)
-                    for (let index = 0; index < ids.length; index += 20) {
-                        const imported = await historyRequest(`/api/${source}/${source === 'codex' ? 'sync-session' : 'import-sessions'}`, c.req.header('Authorization') ?? '',
-                            { machineId: value.machineId, cwd: value.path, sessionIds: ids.slice(index, index + 20) })
-                        const result = await imported.json() as { success?: boolean }
-                        if (!imported.ok || !result.success) throw new Error('部分历史导入失败；已有记录保留，请在原历史入口核对')
-                    }
-                    sources.push({ source, status: 'available' })
-                } catch (error) {
-                    sources.push({ source, status: 'unavailable', error: `${source} 历史未完整读取：${error instanceof Error ? error.message : '电脑离线或读取器不可用'}` })
-                }
-            }
-        }
         const projects = store.harness.projects(namespace, value.machineId)
-        if (live && includeHistory) {
-            // Existing task ownership is stable; a deeper import must not move it.
-            for (const session of live.getSessionsByNamespace(namespace)) {
-                if (session.metadata?.machineId !== value.machineId || !session.metadata.path) continue
-                const owner = projects.filter(item => isWithin(session.metadata!.path, item.path)).sort((a, b) => b.path.length - a.path.length)[0]
-                if (owner?.projectId === value.projectId) store.harness.linkSession(namespace, value.projectId, session.id, session.metadata.name ?? '未命名任务')
+            .filter(item => item.visibility === 'visible' || item.projectId === value.projectId)
+        // Aggregate already-tracked native Hub sessions into their deepest matching
+        // project directory in memory/SQLite; never spawn external CLI history scans here (RL-3).
+        const sessions = live?.getSessionsByNamespace?.(namespace) ?? []
+        for (const session of sessions) {
+            if (session.metadata?.machineId !== value.machineId) continue
+            const owner = resolveSessionOwnerProject(projects, session)
+            if (owner?.projectId === value.projectId) {
+                store.harness.linkSession(namespace, value.projectId, session.id, session.metadata.name ?? '未命名任务')
             }
         }
         const query = (c.req.query('query') ?? '').toLocaleLowerCase()
+        const flavorFilter = (c.req.query('flavor') ?? '').trim().toLocaleLowerCase()
         const archived = c.req.query('archived') === 'true'
-        const items = store.harness.tasks(namespace, value.projectId).filter(task =>
+        const allTasks = store.harness.tasks(namespace, value.projectId).filter(task =>
             task.archived === archived
             && (archived || !task.creationOperationId || store.harness.operation(namespace, task.creationOperationId)?.state !== 'failed'))
-            .map(task => readTask(namespace, task)).filter(task => task.title.toLocaleLowerCase().includes(query))
+            .map(task => readTask(namespace, task))
             .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.session?.updatedAt ?? b.updatedAt) - (a.session?.updatedAt ?? a.updatedAt) || a.taskId.localeCompare(b.taskId))
-        return c.json({ items, nextCursor: null, sources })
+        const activeTasks = allTasks.filter(task => task.session?.active)
+        const runningTasks = allTasks.filter(task => task.status.running)
+        const waitingTasks = allTasks.filter(task => task.status.requests.length > 0)
+        const activeFlavors = [...new Set(activeTasks.map(task => task.flavor).filter((f): f is string => Boolean(f)))]
+        const lastFlavor = allTasks.find(task => Boolean(task.flavor))?.flavor ?? null
+        const items = allTasks.filter(task =>
+            task.title.toLocaleLowerCase().includes(query)
+            && (!flavorFilter || (task.flavor ?? '').toLocaleLowerCase() === flavorFilter)
+        )
+        return c.json({
+            items,
+            nextCursor: null,
+            sources,
+            summary: {
+                totalCount: allTasks.length,
+                activeCount: activeTasks.length,
+                runningCount: runningTasks.length,
+                waitingCount: waitingTasks.length,
+                activeFlavors,
+                lastFlavor,
+                occupied: runningTasks.length > 0
+            }
+        })
+    })
+    app.post('/projects/:id/import-history', async c => {
+        const value = project(c, c.req.param('id'))
+        const namespace = c.get('namespace')
+        const live = engine()
+        if (!historyRequest) {
+            return c.json({ sources: [{ source: 'hub', status: 'unavailable', error: '历史导入器未启用' }] }, 503)
+        }
+        const rawBody = await c.req.json().catch(() => ({}))
+        const parsed = z.object({
+            sources: z.array(z.enum(['pi', 'codex', 'opencode'])).min(1).max(3).optional()
+        }).strict().parse(rawBody ?? {})
+        const requestedSources = parsed.sources ?? (['codex', 'opencode', 'pi'] as const)
+        const sources: Array<{ source: string; status: string; imported?: number; error?: string }> = []
+        for (const source of requestedSources) {
+            try {
+                const query = new URLSearchParams({ machineId: value.machineId, cwd: value.path })
+                const response = await historyRequest(`/api/${source}/sessions?${query}`, c.req.header('Authorization') ?? '')
+                const listed = await response.json() as { success?: boolean; sessions?: Array<{ id: string; cwd?: string }>; error?: unknown }
+                if (!response.ok || !listed.success || !Array.isArray(listed.sessions)) throw new Error(typeof listed.error === 'string' ? listed.error : '读取失败')
+                const nativeKey = `${source}SessionId` as 'piSessionId' | 'codexSessionId' | 'opencodeSessionId'
+                const active = new Set(live.getSessionsByNamespace(namespace).filter(item => item.active && item.metadata?.machineId === value.machineId)
+                    .map(item => item.metadata?.[nativeKey]))
+                const ids = listed.sessions.filter(item => item.cwd && isWithin(item.cwd, value.path) && !active.has(item.id)).map(item => item.id)
+                for (let index = 0; index < ids.length; index += 20) {
+                    const imported = await historyRequest(`/api/${source}/${source === 'codex' ? 'sync-session' : 'import-sessions'}`, c.req.header('Authorization') ?? '',
+                        { machineId: value.machineId, cwd: value.path, sessionIds: ids.slice(index, index + 20) })
+                    const result = await imported.json() as { success?: boolean }
+                    if (!imported.ok || !result.success) throw new Error('部分历史导入失败；已有记录保留，请在原历史入口核对')
+                }
+                sources.push({ source, status: 'available', imported: ids.length })
+            } catch (error) {
+                sources.push({ source, status: 'unavailable', error: `${source} 历史未完整读取：${error instanceof Error ? error.message : '电脑离线或读取器不可用'}` })
+            }
+        }
+        return c.json({ sources })
     })
     app.get('/tasks/:id', c => {
         const namespace = c.get('namespace')

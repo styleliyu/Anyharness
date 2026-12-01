@@ -202,3 +202,147 @@ describe('managed task reservation', () => {
         } finally { store.close() }
     })
 })
+
+describe('native multi-CLI project aggregation without Pi', () => {
+    function setupNative() {
+        const store = new Store(':memory:')
+        const project = store.harness.importProject('one', 'computer', 'D:\\Work\\App', 'App').project
+        const historyCalls: string[] = []
+        const sessions = [
+            {
+                id: 'sess-codex-1',
+                active: true,
+                thinking: true,
+                updatedAt: 300,
+                activeTurnStartedAt: 250,
+                metadata: { machineId: 'computer', path: 'd:\\work\\app', flavor: 'codex', name: 'Codex Refactor' },
+                agentState: { requests: {} }
+            },
+            {
+                id: 'sess-dsh-1',
+                active: true,
+                thinking: false,
+                updatedAt: 200,
+                metadata: {
+                    machineId: 'computer',
+                    path: 'D:\\Work\\App-wt-1',
+                    worktree: { basePath: 'D:\\Work\\App', branch: 'feat/dsh', name: 'wt-1' },
+                    flavor: 'dsh',
+                    name: 'DSH Review'
+                },
+                agentState: { requests: { 'req-1': { tool: 'Bash', createdAt: 210 } } }
+            },
+            {
+                id: 'sess-agy-1',
+                active: false,
+                thinking: false,
+                updatedAt: 100,
+                metadata: { machineId: 'computer', path: 'D:\\Work\\App\\packages\\api', flavor: 'agy', name: 'AGY Analysis' },
+                agentState: { requests: {} }
+            },
+            {
+                id: 'sess-other',
+                active: true,
+                thinking: true,
+                updatedAt: 400,
+                metadata: { machineId: 'computer', path: 'D:\\Other\\Repo', flavor: 'codex', name: 'Other Repo' },
+                agentState: { requests: {} }
+            }
+        ]
+        const engine = {
+            getMachineByNamespace: (_id: string, ns: string) => ns === 'one' ? { id: 'computer', active: true } : undefined,
+            getAgentAvailability: async () => ({
+                agents: [
+                    { agent: 'agy', available: true },
+                    { agent: 'codex', available: true },
+                    { agent: 'dsh', available: true },
+                    { agent: 'pi', available: false, reason: 'not_found' }
+                ]
+            }),
+            modelConnectionControl: async () => { throw new Error('Pi SDK not installed') },
+            getSessionsByNamespace: (ns: string) => ns === 'one' ? sessions : [],
+            getSessionByNamespace: (id: string, ns: string) => ns === 'one' ? sessions.find(s => s.id === id) : undefined,
+            handleRealtimeEvent: () => {}
+        } as unknown as SyncEngine
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => { c.set('namespace', 'one'); await next() })
+        app.route('/api', createHarnessRoutes(store, () => engine, async (path) => {
+            historyCalls.push(path)
+            return new Response(JSON.stringify({ success: true, sessions: [] }), { headers: { 'Content-Type': 'application/json' } })
+        }))
+        return { store, project, app, historyCalls }
+    }
+
+    it('exposes available native CLIs in runtime-definitions even when Pi is absent', async () => {
+        const { store, app } = setupNative()
+        try {
+            const response = await app.request('/api/machines/computer/runtime-definitions')
+            expect(response.status).toBe(200)
+            const body = await response.json() as { items: Array<{ flavor: string; readiness: string }> }
+            expect(body.items).toEqual(expect.arrayContaining([
+                expect.objectContaining({ flavor: 'agy', readiness: 'configured' }),
+                expect.objectContaining({ flavor: 'codex', readiness: 'configured' }),
+                expect.objectContaining({ flavor: 'dsh', readiness: 'configured' }),
+                expect.objectContaining({ flavor: 'pi', readiness: 'unavailable' })
+            ]))
+        } finally { store.close() }
+    })
+
+    it('aggregates codex/dsh/agy sessions per directory without external CLI history scans and reports occupancy summary', async () => {
+        const { store, project, app, historyCalls } = setupNative()
+        try {
+            const started = performance.now()
+            const response = await app.request(`/api/projects/${project.projectId}/tasks`)
+            const elapsedMs = performance.now() - started
+            expect(response.status).toBe(200)
+            expect(elapsedMs).toBeLessThan(300)
+            // RL-3: zero synchronous external CLI history requests during list query.
+            expect(historyCalls).toEqual([])
+
+            const body = await response.json() as {
+                items: Array<{ sessionId: string; flavor: string | null; status: { phase: string; running: boolean; requests: unknown[] } }>
+                summary: { totalCount: number; activeCount: number; runningCount: number; waitingCount: number; activeFlavors: string[]; lastFlavor: string | null; occupied: boolean }
+            }
+            expect(body.items.map(i => ({ sessionId: i.sessionId, flavor: i.flavor, phase: i.status.phase }))).toEqual([
+                { sessionId: 'sess-codex-1', flavor: 'codex', phase: 'running' },
+                { sessionId: 'sess-dsh-1', flavor: 'dsh', phase: 'waiting' },
+                { sessionId: 'sess-agy-1', flavor: 'agy', phase: 'stopped' }
+            ])
+            expect(body.summary).toEqual({
+                totalCount: 3,
+                activeCount: 2,
+                runningCount: 1,
+                waitingCount: 1,
+                activeFlavors: ['codex', 'dsh'],
+                lastFlavor: 'codex',
+                occupied: true
+            })
+
+            // Flavor query filter narrows items while preserving factual directory summary.
+            const dshOnly = await app.request(`/api/projects/${project.projectId}/tasks?flavor=dsh`)
+            const dshBody = await dshOnly.json() as { items: Array<{ sessionId: string; flavor: string }>; summary: { totalCount: number } }
+            expect(dshBody.items.map(i => i.sessionId)).toEqual(['sess-dsh-1'])
+            expect(dshBody.summary.totalCount).toBe(3)
+
+            // Optional project-list summary reports directory occupancy in memory.
+            const projectsResponse = await app.request('/api/projects?includeSummary=true')
+            expect(projectsResponse.status).toBe(200)
+            expect(await projectsResponse.json()).toMatchObject({
+                items: [{
+                    projectId: project.projectId,
+                    summary: { totalCount: 3, activeCount: 2, runningCount: 1, waitingCount: 1, occupied: true, lastFlavor: 'codex' }
+                }]
+            })
+
+            // Opt-in history import only fires when explicitly called.
+            const importResponse = await app.request(`/api/projects/${project.projectId}/import-history`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sources: ['codex'] })
+            })
+            expect(importResponse.status).toBe(200)
+            expect(historyCalls).toHaveLength(1)
+            expect(historyCalls[0]).toContain('/api/codex/sessions?')
+        } finally { store.close() }
+    })
+})
