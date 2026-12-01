@@ -1,7 +1,7 @@
 # AnyHarness v0.4.0 分阶段执行与门禁标准（EXECUTION）
 
 - **文档角色**：**代码实现第一权威标准与渐进式披露调度器（Primary Implementation Authority）**
-- **状态**：Active · Stage 0 已完成，待手机 UI 终审后启动 Stage 1
+- **状态**：Ready · Stage 0 已完成，Stage 1 就绪待启动
 - **最近更新**：2026-12-01
 
 ---
@@ -34,7 +34,7 @@
 
 ## Stage 1 · 底层去 Pi 解耦、热连接与原生多 CLI 数据链路
 
-- **当前状态**：`PENDING`（待手机 UI 讨论确认后启动）
+- **当前状态**：`READY`（前置就绪，第一顺位待执行）
 - **阶段目标**：在不动手机/桌面大 UI 的前提下，先把后端 Hub、Runner 与桌面控制器的连接、目录热更新、原生多 CLI（`agy` / `codex` / `dsh`）会话归集及 ≤10 MiB 文件边界彻底跑通。
 - **必读文档切片（仅读以下片段，勿读 UI 章节）**：
   - 红线必读：[DESIGN.md §1 技术设计红线 (`#rl-all`)](DESIGN.md#rl-all)
