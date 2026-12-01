@@ -42,7 +42,7 @@
   - 设计切片：[DESIGN.md §2 方案权衡 (`#d-tradeoffs`)](DESIGN.md#d-tradeoffs)、[§3 后端与多 CLI 适配 (`#d-backend`)](DESIGN.md#d-backend)
   - 验收切片：[PRD.md §5.1 Stage 1 验收项 (`#ac-stage1`)](PRD.md#ac-stage1)
 - **实施任务清单**：
-  1. **项目与会话零阻塞归集**：调整 `hub/src/web/routes/harness.ts`（或轻量项目接口），解除对 `pi` / `Pi SDK` 的硬编码校验，移除请求内同步串行扫描 `pi/codex/opencode` 外部历史的阻塞逻辑，支持按项目目录及关联 Worktree 快速聚合原生多 Agent `Session` 并返回同目录活跃运行占用状态。
+  1. **工作目录与多 Agent 原生会话零阻塞归集**：调整 `hub/src/web/routes/harness.ts`（或轻量目录接口），解除对 `pi` / `Pi SDK` 的硬编码校验，移除请求内同步串行扫描 `pi/codex/opencode` 外部历史的阻塞逻辑；支持按共用工作目录快速归集各 Agent（`agy` / `codex` / `dsh`）的独立原生 `Session` 并返回同目录活跃运行占用状态（严格遵守 `RL-9` 零跨会话历史互灌）。
   2. **10 MiB 轻文件门禁与沙箱加固**：核查并加固 `hub/src/web/routes/git.ts` 与 Runner 文件读取 RPC，确保 `realpath` 严格处于 `workspaceRoots` 内，且对 `> 10 MiB` 文件在读取前直接返回明确超限错误码。
   3. **目录与环境变更不断连**：改造 `desktop/src/controller.cjs` 与 `discovery.cjs`，实现修改 `workspaceRoots` 或 CLI 路径时保持 Hub 进程常驻不断连，仅平滑重连 Runner，并增强本机 `agy` / `codex` / `dsh` 探测能力。
 - **阶段收尾门禁（Stage 1 Exit Gate）**：
@@ -66,8 +66,8 @@
   - 设计切片：[DESIGN.md §4 手机主界面与灵动岛深度设计 (`#d-mobile-ui`)](DESIGN.md#d-mobile-ui) 及视觉稿 [docs/anyharness/design/](../../design/)
   - 验收切片：[PRD.md §5.2 Stage 2 验收项 (`#ac-stage2`)](PRD.md#ac-stage2)
 - **实施任务清单**：
-  1. **主界面收敛与导航整合**：合并 `HomeScreen` / `ProjectHome` / `SessionListScreen` 割裂入口，实现统一的顶栏主机状态 +「工作（待处理/执行中/最近完成）」与「项目（目录任务流）」双栏架构，清理所有内部对账黑话文案。
-  2. **多 Agent 快捷派工与跨 Agent 交棒**：实现统一新建任务抽屉（选项目、`AGY / Codex / DSH` 胶囊、`主目录 / Worktree`、并发占用温和提醒），下线锁死 Pi 的 `NewProjectTaskScreen`；实现会话内「换个 Agent 接着做」草稿自动组装。
+  1. **主界面收敛与导航整合**：合并 `HomeScreen` / `ProjectHome` / `SessionListScreen` 割裂入口，实现统一的顶栏主机状态 +「工作台（待处理审批 + 活跃工作目录）」与「全部目录」视图，清理所有内部对账黑话文案。
+  2. **共用目录级多 Agent 对话流**：下线锁死 Pi 的 `NewProjectTaskScreen`；在工作目录对话页按轮次归并展示该目录下 `AGY / Codex / DSH` 的工作段落与身份头标，底部输入栏提供发言目标 Agent 选择丸、同目录并发运行提醒、单 Agent 筛选及单 Agent 独立新开上下文能力（零跨会话文本拼接，保护各自原生缓存）。
   3. **对话折叠、置顶审批与 `[对话 | 改动]` 双视图**：打磨对话页工具折叠摘要、高对比度审批卡、顶部一键切 Git Diff 审查及 ≤10 MiB 轻文件预览/系统另存。
   4. **五态灵动岛视觉与纯 SSE 升级**：重构 `TaskWatchService`（移除 4 秒轮询分支，增加全局待审批跨任务感知）与 `CapsulePanel` / `CapsuleTools`（还原近透明灰黑玻璃材质、`状态 · Agent` 副标题、红蓝玻璃审批大按钮、跨项目任务切换面板与弹出式 `+` 菜单，锁屏挂起渲染）。
 - **阶段收尾门禁（Stage 2 Exit Gate）**：
@@ -114,9 +114,9 @@
 - **总收尾签收核对表（Final Sign-off Checklist）**：
   - [ ] **1. 功能全闭环**：`AC-S1` ~ `AC-S3` 在真实电脑 + Android 手机上核验完毕
   - [ ] **2. NFR 实测达标**：首屏/列表耗时、SSE 实时响应、零轮询、锁屏挂起、10 MiB 拦截、断网幂等全部确认
-  - [ ] **3. 红线复核零违背**：对照 `base/hapi-upstream` / `archive/v0.3.0-pi` 审查本轮全部提交，满足 `RL-1` ~ `RL-8`
+  - [ ] **3. 红线复核零违背**：对照 `base/hapi-upstream` / `archive/v0.3.0-pi` 审查本轮全部提交，满足 `RL-1` ~ `RL-9`
   - [ ] **4. 自动化门禁全绿**：受影响包类型检查、单元/集成测试与安装包编译通过
-  - [ ] **5. 同仓跨 Agent 接力实战**：真实跑通一次“Agent A 修改 → 审阅 Diff → 交棒 Agent B 继续推进”
+  - [ ] **5. 同目录多 Agent 无串流协作实战**：真实跑通一次同一工作目录下先发给 Agent A 修改、再切 Agent B 检查/推进（流内清晰体现各自工作段落，且抓包确认零跨会话上下文灌注）
   - [ ] **6. 边界诚实记录**：所有实测环境参数与未覆盖外部条件（若有）已诚实记录于下方结论区
   - [ ] **7. 本地仓库整洁**：`git status` 干净，无任何外部远端推送
 
