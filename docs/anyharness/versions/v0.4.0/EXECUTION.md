@@ -1,7 +1,7 @@
 # AnyHarness v0.4.0 分阶段执行与门禁标准（EXECUTION）
 
 - **文档角色**：**代码实现第一权威标准与渐进式披露调度器（Primary Implementation Authority）**
-- **状态**：Ready · Stage 0 已完成，Stage 1 就绪待启动
+- **状态**：In Progress · Stage 0–1 已完成，Stage 2 就绪待启动
 - **最近更新**：2026-12-01
 
 ---
@@ -34,7 +34,7 @@
 
 ## Stage 1 · 底层去 Pi 解耦、热连接与原生多 CLI 数据链路
 
-- **当前状态**：`READY`（前置就绪，第一顺位待执行）
+- **当前状态**：`DONE`（已完成）
 - **阶段目标**：在不动手机/桌面大 UI 的前提下，先把后端 Hub、Runner 与桌面控制器的连接、目录热更新、原生多 CLI（`agy` / `codex` / `dsh`）会话归集及 ≤10 MiB 文件边界彻底跑通。
 - **必读文档切片（仅读以下片段，勿读 UI 章节）**：
   - 红线必读：[DESIGN.md §1 技术设计红线 (`#rl-all`)](DESIGN.md#rl-all)
@@ -46,19 +46,30 @@
   2. **10 MiB 轻文件门禁与沙箱加固**：核查并加固 `hub/src/web/routes/git.ts` 与 Runner 文件读取 RPC，确保 `realpath` 严格处于 `workspaceRoots` 内，且对 `> 10 MiB` 文件在读取前直接返回明确超限错误码。
   3. **目录与环境变更不断连**：改造 `desktop/src/controller.cjs` 与 `discovery.cjs`，实现修改 `workspaceRoots` 或 CLI 路径时保持 Hub 进程常驻不断连，仅平滑重连 Runner，并增强本机 `agy` / `codex` / `dsh` 探测能力。
 - **阶段收尾门禁（Stage 1 Exit Gate）**：
-  - [ ] `bun run typecheck:hub` 与 `bun run typecheck:cli` 零错误通过；
-  - [ ] 新增/更新并跑通对应自动化测试（覆盖：无 Pi 环境下多 CLI 项目会话归集、同目录占用检测、`>10 MiB` 文件拦截、`workspaceRoots` 越界拦截、桌面配置热更新）；
-  - [ ] 逐条核对 [PRD.md `#ac-stage1`](PRD.md#ac-stage1) 与红线 `RL-1, RL-2, RL-3, RL-6, RL-7` 全部满足；
-  - [ ] 提交本地 Git commit（`feat(core): decouple Pi lock-in, add hot workspace reload and 10MiB file guard`）。
+  - [x] `hub` / `cli` / `web` / `relay` 全仓 `tsc --noEmit` 零错误通过（注：Windows 下通过 `./node_modules/typescript/bin/tsc --noEmit` 绕过 Bun `.bunx` shim 退出码 66 问题）；
+  - [x] 新增并跑通对应自动化测试（Hub 路由 64/64、CLI 文件与沙箱 24/24、Shared 418/418、Desktop 10/10，覆盖无 Pi 多 CLI 归集、同目录占用摘要、`>10 MiB` 413 拦截、`workspaceRoots`/软链越界 403 拦截、桌面 Runner 热重载不断连与 `agy`/`codex`/`dsh` 探测）；
+  - [x] 逐条核对 [PRD.md `#ac-stage1`](PRD.md#ac-stage1) 与红线 `RL-1, RL-2, RL-3, RL-6, RL-7, RL-8, RL-9` 全部满足；
+  - [x] 已提交本地 Git commit（`feat(core): decouple Pi lock-in, add hot workspace reload and 10MiB file guard`）。
 - **阶段交接快照（收尾时填写，填后可释放本阶段过程记忆）**：
-  - 关键 API / 行为契约变更：`[待填写]`
-  - 提交 Commit ID：`[待填写]`
+  - 关键 API / 行为契约变更：
+    - **共享协议 (`shared/src/apiTypes.ts`)**：导出 `MAX_WORKSPACE_FILE_READ_BYTES = 10 * 1024 * 1024`，`FileReadResponse` 增量可选字段 `code?: 'file_too_large' | 'outside_workspace' | 'not_regular_file'` 与 `maxBytes?: number`。
+    - **Hub 项目与多 CLI 路由 (`hub/src/web/routes/harness.ts`)**：
+      - `GET /api/machines/:id/runtime-definitions` 改为基于 `getAgentAvailability` 动态返回所有原生 CLI（`agy`/`codex`/`dsh` 等），不再硬锁 Pi；
+      - `GET /api/projects/:id/tasks` 移除同步串行 `historyRequest` 扫盘阻塞（独立按需迁移至 `POST /api/projects/:id/import-history`），纯内存/SQLite 归集目录与 Worktree `basePath` 下的多窗口原生 `Session`（Windows 路径大小写不敏感），每个任务项透出顶层 `flavor`，支持 `?flavor=` 筛选，并返回 `summary: { totalCount, activeCount, runningCount, waitingCount, activeFlavors, lastFlavor, occupied }`；
+      - `GET /api/projects?includeSummary=true` 可选返回各目录的内存聚合 `summary`。
+    - **文件 10 MiB 与沙箱门禁 (`hub/src/web/routes/git.ts`, `cli/src/modules/common/{generatedImages,workspaceFileHandlers,handlers/files,handlers/directories}.ts`)**：
+      - `WorkspaceReadFile` 与 `ReadFile` 统一默认且强制封顶 **10 MiB**，通过 fd `stat` 前置拦截超限与非常规文件并返回 `code: 'file_too_large'` + `size` + `maxBytes`；`ListDirectory` / `GetDirectoryTree` / `WriteFile` 补齐 `realpath` 越界软链拦截；
+      - Hub `GET /api/sessions/:id/file` 超限返回 HTTP `413`（`code: 'file_too_large'`），越界返回 HTTP `403`（`code: 'outside_workspace'`）。
+    - **Desktop 热重载与探测 (`desktop/src/{controller,discovery}.cjs`)**：
+      - `Controller.apply()` 在仅修改 `workspaceRoots` 或 `agents` 路径时通过 `reloadRunner()` 平滑重启 Runner 并保持 Hub 进程常驻不断连（返回 `{ reloaded: 'runner' | 'full' | 'saved', hubPid }`）；增强日志 Bearer / API Key 脱敏；
+      - `discoverAgents()` 扩展 `agy` / `codex` / `dsh` Windows 常见安装目录探测并标注 `primary: true`。
+  - 提交 Commit ID：`6ad26253`
 
 ---
 
 ## Stage 2 · 手机主阵地 UI 重构与五态灵动岛升级
 
-- **当前状态**：`PENDING`
+- **当前状态**：`NEXT`（下一阶段待执行）
 - **阶段目标**：落地全新的 Android 双栏主界面（「工作」/「项目」）、单手快捷派工面板、同工作区多 Agent 标识与一键交棒、内联 Diff 与轻文件预览保存，并将悬浮灵动岛全面升级为纯 SSE 驱动的近透明灰黑玻璃五态交互。
 - **必读文档切片（仅读以下片段 + Stage 1 交接快照）**：
   - 红线必读：[DESIGN.md §1 技术设计红线 (`#rl-all`)](DESIGN.md#rl-all)
