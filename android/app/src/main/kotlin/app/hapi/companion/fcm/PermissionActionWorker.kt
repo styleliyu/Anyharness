@@ -23,6 +23,7 @@ class PermissionActionWorker(
 
     override suspend fun doWork(): Result {
         val sessionId = inputData.getString(KEY_SESSION_ID) ?: return Result.failure()
+        val hubUrl = inputData.getString(NotificationActionReceiver.EXTRA_HUB_URL) ?: return Result.failure()
         val requestId = inputData.getString(KEY_REQUEST_ID) ?: return Result.failure()
         val approve = inputData.getBoolean(KEY_APPROVE, true)
         val tag = inputData.getString(KEY_TAG) ?: return Result.failure()
@@ -31,7 +32,7 @@ class PermissionActionWorker(
 
         appGraph.awaitReady() // the persisted hub roster must be loaded first
 
-        val runner = appGraph.pushActionRunner
+        val runner = appGraph.pushActionRunner(hubUrl)
         val outcome = if (approve) runner.approve(sessionId, requestId) else runner.deny(sessionId, requestId)
 
         // In-app language (B-M5a): result strings resolve from the worker context.

@@ -42,7 +42,11 @@ class StoreSyncTargets(
     private val onHandshakeEvent: (SseSubscriptionKey, String?) -> Unit = { _, _ -> },
     /** Resync lifecycle hook (true = started, false = finished) — feeds the Syncing banner. */
     private val onResyncEvent: (Boolean) -> Unit = {},
+    private val onHarnessInvalidation: () -> Unit = {},
 ) : SyncTargets {
+    override fun onHarnessEvent(scope: SseSubscriptionKey, event: SyncEvent.HarnessChanged) {
+        if (scope is SseSubscriptionKey.Global) onHarnessInvalidation()
+    }
 
     private val windowEvents: Channel<Pair<SseSubscriptionKey, SyncEvent>>? =
         if (messageWindows == null) null else Channel(Channel.UNLIMITED)
@@ -68,6 +72,7 @@ class StoreSyncTargets(
 
     override fun onSessionEvent(scope: SseSubscriptionKey, event: SyncEvent) {
         sessions.applySessionEvent(scope, event)
+        if (event is SyncEvent.SessionAdded || event is SyncEvent.SessionRemoved) onHarnessInvalidation()
         if (event is SyncEvent.SessionRemoved) {
             windowEvents?.trySend(scope to event)
         }
@@ -110,6 +115,7 @@ class StoreSyncTargets(
     override fun requestFullResync(scope: SseSubscriptionKey) {
         this.scope.launch {
             onResyncEvent(true)
+            onHarnessInvalidation()
             try {
                 try {
                     sessions.fullResync()

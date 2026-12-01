@@ -27,6 +27,28 @@ class FakeSocket {
     }
 }
 
+it('rejects stale runtime and old-connection consumption receipts on controlled queues', () => {
+    const store = new Store(':memory:')
+    try {
+        const session = store.sessions.getOrCreateSession('controlled-acks', { capabilities: { queueControl: true } }, null, 'default')
+        store.queueControls.compareAndSet(session.id, 'default', null, { revision: 0, policy: 'held', phase: 'synced', runtimeId: 'current', turnId: null, operationId: null, action: null })
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'pending' } }, 'pending')
+        const socket = new FakeSocket()
+        let owner = false
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(session.id)! }), emitAccessError() {},
+            ownsQueueRuntime: () => owner
+        })
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['pending'], runtimeId: 'current' })
+        expect(store.messages.lookupQueuedMessage(session.id, 'pending').status).toBe('queued')
+        owner = true
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['pending'], runtimeId: 'old' })
+        expect(store.messages.lookupQueuedMessage(session.id, 'pending').status).toBe('queued')
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['pending'], runtimeId: 'current' })
+        expect(store.messages.lookupQueuedMessage(session.id, 'pending').status).toBe('invoked')
+    } finally { store.close() }
+})
+
 it('does not rebroadcast stored messages and retains repeated consumption acknowledgements', () => {
     const store = new Store(':memory:')
     const session = store.sessions.getOrCreateSession('dedupe-replay', {}, null, 'default')

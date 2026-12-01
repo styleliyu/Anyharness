@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">HAPI</string>
+    <string name="app_name">AnyHarness</string>
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">Копировать</string>
@@ -13,8 +13,8 @@
 
     <!-- Pairing (B-M1d) -->
     <string name="pairing_title">Сопряжение с хабом</string>
-    <string name="pairing_intro">HAPI размещается самостоятельно: ваши агенты кодинга работают на ваших машинах за хабом HAPI, которым управляете вы. Сопрягите это приложение с хабом, чтобы наблюдать за ними и управлять ими с телефона.</string>
-    <string name="pairing_hint">Отсканируйте QR-код «Companion app», который хаб печатает при запуске (с --relay), либо введите URL хаба и токен доступа вручную.</string>
+    <string name="pairing_intro">Проекты и агенты работают на вашем компьютере. Откройте AnyHarness, добавьте проект, запустите службу и отсканируйте код на странице подключения телефона. Задачи и история общие для обоих устройств.</string>
+    <string name="pairing_hint">Отсканируйте код на странице подключения телефона или введите адрес HTTPS и токен хаба.</string>
     <string name="pairing_scan_qr">Сканировать QR-код</string>
     <string name="pairing_manual_entry">Ввести вручную</string>
     <string name="pairing_notice_dismiss">Закрыть</string>
@@ -724,4 +724,6 @@
     <string name="runner_skew_binary_updated_hint">(на диске уже более новая версия CLI — раннер скоро перезапустится сам)</string>
     <string name="runner_skew_upgrade_cli_first">(на диске ещё нет более новой версии CLI — установите/обновите на этом хосте)</string>
     <string name="runner_skew_restart_failed">Не удалось перезапустить раннер</string>
+    <string name="workbench_new_task">Новая задача на компьютере</string>
+    <string name="workbench_computer_offline">Компьютер не в сети. Откройте AnyHarness на компьютере и запустите службу подключения.</string>
 </resources>

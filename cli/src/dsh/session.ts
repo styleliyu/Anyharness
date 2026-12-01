@@ -14,6 +14,7 @@ export class DshSession extends AgentSessionBase<DshMode> {
         logPath: string
         /** Spawn-time model override (opaque ACP config-option value). */
         model?: string
+        effort?: string
         sessionId?: string | null
         messageQueue: MessageQueue2<DshMode>
         onModeChange: (mode: 'local' | 'remote') => void
@@ -26,6 +27,7 @@ export class DshSession extends AgentSessionBase<DshMode> {
             logPath: opts.logPath,
             sessionId: opts.sessionId ?? null,
             model: opts.model,
+            effort: opts.effort,
             messageQueue: opts.messageQueue,
             onModeChange: opts.onModeChange,
             mode: 'remote',
@@ -44,6 +46,10 @@ export class DshSession extends AgentSessionBase<DshMode> {
     setModel = (model: string | null): void => {
         this.model = model;
     };
+
+    setEffort = (effort: string | null): void => {
+        this.effort = effort
+    }
 
     sendAgentMessage = (message: unknown): void => {
         this.client.sendAgentMessage(message)

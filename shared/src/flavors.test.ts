@@ -28,9 +28,9 @@ describe('hasCapability', () => {
         expect(hasCapability('gemini', Capabilities.Effort)).toBe(false)
     })
 
-    test('dsh supports model-change but not effort (ACP config options)', () => {
+    test('dsh supports model-change and native effort (ACP config options)', () => {
         expect(hasCapability('dsh', Capabilities.ModelChange)).toBe(true)
-        expect(hasCapability('dsh', Capabilities.Effort)).toBe(false)
+        expect(hasCapability('dsh', Capabilities.Effort)).toBe(true)
     })
 
     test('codex supports model-change but not effort', () => {

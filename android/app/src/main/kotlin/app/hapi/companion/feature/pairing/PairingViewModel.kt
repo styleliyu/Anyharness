@@ -184,7 +184,7 @@ class PairingViewModel(
             credentialStore.set(
                 HubCredentials(
                     hubUrl = hubUrl,
-                    accessToken = accessToken,
+                    accessToken = auth.deviceAccessToken ?: accessToken,
                     jwt = auth.token,
                     jwtObtainedAtMs = nowMs(),
                 )

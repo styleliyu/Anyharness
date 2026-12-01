@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -56,6 +57,8 @@ import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionScreen
 import app.hapi.companion.feature.newsession.NewSessionStrings
 import app.hapi.companion.feature.newsession.NewSessionViewModel
+import app.hapi.companion.feature.newsession.NewProjectTaskScreen
+import app.hapi.companion.feature.newsession.NewProjectTaskViewModel
 import app.hapi.companion.feature.pairing.ManualEntryScreen
 import app.hapi.companion.feature.pairing.PairingScreen
 import app.hapi.companion.feature.pairing.PairingUiState
@@ -78,17 +81,21 @@ import app.hapi.companion.feature.settings.StorageViewModel
 import app.hapi.companion.feature.settings.UsageScreen
 import app.hapi.companion.feature.settings.UsageViewModel
 import app.hapi.data.auth.AuthTerminalReason
+import app.hapi.protocol.wire.HarnessTask
 import app.hapi.data.sse.SseSubscriptionKey
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 object Routes {
+    const val NEW_PROJECT_TASK = "project/{projectId}/new"
+    fun newProjectTask(projectId: String) = "project/$projectId/new"
     const val HOME = "home"
     const val SHARE = "share/{requestId}"
     fun share(requestId: String) = "share/$requestId"
@@ -97,6 +104,9 @@ object Routes {
     const val CHAT = "chat/{sessionId}"
 
     fun chat(sessionId: String) = "chat/$sessionId"
+    const val TASK = "task/{taskId}?previous={previous}"
+    fun task(taskId: String, previous: String? = null) =
+        "task/${android.net.Uri.encode(taskId)}" + (previous?.let { "?previous=${android.net.Uri.encode(it)}" } ?: "")
 
     /** Session files browser (B-M4c): Changes / Browse / Search tabs. */
     const val FILES = "chat/{sessionId}/files"
@@ -212,21 +222,15 @@ fun HapiNavigation() {
         }
     }
 
-    // A push notification was tapped (B-M4a): open that session's chat over
-    // home. Multi-hub caveat: the payload names no hub, so the chat opens
-    // against the ACTIVE hub — for a session living on another paired hub the
-    // screen shows its not-found state (the workers, by contrast, do resolve
-    // across hubs; see PushActionRunner). Unpaired app: ignore.
-    val pendingOpenSession by graph.pendingOpenSessionId.collectAsState()
-    LaunchedEffect(pendingOpenSession) {
-        val sessionId = pendingOpenSession ?: return@LaunchedEffect
-        graph.pendingOpenSessionId.value = null
-        if (graph.hubRegistry.activeHubUrl != null) {
-            navController.navigate(Routes.chat(sessionId)) {
-                // Keep the stack shallow: back always lands on the list.
-                popUpTo(Routes.HOME)
-                launchSingleTop = true
-            }
+    // Notification navigation remains bound while the active HubGraph changes.
+    val pendingOpenSession by graph.pendingOpenSession.collectAsState()
+    LaunchedEffect(pendingOpenSession, activeHubGraph, registryState.activeHubUrl) {
+        val target = pendingOpenSession ?: return@LaunchedEffect
+        if (registryState.activeHubUrl != target.hubUrl || activeHubGraph?.hubUrl != target.hubUrl) return@LaunchedEffect
+        graph.pendingOpenSession.value = null
+        navController.navigate(target.taskId?.let { Routes.task(it, target.sessionId) } ?: Routes.chat(target.sessionId)) {
+            popUpTo(Routes.HOME)
+            launchSingleTop = true
         }
     }
 
@@ -241,6 +245,7 @@ fun HapiNavigation() {
                 navController.navigateClearingBackStack(Routes.PAIRING)
             }
         } else if (
+            pendingOpenSession?.hubUrl != activeHubUrl &&
             navController.currentDestination?.route in
                 setOf(Routes.CHAT, Routes.FILES, Routes.FILE_VIEWER, Routes.SCRATCHLIST)
         ) {
@@ -360,6 +365,7 @@ fun HapiNavigation() {
                 factory = viewModelFactory { SessionListViewModelHolder() },
             )
             HomeScreen(
+                hubGraph = hubGraph,
                 viewModel = holder.forHub(hubGraph),
                 activeHubUrl = activeHubUrl,
                 pairedHubs = registryState.hubs,
@@ -367,11 +373,46 @@ fun HapiNavigation() {
                 onPairAnotherHub = { navController.navigate(Routes.PAIRING) },
                 onSignOut = { scope.launch { graph.signOut(activeHubUrl) } },
                 onOpenSession = { sessionId -> navController.navigate(Routes.chat(sessionId)) },
+                onOpenTask = { task -> navController.navigate(Routes.task(task.taskId, task.sessionId)) },
                 onNewSession = { navController.navigate(Routes.newSession()) },
+                onNewProjectTask = { project -> navController.navigate(Routes.newProjectTask(project.projectId)) },
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 connectionChrome = hubGraph.connectionChrome,
                 runnerSkewChrome = hubGraph.runnerSkewChrome,
             )
+        }
+
+        composable(Routes.TASK, arguments = listOf(navArgument("taskId") { type = NavType.StringType },
+            navArgument("previous") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+            val hub = activeHubGraph ?: return@composable
+            val taskId = entry.arguments?.getString("taskId") ?: return@composable
+            val previous = entry.arguments?.getString("previous")
+            val taskError by produceState<String?>(null, hub, taskId) {
+                try {
+                    val sessionId = hub.session.api.getHarnessTask(taskId).task.sessionId
+                    if (sessionId == null) value = "原任务尚无可打开的对话，请返回项目页核对状态。"
+                    else navController.navigate(Routes.chat(sessionId)) { popUpTo(Routes.TASK) { inclusive = true } }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { value = failure.message ?: "暂时无法读取任务" }
+            }
+            AlertDialog(onDismissRequest = { navController.popBackStack() },
+                title = { Text("打开项目任务") }, text = { Text(taskError ?: "正在读取当前对话…") },
+                confirmButton = {
+                    if (taskError != null && previous != null) TextButton(onClick = {
+                        navController.navigate(Routes.chat(previous)) { popUpTo(Routes.TASK) { inclusive = true } }
+                    }) { Text("打开原对话") }
+                }, dismissButton = { TextButton(onClick = { navController.popBackStack() }) { Text("返回") } })
+        }
+
+        composable(Routes.NEW_PROJECT_TASK, arguments = listOf(navArgument("projectId") { type = NavType.StringType })) { entry ->
+            val hub = activeHubGraph ?: return@composable
+            val projectId = entry.arguments?.getString("projectId") ?: return@composable
+            val context = LocalContext.current
+            val model = viewModel<NewProjectTaskViewModel>(key = "new-task:${hub.hubUrl}:$projectId",
+                factory = viewModelFactory { NewProjectTaskViewModel(hub, projectId, context) })
+            NewProjectTaskScreen(model, onBack = { navController.popBackStack() }, onSent = { taskId, id ->
+                navController.navigate(Routes.task(taskId, id)) { popUpTo(Routes.NEW_PROJECT_TASK) { inclusive = true } }
+            })
         }
 
         composable(Routes.SETTINGS) {
@@ -380,7 +421,14 @@ fun HapiNavigation() {
                 key = "settings:${hubGraph.hubUrl}",
                 factory = viewModelFactory { SettingsViewModelHolder(graph, hubGraph, probeHealth = false) },
             )
+            val deviceLabel = remember(hubGraph.hubUrl) { mutableStateOf<String?>(null) }
+            LaunchedEffect(hubGraph.hubUrl) {
+                val claims = hubGraph.session.ensureFreshToken()?.let { app.hapi.data.auth.JwtPeek.peek(it) }
+                deviceLabel.value = claims?.deviceId?.let { "本机设备：$it\n电脑可单独撤销此设备；移除本机连接仅清除手机保存的凭据。" }
+                    ?: "当前使用旧共享凭据；请从电脑的新二维码重新配对，才能单独撤销此设备。"
+            }
             SettingsHubScreen(
+                deviceLabel = deviceLabel.value,                hubUrl = hubGraph.hubUrl,
                 viewModel = holder.viewModel,
                 onOpenCategory = { route -> navController.navigate(route) },
                 onBack = { navController.popBackStack() },
@@ -430,6 +478,17 @@ fun HapiNavigation() {
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
             val appContext = LocalContext.current.applicationContext
+            val task by produceState<HarnessTask?>(null, hubGraph, sessionId) {
+                while (true) {
+                    try {
+                        val taskId = value?.taskId
+                        value = (if (taskId == null) hubGraph.session.api.findHarnessTask(sessionId)
+                            else hubGraph.session.api.getHarnessTask(taskId)).task
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { value = value?.copy(status = null) }
+                    delay(if (value == null) 15000 else 4000)
+                }
+            }
 
             // Feed the FCM suppress-when-open rule: while this chat is on
             // screen, its session's pushes stay silent (SSE already shows
@@ -515,6 +574,10 @@ fun HapiNavigation() {
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
+                task = task,
+                onOpenProjectTask = { item -> navController.navigate(Routes.task(item.taskId, item.sessionId)) },
+                onOpenRequestSession = { id -> navController.navigate(Routes.chat(id)) },
+                hub = hubGraph,
             )
         }
 
@@ -653,7 +716,7 @@ fun HapiNavigation() {
                 factory = viewModelFactory {
                     NewSessionViewModelHolder(
                         hubGraph, graph.newSessionPrefs, machineId,
-                        newSessionStrings(formContext),
+                        newSessionStrings(formContext), formContext,
                     )
                 },
             )
@@ -853,10 +916,7 @@ private class ChatViewModelHolder(
 
     override fun onCleared() {
         dictation.cancel()
-        // Leaving the chat for good (not rotation): un-sent uploaded
-        // attachments are discarded after a best-effort hub delete (B-M3f;
-        // attachments are not part of drafts v1).
-        viewModel.discardAttachments()
+        // Flush the full input before releasing the session holder.
         viewModel.stop()
         scope.cancel()
     }
@@ -996,6 +1056,7 @@ private class NewSessionViewModelHolder(
     prefs: NewSessionPrefs,
     initialMachineId: String?,
     strings: NewSessionStrings,
+    context: Context,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -1006,6 +1067,8 @@ private class NewSessionViewModelHolder(
         scope = scope,
         initialMachineId = initialMachineId,
         strings = strings,
+        modelDefault = { app.hapi.companion.feature.taskwatch.HarnessPrefs(context).model(it) },
+        saveModelDefault = { agent, model -> app.hapi.companion.feature.taskwatch.HarnessPrefs(context).saveModel(agent, model) },
     )
 
     override fun onCleared() {

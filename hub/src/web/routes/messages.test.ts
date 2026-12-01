@@ -10,6 +10,7 @@ import { Hono } from 'hono'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createMessagesRoutes } from './messages'
+import { QueueControlError } from '../../sync/queueControlService'
 
 type GetMessagesPage = SyncEngine['getMessagesPage']
 type GetMessageContext = SyncEngine['getMessageContext']
@@ -91,6 +92,14 @@ function createApp(opts: {
 }
 
 describe('GET /api/sessions/:id/messages', () => {
+    it('reports an unsettled control as a 409 rather than accepting or losing a new draft', async () => {
+        const { app } = createApp({ sendMessage: async () => { throw new QueueControlError('control_unsettled') } })
+        const response = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'draft', localId: 'new' })
+        })
+        expect(response.status).toBe(409)
+        expect((await response.json() as { code: string }).code).toBe('control_unsettled')
+    })
     it('uses latest mode by default and returns the full page metadata', async () => {
         const calls: Array<{ sessionId: string; options: Parameters<GetMessagesPage>[1] }> = []
         const { app } = createApp({

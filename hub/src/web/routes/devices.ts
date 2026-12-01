@@ -56,7 +56,8 @@ export function createDevicesRoutes(store: Store): Hono<WebAppEnv> {
         }
 
         const namespace = c.get('namespace')
-        const { token, platform, deviceId, pushKey } = parsed.data
+        const { token, platform, pushKey } = parsed.data
+        const deviceId = c.get('deviceId') ?? parsed.data.deviceId
         if (platform !== 'wear' && pushKey !== undefined) {
             // Store the canonical re-encoding so the send path always
             // decodes cleanly regardless of the client's padding style.

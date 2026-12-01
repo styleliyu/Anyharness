@@ -155,6 +155,11 @@ export class PiConversationHistory {
     private syncRequestedWhileInFlight = false
     private syncGeneration = 0
     private historySyncDisabled = false
+    private onUserEntryConsumed?: (localId: string) => void
+
+    setUserEntryConsumedHandler(handler: (localId: string) => void): void {
+        this.onUserEntryConsumed = handler
+    }
 
     constructor(
         private readonly session: PiSession,
@@ -783,6 +788,7 @@ export class PiConversationHistory {
         }
         const localId = pending.localId
         this.entryIdByLocalId.set(localId, entry.id)
+        this.onUserEntryConsumed?.(localId)
         if (!persistMetadata) return
         this.session.updateMetadata((metadata) => ({
             ...metadata,

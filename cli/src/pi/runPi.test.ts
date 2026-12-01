@@ -109,6 +109,17 @@ async function replyToHistoryCommand(type: 'get_entries' | 'get_fork_messages', 
     harness.onEvent!({ type: 'response', id: command.id, command: type, success: true, data });
 }
 
+async function replyToConfigurationReadback(data: unknown, occurrence = 1): Promise<void> {
+    const states = () => harness.sent.filter(item => (item as { type?: string; id?: string }).type === 'get_state' && (item as { id?: string }).id !== undefined);
+    await vi.waitFor(() => expect(states().length).toBeGreaterThanOrEqual(occurrence));
+    const state = states()[occurrence - 1] as { id: string };
+    harness.onEvent!({ type: 'response', id: state.id, command: 'get_state', success: true, data });
+    const levelRequests = () => harness.sent.filter(item => (item as { type?: string }).type === 'get_available_thinking_levels');
+    await vi.waitFor(() => expect(levelRequests().length).toBeGreaterThanOrEqual(occurrence));
+    const levels = levelRequests()[occurrence - 1] as { id: string };
+    harness.onEvent!({ type: 'response', id: levels.id, command: 'get_available_thinking_levels', success: true, data: { levels: ['off', 'low', 'high'] } });
+}
+
 async function completeHistoryBaseline(
     initialEntries: unknown[] = [],
     initialLeafId: string | null = null,
@@ -600,6 +611,7 @@ describe('Pi abort queue boundary', () => {
             type: 'response', id: setModelCommand.id, command: 'set_model', success: true,
             data: { id: 'model', provider: 'provider' },
         });
+        await replyToConfigurationReadback({ model: { id: 'model', provider: 'provider' }, thinkingLevel: 'off' });
         await expect(configPromise).resolves.toMatchObject({ applied: { model: { provider: 'provider', modelId: 'model' } } });
         await expect(abortPromise).resolves.toEqual({ success: true });
         expect(harness.sent.filter((item) => (item as { type?: string }).type === 'abort')).toHaveLength(0);
@@ -684,6 +696,33 @@ describe('Pi abort queue boundary', () => {
         })));
         expect(harness.sent.some((item) => (item as { type?: string }).type === 'steer')).toBe(false);
 
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('retains queued input after adjusted thinking and dispatches it only after a confirmed reconfiguration', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true,
+            data: { model: { id: 'model', provider: 'provider' }, thinkingLevel: 'off' } });
+        await completeHistoryInitialization();
+        const setConfig = harness.rpcHandlers.get(RPC_METHODS.SetSessionConfig)!;
+        const changed = setConfig({ effort: 'high' });
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'set_thinking_level' })));
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'preserve this input' } }, 'retained');
+        const first = harness.sent.find(item => (item as { type?: string }).type === 'set_thinking_level') as { id: string };
+        harness.onEvent!({ type: 'response', id: first.id, command: 'set_thinking_level', success: true });
+        await replyToConfigurationReadback({ model: { id: 'model', provider: 'provider' }, thinkingLevel: 'low' });
+        await expect(changed).resolves.toMatchObject({ status: 'partial', applied: { effort: 'low' } });
+        expect(harness.sent.some(item => (item as { type?: string }).type === 'prompt')).toBe(false);
+        const confirmed = setConfig({ effort: 'low' });
+        await vi.waitFor(() => expect(harness.sent.filter(item => (item as { type?: string }).type === 'set_thinking_level')).toHaveLength(2));
+        const second = harness.sent.filter(item => (item as { type?: string }).type === 'set_thinking_level')[1] as { id: string };
+        harness.onEvent!({ type: 'response', id: second.id, command: 'set_thinking_level', success: true });
+        await replyToConfigurationReadback({ model: { id: 'model', provider: 'provider' }, thinkingLevel: 'low' }, 2);
+        await expect(confirmed).resolves.toMatchObject({ status: 'applied' });
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'preserve this input' })));
         harness.onError?.(new Error('finish test'));
         await running;
     });
@@ -970,6 +1009,7 @@ describe('Pi native steering delivery mode', () => {
             data: { sessionId: 'pi-steering-session', sessionFile: '/tmp/pi-steering.jsonl', isStreaming: true },
         });
         harness.onEvent!({ type: 'response', id: setThinking.id, command: 'set_thinking_level', success: true });
+        await replyToConfigurationReadback({ sessionId: 'pi-steering-session', model: { id: 'model', provider: 'provider' }, thinkingLevel: 'low' });
         await configRequest;
 
         // The stale steer is a normal prompt now, but Pi turn B is still

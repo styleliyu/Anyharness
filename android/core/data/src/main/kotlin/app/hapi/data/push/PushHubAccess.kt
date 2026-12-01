@@ -36,19 +36,6 @@ class PushHubAccess internal constructor(
         },
     )
 
-    /**
-     * Paired hub origins with the active hub first — the try-order for
-     * hub-resolving push actions (see [PushActionRunner]): the FCM payload
-     * carries no hub URL, and for the overwhelmingly common single-hub setup
-     * the first try is the only try.
-     */
-    fun pairedHubsActiveFirst(): List<String> {
-        val state = registry.state.value
-        val active = state.activeHubUrl
-        return if (active == null) state.hubs
-        else listOf(active) + state.hubs.filter { it != active }
-    }
-
     /** Runs [block] against a freshly constructed authed client for [hubUrl]. */
     suspend fun <T> withApi(hubUrl: String, block: suspend (HapiApi) -> T): T {
         val session = sessionFactory(hubUrl)
@@ -57,5 +44,17 @@ class PushHubAccess internal constructor(
         } finally {
             session.close()
         }
+    }
+
+    /** Discovery is read-only. Ambiguous or unreachable origins never receive actions. */
+    suspend fun resolveSessionSource(sessionId: String): String? {
+        val found = mutableListOf<String>()
+        for (hub in registry.state.value.hubs) {
+            try { withApi(hub) { it.getSession(sessionId) }; found.add(hub) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: app.hapi.data.api.ApiError) { if (failure.status !in listOf(403, 404)) return null }
+            catch (_: java.io.IOException) { return null }
+        }
+        return found.singleOrNull()
     }
 }

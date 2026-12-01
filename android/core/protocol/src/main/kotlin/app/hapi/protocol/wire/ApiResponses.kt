@@ -63,6 +63,7 @@ data class AuthResponse(
     /** The 4-hour JWT — `Authorization: Bearer` on every `/api` request. */
     val token: String,
     val user: AuthUser,
+    val deviceAccessToken: String? = null,
 )
 
 @Serializable
@@ -154,6 +155,7 @@ data class QueuedStateResponse(
     val queuedLocalIds: List<String>,
     val invokedLocalMessages: List<InvokedLocalMessage>,
     val indeterminateLocalIds: List<String> = emptyList(),
+    val dispatchingLocalIds: List<String> = emptyList(),
 )
 
 @Serializable

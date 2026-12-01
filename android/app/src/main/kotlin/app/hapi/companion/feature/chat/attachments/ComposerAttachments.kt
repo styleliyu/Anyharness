@@ -2,6 +2,7 @@ package app.hapi.companion.feature.chat.attachments
 
 import app.hapi.data.api.AttachmentUploadApi
 import app.hapi.protocol.wire.AttachmentMetadata
+import kotlinx.serialization.Serializable
 import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -67,10 +68,9 @@ data class ComposerAttachmentUi(
  *   send body — `previewUrl` is a small JPEG data URL
  *   ([AttachmentPolicy.PREVIEW_MAX_DIMENSION]) so user bubbles render
  *   thumbnails on every client.
- * - **Drafts (v1 simplification)**: unlike the web (IndexedDB attachment
- *   drafts), attachments never persist. Leaving the chat for good discards
- *   un-sent chips via [discardAllDetached] after best-effort hub deletes;
- *   text drafts alone survive.
+ * - Drafts retain metadata and upload ownership. An unfinished upload
+ *   restores as a failed chip requiring removal/reselection; payload bytes
+ *   are not written into preferences. Computer references never delete originals.
  * - **Inactive sessions (v1 simplification)**: the hub's upload route
  *   requires an active session, and unlike the web this tray does not
  *   resume-then-upload — a pick on an inactive session settles Failed;
@@ -78,6 +78,9 @@ data class ComposerAttachmentUi(
  *   succeeds. Uploaded paths are absolute on the agent machine, so they
  *   stay readable across a resume (even one that supersedes the id).
  */
+@Serializable
+data class DraftAttachment(val metadata: AttachmentMetadata, val ownedUpload: Boolean = false, val computerReference: Boolean = false)
+
 class ComposerAttachments(
     private val api: AttachmentUploadApi,
     private val sessionId: String,
@@ -93,9 +96,30 @@ class ComposerAttachments(
         val path: String? = null,
         /** Upload payload, retained only until the upload succeeds (retry source). */
         val bytes: ByteArray? = null,
+        val ownedUpload: Boolean = true,
+        val computerReference: Boolean = false,
     )
 
     private val entries = MutableStateFlow<List<Entry>>(emptyList())
+
+    fun snapshot(): List<DraftAttachment> = entries.value.map { entry ->
+        DraftAttachment(AttachmentMetadata(entry.ui.id, entry.ui.filename, entry.ui.mimeType, entry.ui.sizeBytes, entry.path ?: ""), entry.ownedUpload, entry.computerReference)
+    }
+
+    /** References from the task computer must never use the upload-delete API. */
+    fun addReference(metadata: AttachmentMetadata) {
+        restore(snapshot() + DraftAttachment(metadata, false, true))
+    }
+
+    fun restore(saved: List<DraftAttachment>) {
+        val existing = entries.value.associateBy { it.ui.id }
+        entries.value = saved.distinctBy { it.metadata.id }.map { savedEntry ->
+            val meta = savedEntry.metadata
+            existing[meta.id]?.takeIf { it.path.orEmpty() == meta.path } ?: Entry(ComposerAttachmentUi(meta.id, meta.filename, meta.mimeType, meta.size, null,
+                if (meta.path.isBlank()) ComposerAttachmentStatus.Failed else ComposerAttachmentStatus.Ready),
+                path = meta.path.takeIf { it.isNotBlank() }, ownedUpload = savedEntry.ownedUpload, computerReference = savedEntry.computerReference)
+        }
+    }
 
     /** Chip states for the composer row. */
     val items: StateFlow<List<ComposerAttachmentUi>> = entries
@@ -151,7 +175,7 @@ class ComposerAttachments(
             removed = list.firstOrNull { it.ui.id == id }
             list.filterNot { it.ui.id == id }
         }
-        removed?.path?.let { path ->
+        removed?.takeIf { it.ownedUpload }?.path?.let { path ->
             scope.launch { runCatching { api.deleteUpload(sessionId, path) } }
         }
     }
@@ -195,7 +219,7 @@ class ComposerAttachments(
             dropped = list
             emptyList()
         }
-        val paths = dropped.mapNotNull { it.path }
+        val paths = dropped.filter { it.ownedUpload }.mapNotNull { it.path }
         if (paths.isEmpty()) return
         (detachedCleanupScope ?: GlobalScope).launch(Dispatchers.IO) {
             paths.forEach { path -> runCatching { api.deleteUpload(sessionId, path) } }

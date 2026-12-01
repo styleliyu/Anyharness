@@ -10,8 +10,8 @@ export function parseDshCommandOptions(commandArgs: string[]) {
     if (commandArgs.includes('--yolo')) {
         throw new Error('DeepSeek Harness permission policy is configured by the ACP server')
     }
-    if (options.effort || options.modelReasoningEffort) {
-        throw new Error('DeepSeek Harness effort is configured by the ACP server')
+    if (options.modelReasoningEffort) {
+        throw new Error('Use --effort with a native DSH thought_level value')
     }
     return { ...options, startingMode: 'remote' as const }
 }

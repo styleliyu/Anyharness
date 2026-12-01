@@ -191,11 +191,13 @@ export type PiRpcCommand =
     | { id?: string; type: 'steer'; message: string; images?: PiImageContent[] }
     | { id?: string; type: 'follow_up'; message: string; images?: PiImageContent[] }
     | { id?: string; type: 'abort' }
+    | { id?: string; type: 'clear_queue' }
     | PiExtensionUiResponse
     | { type: 'new_session' }
     | { type: 'get_state' }
     | { type: 'set_model'; provider: string; modelId: string }
     | { type: 'get_available_models' }
+    | { type: 'get_available_thinking_levels' }
     | { type: 'set_thinking_level'; level: PiThinkingLevel }
     | { type: 'get_commands' }
     | { id?: string; type: 'get_session_stats' }

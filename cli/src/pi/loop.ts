@@ -437,11 +437,13 @@ export type PiTransportEventController = {
 };
 
 type PiTransportEventOptions = {
+    onExtensionStatus?: (key: string, value: string | undefined) => void;
     onStartupFailure?: (error: Error) => void;
     onReady?: () => void;
     /** Observes each Pi agent_start/turn_start without releasing the prompt queue. */
     onAgentLifecycleStarted?: () => void;
     onAgentSettled?: () => void;
+    onAssistantResult?: (text: string, failed: boolean) => void;
     onPromptRejected?: (localId?: string) => void;
     /** Return false to keep this prompt generation open for a late lifecycle. */
     onPromptLifecycleMissing?: (localId?: string) => void | boolean;
@@ -706,6 +708,10 @@ export function wireTransportEvents(
         if (event.type === 'response') {
             const parsed = PiResponseEventSchema.safeParse(event);
             if (parsed.success) {
+                // Managed control commands never append a user turn. Their
+                // status response has its own correlation and must not affect
+                // the active prompt's acceptance/settlement tracking.
+                if (parsed.data.id?.startsWith('hapi-catalog:')) return;
                 const isCurrentPrompt = parsed.data.command === 'prompt'
                     && !deliveredSettlement
                     && !activePromptResponseAccepted
@@ -767,6 +773,7 @@ export function wireTransportEvents(
         if (event.type === 'extension_ui_request') {
             const parsed = PiExtensionUiRequestSchema.safeParse(event);
             if (parsed.success) {
+                if (parsed.data.method === 'setStatus') options.onExtensionStatus?.(parsed.data.statusKey, parsed.data.statusText);
                 extensionUi.handle(parsed.data);
             } else {
                 logger.debug('[pi] Ignoring malformed extension_ui_request');
@@ -842,6 +849,12 @@ export function wireTransportEvents(
             maintenanceActive.delete('summary');
         }
         lifecycleTimeline.emit(event, session);
+        if (event.type === 'message_end') {
+            const message = (event as { message?: { role?: string; content?: Array<{ type?: string; text?: string }>; stopReason?: string } }).message;
+            if (message?.role === 'assistant') options.onAssistantResult?.((message.content ?? [])
+                .filter(item => item.type === 'text' && typeof item.text === 'string').map(item => item.text).join('\n'),
+                message.stopReason === 'error' || message.stopReason === 'aborted');
+        }
         sendMessages(assistantMessageAccumulator.handleEvent(event));
 
         if (event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') {

@@ -18,7 +18,7 @@ import type { CliSocketWithData, SocketData, SocketServer } from './socketTypes'
 
 const jwtPayloadSchema = z.object({
     uid: z.number(),
-    ns: z.string()
+    ns: z.string(), did: z.string().optional(), dv: z.number().int().optional()
 })
 
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
@@ -153,6 +153,9 @@ export function createSocketServer(deps: SocketServerDeps): {
                 return next(new Error('Invalid token payload'))
             }
             socket.data.userId = parsed.data.uid
+            if (parsed.data.did && (parsed.data.dv === undefined || !deps.store.accessDevices.valid(parsed.data.ns, parsed.data.did, parsed.data.dv))) return next(new Error('Device access revoked'))
+            socket.data.deviceId = parsed.data.did
+            socket.data.deviceVersion = parsed.data.dv
             socket.data.namespace = parsed.data.ns
             next()
             return
@@ -160,7 +163,13 @@ export function createSocketServer(deps: SocketServerDeps): {
             return next(new Error('Invalid token'))
         }
     })
-    terminalNs.on('connection', (socket) => registerTerminalHandlers(socket, {
+    terminalNs.on('connection', (socket) => {
+        const off = deps.store.accessDevices.onRevoked((namespace, id) => {
+            if (socket.data.namespace === namespace && socket.data.deviceId === id) socket.disconnect(true)
+        })
+        socket.on('disconnect', off)
+        if (socket.data.deviceId && !deps.store.accessDevices.valid(socket.data.namespace!, socket.data.deviceId, socket.data.deviceVersion ?? -1)) { socket.disconnect(true); return }
+        registerTerminalHandlers(socket, {
         io,
         getSession: (sessionId) => {
             return deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
@@ -168,7 +177,8 @@ export function createSocketServer(deps: SocketServerDeps): {
         terminalRegistry,
         maxTerminalsPerSocket,
         maxTerminalsPerSession
-    }))
+        })
+    })
 
     return { io, engine, rpcRegistry }
 }

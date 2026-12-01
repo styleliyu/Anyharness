@@ -5,6 +5,13 @@ import { describe, expect, it } from 'vitest'
 import { MachinePathPolicy } from './machinePathPolicy'
 
 describe('MachinePathPolicy', () => {
+    it('refuses browsing and spawning with an explicitly closed management scope', async () => {
+        const policy = new MachinePathPolicy({ workspaceRoots: [], denyUnscoped: true })
+        expect(await policy.allowsBrowse(tmpdir())).toBe(false)
+        expect(await policy.allowsSpawn(tmpdir())).toBe(false)
+        const standalone = new MachinePathPolicy({ denyUnscoped: false })
+        expect(await standalone.allowsSpawn(tmpdir())).toBe(true)
+    })
     it('accepts paths inside any configured root and rejects prefix collisions', async () => {
         const base = await mkdtemp(join(tmpdir(), 'hapi-path-policy-'))
         const first = join(base, 'one')

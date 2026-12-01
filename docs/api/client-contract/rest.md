@@ -34,6 +34,20 @@ Source: `hub/src/web/routes/sessions.ts`; shapes `SessionSchema` (`shared/src/sc
 | `GET /api/sessions` | Query: `limit?` (1–500), `order?=updatedAt` | `{sessions: (SessionSummary & {futureScheduledMessageCount, nextScheduledAt})[]}` |
 | `PUT /api/sessions/:id/read-state` | `{type: "read", readRevision, expectedVersion}` or `{type: "unread", expectedVersion}` | `{status, contentRevision, readState}`; see [Read state](./read-state.md) |
 | `GET /api/sessions/:id` | — | `{session: Session}` (full record incl. `metadata`, `agentState`, `todos`, versions) |
+| `POST /api/sessions/:id/queue-control` | `{action: 'stop'\|'resume', operationId, expectedRevision, expectedRuntimeId, expectedTurnId}` | `{queueControl}`; 200 for confirmed sync, 202 for an unconfirmed outcome; 409 with `{code, queueControl?}` for a stale/conflicting/unsettled request |
+
+DSH advertises `metadata.capabilities.queueControl`. Its Hub-owned `session.queueControl`
+contains `revision`, `policy` (`open`/`held`), `phase` (`synced`/`stopping`/`resuming`/`unknown`),
+`runtimeId`, `turnId`, `operationId` and `action`. Stop retains pending rows under their
+original local IDs and saved model preferences; only explicit resume releases them.
+New input is allowed after a confirmed stop while the old rows remain held. During
+unsettled control or runtime reconciliation, a new message returns 409
+`control_unsettled`; keep its draft and attachments. A retry of an existing local ID
+retains its original delivery facts. Reuse an operation ID when its result is unknown;
+an old operation is never re-executed after a later operation supersedes it.
+Queued messages may include `queueHeld` and `queueMode`; queued-state adds
+`heldLocalIds` for controlled queues. CLI backfill must supply the owning `runtimeId`
+query parameter. Ordinary web/native clients continue using REST and SSE.
 
 Default list order is `globalPinned` → `pinned` →
 `lastUserMessageAt ?? createdAt` descending, then `createdAt` descending and

@@ -20,6 +20,7 @@ data class JwtClaims(
     val ns: String? = null,
     /** Expiry in epoch **milliseconds** (wire `exp` is seconds), or null. */
     val expiresAtMs: Long? = null,
+    val deviceId: String? = null,
 )
 
 /**
@@ -47,6 +48,7 @@ object JwtPeek {
         return JwtClaims(
             uid = payload["uid"].longOrNull,
             ns = payload["ns"].stringOrNull,
+            deviceId = payload["did"].stringOrNull,
             expiresAtMs = payload["exp"].longOrNull?.let { it * 1000 },
         )
     }

@@ -43,7 +43,12 @@ import kotlinx.serialization.json.jsonPrimitive
 
 // ------------------------------------------------------------------ fakes --
 
-private class FakeGateway : NewSessionGateway {
+private class FakeGateway : NewSessionGateway, DshCatalogGateway {
+    val dshCalls = mutableListOf<Pair<String, String>>()
+    override suspend fun dshModels(machineId: String, cwd: String): CodexModelsResponse {
+        dshCalls += machineId to cwd
+        return CodexModelsResponse(success = true, models = listOf(CodexModelSummary(id = "dsh-real", displayName = "DSH model", isDefault = true)))
+    }
     val listDirectoryCalls = mutableListOf<Pair<String, String>>()
     val pathsExistCalls = mutableListOf<Pair<String, List<String>>>()
     val spawnCalls = mutableListOf<Pair<String, SpawnSessionRequest>>()
@@ -529,6 +534,25 @@ class NewSessionLogicTest {
 // ---------------------------------------------------------- view model flow --
 
 class NewSessionViewModelTest {
+
+    @Test fun `DSH uses its directory catalog and saves its chosen default before spawning`() = runTest {
+        val gateway = FakeGateway()
+        val prefs = FakePrefs()
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), prefs)
+        advanceUntilIdle()
+        vm.setAgent("dsh")
+        vm.setDirectory("/repo/one")
+        advanceUntilIdle()
+        assertEquals("m1" to "/repo/one", gateway.dshCalls.last())
+        assertTrue(gateway.codexCalls.isEmpty())
+        vm.setModel("dsh-real")
+        advanceUntilIdle()
+        assertEquals("dsh-real", prefs.stored.launchSettings["m1"]?.get("dsh")?.model)
+        assertTrue(gateway.spawnCalls.isEmpty())
+        vm.setDirectory("/repo/two")
+        advanceUntilIdle()
+        assertEquals("m1" to "/repo/two", gateway.dshCalls.last())
+    }
 
     /**
      * VM scope on the test scheduler as FOREGROUND work: `advanceUntilIdle`

@@ -1,6 +1,7 @@
-import type { SessionReadState } from '@hapi/protocol'
+import type { QueueControl, QueueModeSnapshot, SessionReadState } from '@hapi/protocol'
 
 export type StoredSession = {
+    queueControl?: QueueControl
     contentRevision?: number
     readState?: SessionReadState
     id: string
@@ -46,6 +47,8 @@ export type StoredMachine = {
 export type MessageDeliveryState = 'indeterminate'
 
 export type StoredMessage = {
+    queueHeld?: true
+    queueMode?: QueueModeSnapshot
     deliveryPending?: true
     contentRevision?: number
     id: string

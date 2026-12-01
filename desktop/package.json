@@ -1,0 +1,65 @@
+{
+    "name": "anyharness-desktop",
+    "version": "0.3.0",
+    "private": true,
+    "description": "AnyHarness desktop workbench and companion service manager",
+    "author": "AnyHarness contributors",
+    "license": "AGPL-3.0-only",
+    "main": "src/main.cjs",
+    "scripts": {
+        "dev": "node scripts/dev.cjs",
+        "test": "bun test src/*.test.cjs",
+        "package:win": "bun scripts/prepare.ts && node scripts/package.cjs",
+        "prepare:resources": "bun scripts/prepare-resources.ts"
+    },
+    "dependencies": {
+        "qrcode": "^1.5.4"
+    },
+    "devDependencies": {
+        "electron": "45.2.3",
+        "electron-builder": "26.18.0"
+    },
+    "build": {
+        "appId": "app.anyharness.desktop",
+        "productName": "AnyHarness",
+        "afterPack": "scripts/after-pack.cjs",
+        "afterAllArtifactBuild": "scripts/after-artifacts.cjs",
+        "directories": {
+            "output": "dist"
+        },
+        "files": [
+            "src/**",
+            "package.json"
+        ],
+        "extraResources": [
+            {
+                "from": "../cli/dist-exe/bun-windows-x64/hapi.exe",
+                "to": "backend/hapi.exe"
+            },
+            {
+                "from": ".runtime/distribution/runtime",
+                "to": "runtime"
+            },
+            {
+                "from": ".runtime/distribution/updates",
+                "to": "updates"
+            },
+            {
+                "from": ".runtime/distribution/licenses",
+                "to": "licenses"
+            }
+        ],
+        "win": {
+            "target": "nsis",
+            "signAndEditExecutable": false
+        },
+        "nsis": {
+            "oneClick": false,
+            "perMachine": false,
+            "allowToChangeInstallationDirectory": true,
+            "deleteAppDataOnUninstall": false,
+            "createDesktopShortcut": true
+        },
+        "artifactName": "AnyHarness-Setup-${version}.${ext}"
+    }
+}

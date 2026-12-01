@@ -19,7 +19,7 @@ import okhttp3.mockwebserver.MockWebServer
  * Notification-action delivery through a **real** `HubSession` (constructed
  * on demand from stored credentials, as the workers do) against two
  * MockWebServer "hubs": wire bodies, auth header, and the multi-hub
- * resolution order (active hub first, fall through on 404 session-miss).
+ * source binding (a miss or outage never redirects a write).
  */
 class PushActionRunnerTest {
 
@@ -29,6 +29,7 @@ class PushActionRunnerTest {
     private lateinit var hubB: String
     private lateinit var registry: HubRegistry
     private lateinit var runner: PushActionRunner
+    private lateinit var access: PushHubAccess
 
     private val jwt = fakeJwt(expSeconds = 4_000_000_000)
 
@@ -62,11 +63,10 @@ class PushActionRunnerTest {
             registry.addHub(hubB, makeActive = false)
         }
         val serverUrls = mapOf(hubA to serverA.url("/"), hubB to serverB.url("/"))
-        runner = PushActionRunner(
-            PushHubAccess(registry) { hubUrl ->
+        access = PushHubAccess(registry) { hubUrl ->
                 HubSession(checkNotNull(serverUrls[hubUrl]), credentials)
             }
-        )
+        runner = PushActionRunner(access, hubA)
     }
 
     @AfterTest
@@ -81,6 +81,23 @@ class PushActionRunnerTest {
 
     private fun sessionNotFound() = MockResponse().setResponseCode(404)
         .setBody("""{"error":"Session not found"}""")
+
+    private fun sessionFound() = MockResponse().setBody("""{"session":{"id":"s1","namespace":"default","seq":1,"createdAt":1,"updatedAt":1,"active":true,"metadataVersion":1,"agentStateVersion":1,"thinking":false,"thinkingAt":0}}""")
+
+    @Test fun `source discovery is read only and refuses duplicate session ids`() = runBlocking {
+        serverA.enqueue(sessionFound()); serverB.enqueue(sessionFound())
+        assertEquals(null, access.resolveSessionSource("s1"))
+        assertEquals("GET", serverA.takeRequest().method)
+        assertEquals("GET", serverB.takeRequest().method)
+    }
+
+    @Test fun `source discovery binds the sole matching hub without changing active hub`() = runBlocking {
+        serverA.enqueue(sessionNotFound()); serverB.enqueue(sessionFound())
+        assertEquals(hubB, access.resolveSessionSource("s1"))
+        assertEquals(hubA, registry.state.value.activeHubUrl)
+        assertEquals("GET", serverA.takeRequest().method)
+        assertEquals("GET", serverB.takeRequest().method)
+    }
 
     // ------------------------------------------------------------ wire shape --
 
@@ -126,26 +143,26 @@ class PushActionRunnerTest {
     // ------------------------------------------------------ hub resolution --
 
     @Test
-    fun `session-miss on the active hub falls through to the next paired hub`() {
+    fun `session-miss on the bound hub never sends to another paired hub`() {
         serverA.enqueue(sessionNotFound())
         serverB.enqueue(ok())
 
         val outcome = runBlocking { runner.approve("s1", "r1") }
 
-        assertEquals(PushActionOutcome.Success(hubB), outcome)
+        assertEquals(PushActionOutcome.SessionNotFound, outcome)
         assertEquals("/api/sessions/s1/permissions/r1/approve", serverA.takeRequest().path)
-        assertEquals("/api/sessions/s1/permissions/r1/approve", serverB.takeRequest().path)
+        assertEquals(0, serverB.requestCount)
     }
 
     @Test
-    fun `the active hub is always tried first`() {
+    fun `changing the active hub never redirects a bound action`() {
         runBlocking { registry.setActiveHub(hubB) }
-        serverB.enqueue(ok())
+        serverA.enqueue(ok())
 
         val outcome = runBlocking { runner.approve("s1", "r1") }
 
-        assertEquals(PushActionOutcome.Success(hubB), outcome)
-        assertEquals(0, serverA.requestCount)
+        assertEquals(PushActionOutcome.Success(hubA), outcome)
+        assertEquals(0, serverB.requestCount)
     }
 
     @Test
@@ -194,14 +211,15 @@ class PushActionRunnerTest {
     }
 
     @Test
-    fun `an unreachable hub falls through to one that answers`() {
+    fun `an unreachable bound hub stays retryable without trying another hub`() {
         val deadPort = serverA.port
         serverA.shutdown() // connection refused from now on
         serverB.enqueue(ok())
 
         val outcome = runBlocking { runner.approve("s1", "r1") }
 
-        assertEquals(PushActionOutcome.Success(hubB), outcome)
+        assertEquals(PushActionOutcome.Transient, outcome)
+        assertEquals(0, serverB.requestCount)
         assertTrue(deadPort > 0)
     }
 

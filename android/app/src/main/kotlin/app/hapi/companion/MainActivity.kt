@@ -24,6 +24,7 @@ import app.hapi.companion.feature.share.parseSharedIntent
 import app.hapi.companion.push.PushBinding
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.pairing.BindLink
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -37,7 +38,7 @@ import kotlinx.coroutines.launch
  *    [BindLink]) → [AppGraph.pendingBindLink];
  *  - the **internal** notification-tap route ([PushNotifications.ACTION_OPEN_SESSION]
  *    + session-id extra, B-M4a — explicit intent, deliberately no public URI)
- *    → [AppGraph.pendingOpenSessionId].
+ *    → [AppGraph.pendingOpenSession].
  */
 // AppCompatActivity (not ComponentActivity) since B-M5a: the appcompat base
 // class is what applies AppCompatDelegate.setApplicationLocales on API < 33
@@ -45,6 +46,8 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private val appGraph: AppGraph get() = (application as HapiApp).appGraph
+
+    private var openSessionJob: Job? = null
 
     private val notificationPermissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -133,7 +136,18 @@ class MainActivity : AppCompatActivity() {
     private fun handleOpenSessionIntent(intent: Intent?) {
         if (intent?.action != PushNotifications.ACTION_OPEN_SESSION) return
         val sessionId = intent.getStringExtra(PushNotifications.EXTRA_SESSION_ID) ?: return
-        appGraph.pendingOpenSessionId.value = sessionId
+        val hub = intent.getStringExtra(app.hapi.companion.fcm.NotificationActionReceiver.EXTRA_HUB_URL)
+            ?: intent.getStringExtra(app.hapi.companion.feature.taskwatch.TaskWatchService.EXTRA_HUB)
+            ?: return
+        openSessionJob?.cancel()
+        openSessionJob = lifecycleScope.launch {
+            appGraph.awaitReady()
+            if (appGraph.hubRegistry.setActiveHub(hub)) {
+                appGraph.activeHubGraph.first { it?.hubUrl == hub }
+                if (appGraph.hubRegistry.activeHubUrl == hub) appGraph.pendingOpenSession.value = AppGraph.OpenSessionTarget(
+                    hub, sessionId, intent.getStringExtra(app.hapi.companion.feature.taskwatch.TaskWatchService.EXTRA_TASK))
+            }
+        }
     }
 
     /**

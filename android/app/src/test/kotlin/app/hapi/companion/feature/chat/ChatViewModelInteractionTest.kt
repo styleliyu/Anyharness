@@ -323,6 +323,9 @@ private class RecordingChatApi : ChatSessionApi {
 }
 
 private class FakeDrafts : ChatDrafts {
+    var liveEnabled = false
+    private val liveDraft = MutableStateFlow<app.hapi.companion.feature.chat.composer.SavedComposer?>(null)
+    override fun live(sessionId: String) = if (liveEnabled) liveDraft else null
     val map = mutableMapOf<String, String>()
     val sharedReceipts = mutableSetOf<Pair<String, String>>()
     var loadGate: CompletableDeferred<Unit>? = null
@@ -447,6 +450,7 @@ private class InteractionHarness(
     testScope: TestScope,
     detail: Session = detail(),
     val scratchlist: FakeScratchlist? = null,
+    val drafts: FakeDrafts = FakeDrafts(),
 ) {
     val api = RecordingChatApi()
     val scope = testScope.backgroundScope
@@ -454,7 +458,6 @@ private class InteractionHarness(
         detailToLoad = detail
         setDetail(detail)
     }
-    val drafts = FakeDrafts()
     val messageWindows = MessageWindowStores(api = api, scope = scope)
     val engine = SseEngine(
         baseUrl = "http://hub.test",
@@ -488,6 +491,26 @@ private class InteractionHarness(
 // ------------------------------------------------------------------ tests --
 
 class ChatViewModelInteractionTest {
+    @Test fun `app and capsule share text references and quotes while both inputs are alive`() = runTest {
+        val drafts = FakeDrafts().apply { liveEnabled = true }
+        val appChat = InteractionHarness(this, drafts = drafts)
+        val capsule = InteractionHarness(this, drafts = drafts)
+        appChat.viewModel.start(); capsule.viewModel.start()
+        testScheduler.runCurrent()
+        appChat.viewModel.setComposerText("shared draft")
+        appChat.viewModel.addQuote("shared quote")
+        val file = app.hapi.protocol.wire.AttachmentMetadata("file", "notes.txt", "text/plain", 2, "/repo/app/notes.txt")
+        appChat.viewModel.attachments.addReference(file)
+        testScheduler.runCurrent()
+        assertEquals("shared draft", capsule.viewModel.composer.value.text)
+        assertEquals(file, capsule.viewModel.attachments.snapshot().single().metadata)
+        assertEquals("shared quote", capsule.viewModel.quotes.value.single().text)
+        capsule.viewModel.setComposerText("changed in capsule")
+        testScheduler.runCurrent()
+        assertEquals("changed in capsule", appChat.viewModel.composer.value.text)
+        assertEquals(1, appChat.viewModel.attachments.snapshot().size)
+        appChat.viewModel.stop(); capsule.viewModel.stop()
+    }
 
     private fun planDetail(): Session = detail(
         flavor = "codex", agentState = AgentState(codexPlanProposalId = "plan-1"),
@@ -1048,10 +1071,25 @@ class ChatViewModelInteractionTest {
             listOf(app.hapi.protocol.window.WindowMessage(queuedServerRow("srv-3", "l-3", "edit me"))),
         )
         harness.viewModel.queuedRows.first { rows -> rows.any { it.id == "srv-3" } }
+        val original = app.hapi.protocol.wire.AttachmentMetadata("original", "notes.txt", "text/plain", 5, "/repo/app/notes.txt")
+        harness.viewModel.setComposerText("ordinary draft")
+        harness.viewModel.addQuote("ordinary quote")
+        harness.viewModel.attachments.addReference(original)
 
         harness.viewModel.editQueuedMessage("srv-3")
         harness.viewModel.composer.first { it.text == "edit me" }
         assertEquals(listOf("srv-3"), harness.api.cancelCalls.value)
+        assertTrue(harness.viewModel.editingQueue.value)
+        assertTrue(harness.viewModel.quotes.value.isEmpty())
+        assertTrue(harness.viewModel.attachments.snapshot().isEmpty())
+        harness.viewModel.setComposerText("revised queue draft")
+        harness.viewModel.switchQueueDraft()
+        harness.viewModel.composer.first { it.text == "ordinary draft" }
+        assertEquals("ordinary quote", harness.viewModel.quotes.value.single().text)
+        assertEquals(original, harness.viewModel.attachments.snapshot().single().metadata)
+        harness.viewModel.switchQueueDraft()
+        harness.viewModel.composer.first { it.text == "revised queue draft" }
+        assertTrue(harness.viewModel.quotes.value.isEmpty())
     }
 
     // ------------------------------------------------------ scheduled send --

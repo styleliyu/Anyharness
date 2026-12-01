@@ -4,6 +4,7 @@
 
     <!-- Everything the app does rides HTTPS to the paired hub. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- FCM push (B-M4a): OS notifications for permission requests / ready /
@@ -11,13 +12,11 @@
          denial just silences the OS surface — in-app SSE is unaffected. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- WorkManager's library manifest merges FOREGROUND_SERVICE in; we
-         never run foreground work (expedited is API 31+ JobScheduler only,
-         see NotificationActionReceiver), so strip it from the merged
-         manifest — Play flags FGS permissions for declaration review. -->
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE"
-        tools:node="remove" />
+    <!-- User-started task following keeps a foreground notification and an
+         optional overlay. It ends independently of the computer-side task. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- QR pairing only; the app is fully usable without a camera
          (manual hub URL + token entry), hence required="false". -->
@@ -48,6 +47,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.HapiCompanion"
         android:usesCleartextTraffic="false">
+
+        <service android:name=".feature.taskwatch.TaskWatchService"
+            android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started, visible remote coding task monitoring and interactive overlay; ends when the user stops watching." />
+        </service>
 
         <activity
             android:name=".MainActivity"
@@ -88,6 +93,11 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/attachment_file_paths" />
+        </provider>
+
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_file_paths" />
         </provider>
 
         <!-- zxing-android-embedded pins its stock CaptureActivity to

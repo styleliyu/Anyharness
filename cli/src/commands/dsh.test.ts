@@ -26,4 +26,8 @@ describe('parseDshCommandOptions', () => {
                 startingMode: 'remote' as const
             })
     })
+
+    it('passes native effort values without mapping them to another agent catalog', () => {
+        expect(parseDshCommandOptions(['--effort', '2']).effort).toBe('2')
+    })
 })

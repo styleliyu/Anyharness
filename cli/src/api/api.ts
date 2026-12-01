@@ -23,6 +23,12 @@ import { ApiSessionClient, type ApiSessionClientOptions } from './apiSession'
 import { buildHubRequestHeaders } from './hubExtraHeaders'
 
 export class ApiClient {
+    async harnessRuntime(sessionId: string, request: import('@hapi/protocol').HarnessRuntimeRequest): Promise<import('@hapi/protocol').HarnessRuntimeResponse> {
+        const { HarnessRuntimeResponseSchema } = await import('@hapi/protocol')
+        const response = await axios.post(`${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/harness-runtime`, request,
+            { headers: this.authHeaders(), timeout: 60_000 })
+        return HarnessRuntimeResponseSchema.parse(response.data)
+    }
     static async create(): Promise<ApiClient> {
         return new ApiClient(getAuthToken())
     }

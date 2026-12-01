@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { isObject } from '@hapi/protocol'
+import { isObject, HarnessInputConfigurationSchema, type HarnessConfigSnapshot } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -22,6 +22,7 @@ import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
+import { hasControlledQueue, QueueControlError } from './queueControlService'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
@@ -65,6 +66,8 @@ function toDecryptedMessage(message: StoredMessageForDelivery): DecryptedMessage
         createdAt: message.createdAt,
         invokedAt: message.invokedAt,
         scheduledAt: message.scheduledAt,
+        ...(message.queueHeld ? { queueHeld: true as const } : {}),
+        ...(message.queueMode ? { queueMode: message.queueMode } : {}),
         ...(message.deliveryState ? { deliveryState: message.deliveryState } : {}),
         ...(message.deliveryPending ? { deliveryPending: true as const } : {})
     }
@@ -185,8 +188,63 @@ export class MessageService {
         private readonly store: Store,
         private readonly io: Server,
         private readonly publisher: EventPublisher,
-        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void
+        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void,
+        private readonly queueReady?: (sessionId: string) => boolean,
+        private readonly queueTarget?: (sessionId: string) => string | undefined
     ) {
+    }
+
+    private controlled(sessionId: string): boolean {
+        return hasControlledQueue(this.store.sessions.getSession(sessionId))
+    }
+
+    private deliveryRoom(sessionId: string): string {
+        if (!this.controlled(sessionId)) return `session:${sessionId}`
+        const target = this.queueTarget?.(sessionId)
+        if (!target) throw new QueueControlError('control_unsettled', this.store.sessions.getSession(sessionId)?.queueControl)
+        return target
+    }
+
+    private queueGated(sessionId: string): boolean {
+        const session = this.store.sessions.getSession(sessionId)
+        const task = session ? this.store.harness.taskForSession(session.namespace, sessionId) : null
+        if (task?.control && task.control.phase !== 'synced') return true
+        if (!this.controlled(sessionId)) return false
+        return this.store.sessions.getSession(sessionId)?.queueControl?.phase !== 'synced'
+            || this.queueReady?.(sessionId) !== true
+    }
+
+    private canDeliver(sessionId: string, message: StoredMessageForDelivery): boolean {
+        return !this.queueGated(sessionId) && (!this.controlled(sessionId) || (!message.queueHeld
+            && !message.deliveryPending && !message.deliveryState && message.invokedAt === null))
+    }
+
+    private noteDispatch(sessionId: string, message: StoredMessageForDelivery): void {
+        if (this.controlled(sessionId) && message.localId) {
+            this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'dispatching')
+        }
+    }
+
+    /** Restore positively retained rows while the runtime's prepare fence is closed. */
+    restoreHeldMessages(sessionId: string, present: Set<string>): void {
+        for (const msg of this.store.messages.getUninvokedLocalMessages(sessionId)) {
+            if (msg.scheduledAt !== null && msg.scheduledAt > Date.now()) continue
+            if (!msg.queueHeld || !msg.queueMode || (msg.deliveryState && !msg.deliveryPending) || !msg.localId || present.has(msg.localId)) continue
+            this.noteDispatch(sessionId, msg)
+            this.io.of('/cli').to(this.deliveryRoom(sessionId)).emit('update', {
+                id: msg.id, seq: msg.seq, createdAt: msg.createdAt,
+                body: { t: 'new-message', sid: sessionId, message: toDecryptedMessage(msg) }
+            })
+        }
+    }
+
+    confirmRuntimeConsumed(sessionId: string, localIds: string[]): void {
+        const states = this.store.messages.getLocalMessageStates(sessionId, localIds)
+        const confirmed = states.filter(row => row.invokedAt === null).map(row => row.localId)
+        if (!confirmed.length) return
+        const invokedAt = Date.now()
+        this.store.messages.markMessagesInvoked(sessionId, confirmed, invokedAt)
+        this.publisher.emit({ type: 'messages-consumed', sessionId, localIds: confirmed, invokedAt })
     }
 
     private forgetScheduledMatureNotified(localIds: Iterable<string>): void {
@@ -260,6 +318,8 @@ export class MessageService {
         const states = this.store.messages.getLocalMessageStates(sessionId, localIds)
         const dispatchingLocalIds = states.filter(state => state.invokedAt === null && state.deliveryState === 'dispatching').map(state => state.localId)
         return {
+            ...(this.controlled(sessionId) ? { heldLocalIds: this.store.messages.getUninvokedLocalMessages(sessionId)
+                .filter(row => row.queueHeld && row.localId && localIds.includes(row.localId)).map(row => row.localId!) } : {}),
             ...(dispatchingLocalIds.length ? { dispatchingLocalIds } : {}),
             queuedLocalIds: states
                 .filter((state) => state.invokedAt === null && state.deliveryState !== 'indeterminate' && state.deliveryState !== 'dispatching')
@@ -525,24 +585,19 @@ export class MessageService {
 
     /** CLI reconnect backfill — excludes future-scheduled rows so the runner does
      *  not consume them ahead of their scheduled_at.  See messages.ts:getDeliverableMessagesAfter. */
-    getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number }): DecryptedMessage[] {
+    getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number; runtimeId?: string }): DecryptedMessage[] {
+        if (this.queueGated(sessionId)) return []
+        if (this.controlled(sessionId) && options.runtimeId !== this.store.sessions.getSession(sessionId)?.queueControl?.runtimeId) return []
         const stored = this.store.messages.getDeliverableMessagesAfter(
             sessionId,
             options.afterSeq,
             options.now,
             options.limit
         )
-        return stored.map((message) => ({
-            id: message.id,
-            seq: message.seq,
-            localId: message.localId,
-            content: contentForDeferredDelivery(message.content),
-            createdAt: message.createdAt,
-            invokedAt: message.invokedAt,
-            scheduledAt: message.scheduledAt,
-            ...(message.deliveryState ? { deliveryState: message.deliveryState } : {}),
-            ...(message.deliveryPending ? { deliveryPending: true as const } : {})
-        }))
+        return stored.filter(message => this.canDeliver(sessionId, message)).map(message => {
+            this.noteDispatch(sessionId, message)
+            return { ...toDecryptedMessage(message), content: contentForDeferredDelivery(message.content) }
+        })
     }
 
     async cancelQueuedMessage(
@@ -568,6 +623,25 @@ export class MessageService {
         // Phase 2: row is still queued. Ask the CLI whether it already shifted the item
         // (race window between collectBatch() shift and messages-consumed ack).
         const { localId, resolvedId, scheduledAt } = lookup
+        if (this.controlled(sessionId) && localId && !(scheduledAt !== null && scheduledAt > Date.now())) {
+            if (this.queueGated(sessionId)) throw new QueueControlError('control_unsettled', this.store.sessions.getSession(sessionId)?.queueControl)
+            const ack = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
+            if (ack === 'consumed') return this.recordConsumedAcknowledgement(sessionId, localId)
+            if (ack === 'removed') {
+                this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+                const after = this.store.messages.lookupQueuedMessage(sessionId, localId)
+                if (after.status === 'invoked') return after
+                this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
+                return { status: 'cancelled', localId }
+            }
+            if (lookup.status !== 'indeterminate') {
+                this.store.messages.setMessagesDeliveryState(sessionId, [localId], 'indeterminate')
+                this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [localId] })
+                return { status: 'busy', localId }
+            }
+            // Explicit discard of an already unknown row remains the existing
+            // resolution path below; do not infer consumption from a missing ack.
+        }
         const shared = (this.store.sessions.getSession(sessionId)?.metadata as Metadata | null)?.capabilities?.concurrentClients === true
         const connected = (this.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0
         if (shared && localId && !connected && (scheduledAt === null || scheduledAt <= Date.now())) {
@@ -747,6 +821,11 @@ export class MessageService {
         sessionId: string,
         messageId: string
     ): Promise<RetryIndeterminateMessageResult> {
+        if (this.queueGated(sessionId)) throw new QueueControlError('control_unsettled', this.store.sessions.getSession(sessionId)?.queueControl)
+        const held = this.store.messages.getUninvokedLocalMessages(sessionId).find(row => row.id === messageId || row.localId === messageId)
+        if (held && (held.queueHeld || (this.controlled(sessionId) && !held.queueMode))) {
+            return { status: 'retry-unavailable', localId: held.localId! }
+        }
         const lookup = this.store.messages.lookupQueuedMessage(sessionId, messageId)
         if (lookup.status === 'absent') return { status: 'not-found' }
         if (lookup.status === 'invoked') {
@@ -798,6 +877,10 @@ export class MessageService {
 
         const message = this.store.messages.claimIndeterminateMessage(sessionId, messageId)
         if (!message || !message.localId) return { status: 'not-found' }
+        if (this.queueGated(sessionId) || message.queueHeld) {
+            this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'indeterminate')
+            return { status: 'retry-unavailable', localId: message.localId }
+        }
 
         const update = {
             id: message.id,
@@ -809,6 +892,7 @@ export class MessageService {
                 messageId: message.id,
                 localId: message.localId,
                 message: {
+                    ...(message.queueMode ? { queueMode: message.queueMode } : {}),
                     id: message.id,
                     seq: message.seq,
                     createdAt: message.createdAt,
@@ -817,7 +901,7 @@ export class MessageService {
                 }
             }
         }
-        const room = this.io.of('/cli').to(roomName)
+        const room = this.io.of('/cli').to(this.deliveryRoom(sessionId))
         const accepted = await new Promise<boolean>((resolve) => {
             room.timeout(500).emit(
                 'update',
@@ -832,7 +916,7 @@ export class MessageService {
             this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds: [message.localId] })
             return { status: 'retry-unavailable', localId: message.localId }
         }
-        const requeued = this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'queued')
+        const requeued = this.controlled(sessionId) ? 1 : this.store.messages.setMessagesDeliveryState(sessionId, [message.localId], 'queued')
         if (requeued === 0) {
             const settled = this.store.messages.lookupQueuedMessage(sessionId, message.id)
             if (settled.status === 'invoked') return { status: 'invoked', message: toDecryptedMessage(settled.message) }
@@ -860,7 +944,7 @@ export class MessageService {
         timeoutMs: number
     ): Promise<'removed' | 'in-flight' | 'indeterminate' | 'consumed' | 'not-found' | 'timeout'> {
         return new Promise((resolve) => {
-            const room = this.io.of('/cli').to(`session:${sessionId}`)
+            const room = this.io.of('/cli').to(this.deliveryRoom(sessionId))
             // socket.io v4 BroadcastOperator: .timeout(ms).emit(event, data, ackCb)
             // ack signature: (err: Error | null, responses: T[])
             room.timeout(timeoutMs).emit(
@@ -919,7 +1003,8 @@ export class MessageService {
             sentFrom?: 'telegram-bot' | 'webapp'
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
-        }
+        },
+        onAccepted?: (sessionId: string) => void
     ): Promise<{ actualSessionId: string; createdAt: number }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
@@ -934,11 +1019,48 @@ export class MessageService {
         }
 
         const sentFrom = payload.sentFrom ?? 'webapp'
+        const original = payload.localId ? this.store.messages.lookupQueuedMessage(sessionId, payload.localId) : null
+        if (this.queueGated(sessionId) && (!original || original.status === 'absent')) {
+            throw new QueueControlError('control_unsettled', this.store.sessions.getSession(sessionId)?.queueControl)
+        }
         const deliveryMode = getNormalizedDeliveryMode(
             this.store.sessions.getSession(sessionId)?.metadata,
             payload.deliveryMode,
             payload.scheduledAt
         )
+
+        const session = this.store.sessions.getSession(sessionId)
+        const metadata = session?.metadata as Metadata | null
+        if (metadata?.flavor === 'dsh' && (metadata.runtimeConfiguration?.status !== 'applied' || !metadata.dshDesiredConfiguration)
+            && (!original || original.status === 'absent')) {
+            throw new QueueControlError('configuration_unconfirmed', session?.queueControl)
+        }
+        let immutableSnapshot: HarnessConfigSnapshot | undefined
+        let piConfiguration: import('@hapi/protocol').HarnessInputConfiguration | undefined
+        if (session && metadata?.harnessTask && (!original || original.status === 'absent')) {
+            const model = metadata.harnessDesiredConfiguration?.model
+            const task = this.store.harness.taskForSession(session.namespace, sessionId)
+            const snapshotId = task?.mainMemberId === metadata.harnessTask.memberId ? task.configSnapshotId : metadata.harnessTask.configSnapshotId
+            const baseline = snapshotId ? this.store.harness.snapshot(session.namespace, snapshotId) : null
+            const actual = HarnessInputConfigurationSchema.safeParse({ configSnapshotId: randomUUID(), model, effort: metadata.harnessDesiredConfiguration?.effort })
+            if (!metadata.harnessTask.ready || metadata.runtimeConfiguration?.status !== 'applied' || !baseline || !actual.success
+                || metadata.piCatalogRefreshPending || baseline.main.model.providerId !== model?.provider) {
+                throw new QueueControlError('configuration_unconfirmed', session.queueControl)
+            }
+            const connections = baseline.connections.map(expected => this.store.harness.connection(session.namespace, expected.connectionId))
+            const mainConnection = this.store.harness.connection(session.namespace, baseline.main.model.connectionId)
+            if (connections.some(item => !item || item.credentialStatus !== 'configured' || item.catalogStatus !== 'available')
+                || !mainConnection?.models.some(item => item.providerId === model.provider && item.modelId === actual.data.model.modelId)) {
+                throw new QueueControlError('model_connection_unavailable', session.queueControl)
+            }
+            piConfiguration = actual.data
+            immutableSnapshot = { ...baseline, configSnapshotId: actual.data.configSnapshotId, createdAt: Date.now(), main: {
+                ...baseline.main,
+                model: { ...baseline.main.model, modelId: actual.data.model.modelId, providerId: actual.data.model.provider },
+                thinking: { mode: 'value', value: actual.data.effort },
+            }, connections: connections.map(item => ({ connectionId: item!.connectionId,
+                credentialRevision: item!.credentialRevision, catalogRevision: item!.catalogRevision })) }
+        }
 
         const content = {
             role: 'user',
@@ -956,12 +1078,32 @@ export class MessageService {
         // Every user message needs an identity: agents echo the turn back under
         // it (Shared Codex clientUserMessageId), and (session, localId) is the
         // only dedupe key. A sender that omits one gets a hub-minted id.
-        const inserted = this.store.addMessageForCurrentSession(
+        const inserted = this.store.runInTransaction(() => {
+            if (immutableSnapshot && session) this.store.harness.saveSnapshot(session.namespace, immutableSnapshot)
+            const inserted = this.store.addMessageForCurrentSession(
             sessionId,
             content,
             payload.localId ?? randomUUID(),
             payload.scheduledAt ?? null
-        )
+            )
+            if (this.controlled(inserted.sessionId) && inserted.inserted && inserted.message.localId) {
+                const target = this.store.sessions.getSession(inserted.sessionId)!
+                const targetMetadata = target.metadata as Metadata | null
+                const desiredDsh = targetMetadata?.dshDesiredConfiguration
+                const harnessTask = targetMetadata?.harnessTask ? this.store.harness.task(target.namespace, targetMetadata.harnessTask.taskId) : null
+                const member = harnessTask ? this.store.harness.members(target.namespace, harnessTask.taskId).find(item => item.sessionId === target.id) : null
+                const executionId = member?.role === 'worker' ? member.executionId ?? undefined
+                    : harnessTask ? (deliveryMode === 'steer' ? harnessTask.executionId ?? randomUUID() : randomUUID()) : undefined
+                const mode = { ...(executionId ? { executionId } : {}), model: target.model, ...(targetMetadata?.flavor === 'dsh' ? {
+                    model: desiredDsh?.model !== undefined ? desiredDsh.model : target.model,
+                    effort: desiredDsh?.effort !== undefined ? desiredDsh.effort : target.effort,
+                } : {}), ...(piConfiguration ? { pi: piConfiguration } : {}) }
+                this.store.queueControls.saveMessageSnapshots(inserted.sessionId, target.namespace, [{ localId: inserted.message.localId, mode, held: false }])
+                inserted.message.queueMode = mode
+            }
+            onAccepted?.(inserted.sessionId)
+            return inserted
+        })
         const actualSessionId = inserted.sessionId
         const msg = inserted.message
         // A duplicate localId is an idempotent retry, not proof that the
@@ -971,7 +1113,7 @@ export class MessageService {
         const cliContent = inserted.inserted
             ? msg.content
             : contentForDeferredDelivery(msg.content)
-        const shouldEmitToCli = msg.deliveryState !== 'indeterminate'
+        const shouldEmitToCli = msg.deliveryState !== 'indeterminate' && this.canDeliver(actualSessionId, msg)
         this.onSessionActivity?.(actualSessionId, msg.createdAt)
 
         // Only emit to CLI if the message is not scheduled for the future.
@@ -982,6 +1124,7 @@ export class MessageService {
         // as future when it has already become past by the time we check.
         const isFutureScheduled = msg.scheduledAt !== null && msg.scheduledAt > Date.now()
         if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)) {
+            this.noteDispatch(actualSessionId, msg)
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -994,11 +1137,12 @@ export class MessageService {
                         seq: msg.seq,
                         createdAt: msg.createdAt,
                         localId: msg.localId,
-                        content: cliContent
+                        content: cliContent,
+                        ...(msg.queueMode ? { queueMode: msg.queueMode } : {})
                     }
                 }
             }
-            this.io.of('/cli').to(`session:${actualSessionId}`).emit('update', update)
+            this.io.of('/cli').to(this.deliveryRoom(actualSessionId)).emit('update', update)
         }
 
         // Always emit message-received to Web SSE so the floating bar renders.
@@ -1046,7 +1190,8 @@ export class MessageService {
         sessionId: string,
         invokedAt: number
     ): { localIds: string[]; invokedAt: number } | null {
-        const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+        if (this.controlled(sessionId)) return null
+        const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId).filter(msg => this.canDeliver(sessionId, msg))
         const localIds = queued
             .map((m) => m.localId)
             .filter((id): id is string => typeof id === 'string' && !id.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX))
@@ -1059,9 +1204,10 @@ export class MessageService {
 
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
-        const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+        const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId).filter(msg => this.canDeliver(sessionId, msg))
         if (queued.length === 0 || this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
         for (const msg of queued) {
+            this.noteDispatch(sessionId, msg)
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -1074,11 +1220,12 @@ export class MessageService {
                         seq: msg.seq,
                         createdAt: msg.createdAt,
                         localId: msg.localId,
-                        content: contentForDeferredDelivery(msg.content)
+                        content: contentForDeferredDelivery(msg.content),
+                        ...(msg.queueMode ? { queueMode: msg.queueMode } : {})
                     }
                 }
             }
-            this.io.of('/cli').to(`session:${sessionId}`).emit('update', update)
+            this.io.of('/cli').to(this.deliveryRoom(sessionId)).emit('update', update)
         }
         return queued.length
     }
@@ -1088,7 +1235,9 @@ export class MessageService {
         if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
             .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
+            .filter(msg => this.canDeliver(sessionId, msg))
         for (const msg of queued) {
+            this.noteDispatch(sessionId, msg)
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -1101,11 +1250,12 @@ export class MessageService {
                         seq: msg.seq,
                         createdAt: msg.createdAt,
                         localId: msg.localId,
-                        content: contentForDeferredDelivery(msg.content)
+                        content: contentForDeferredDelivery(msg.content),
+                        ...(msg.queueMode ? { queueMode: msg.queueMode } : {})
                     }
                 }
             }
-            this.io.of('/cli').to(`session:${sessionId}`).emit('update', update)
+            this.io.of('/cli').to(this.deliveryRoom(sessionId)).emit('update', update)
         }
         return queued.length
     }
@@ -1128,6 +1278,7 @@ export class MessageService {
         const maturedSessionIds = new Set<string>()
         const deliveryGateBySession = new Map<string, boolean>()
         for (const msg of mature) {
+            if (!this.canDeliver(msg.sessionId, msg)) continue
             let deliveryGated = deliveryGateBySession.get(msg.sessionId)
             if (deliveryGated === undefined) {
                 deliveryGated = this.store.isOpenCodeClearDeliveryGated(msg.sessionId)
@@ -1136,6 +1287,7 @@ export class MessageService {
             if (skipSessionIds?.has(msg.sessionId) || deliveryGated) {
                 continue
             }
+            this.noteDispatch(msg.sessionId, msg)
             const localId = msg.localId
             if (typeof localId === 'string' && !this.scheduledMatureNotifiedLocalIds.has(localId)) {
                 this.scheduledMatureNotifiedLocalIds.add(localId)
@@ -1153,11 +1305,12 @@ export class MessageService {
                         seq: msg.seq,
                         createdAt: msg.createdAt,
                         localId: msg.localId,
-                        content: contentForDeferredDelivery(msg.content)
+                        content: contentForDeferredDelivery(msg.content),
+                        ...(msg.queueMode ? { queueMode: msg.queueMode } : {})
                     }
                 }
             }
-            this.io.of('/cli').to(`session:${msg.sessionId}`).emit('update', update)
+            this.io.of('/cli').to(this.deliveryRoom(msg.sessionId)).emit('update', update)
             // NOTE: do NOT call markMessagesInvoked here (pitfall #2).
             // CLI ack (messages-consumed) will handle invoked_at stamping.
         }

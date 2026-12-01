@@ -24,9 +24,19 @@ export function createAuthRoutes(jwtSecret: Uint8Array, store: Store): Hono<WebA
         let firstName: string | undefined
         let lastName: string | undefined
         let namespace: string
+        let device: { id: string; version: number } | undefined
+        let deviceAccessToken: string | undefined
 
         // Access Token authentication (CLI_API_TOKEN)
         if ('accessToken' in parsed.data) {
+            if (parsed.data.accessToken.startsWith('ahp.') || parsed.data.accessToken.startsWith('ahd.')) {
+                const exchanged = store.accessDevices.exchange(parsed.data.accessToken)
+                if (!exchanged) return c.json({ error: 'Device credential invalid, revoked or pairing code expired' }, 401)
+                userId = await getOrCreateOwnerId()
+                firstName = 'Device User'; namespace = exchanged.device.namespace
+                device = { id: exchanged.device.id, version: exchanged.device.version }
+                deviceAccessToken = exchanged.deviceAccessToken
+            } else {
             const configuration = getConfiguration()
             const parsedToken = parseAccessToken(parsed.data.accessToken)
             if (!parsedToken || !constantTimeEquals(parsedToken.baseToken, configuration.cliApiToken)) {
@@ -35,6 +45,7 @@ export function createAuthRoutes(jwtSecret: Uint8Array, store: Store): Hono<WebA
             userId = await getOrCreateOwnerId()
             firstName = 'Web User'
             namespace = parsedToken.namespace
+            }
         } else {
             const configuration = getConfiguration()
             if (!configuration.telegramEnabled || !configuration.telegramBotToken) {
@@ -60,7 +71,8 @@ export function createAuthRoutes(jwtSecret: Uint8Array, store: Store): Hono<WebA
             namespace = storedUser.namespace
         }
 
-        const token = await new SignJWT({ uid: userId, ns: namespace })
+        c.header('Cache-Control', 'no-store')
+        const token = await new SignJWT({ uid: userId, ns: namespace, ...(device ? { did: device.id, dv: device.version } : {}) })
             .setProtectedHeader({ alg: 'HS256' })
             .setIssuedAt()
             .setExpirationTime('4h')
@@ -68,6 +80,7 @@ export function createAuthRoutes(jwtSecret: Uint8Array, store: Store): Hono<WebA
 
         return c.json({
             token,
+            ...(deviceAccessToken ? { deviceAccessToken } : {}),
             user: {
                 id: userId,
                 username,

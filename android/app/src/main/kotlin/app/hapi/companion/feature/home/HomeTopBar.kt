@@ -80,6 +80,7 @@ internal fun HomeTopBar(
     onPairAnotherHub: () -> Unit,
     onOpenSettings: (() -> Unit)?,
     onSignOut: () -> Unit,
+    projectMode: Boolean = false,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -106,7 +107,7 @@ internal fun HomeTopBar(
                     // shifts the list (iOS 26 navigation-subtitle parity).
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            stringResource(R.string.sessions_section_sessions),
+                            if (projectMode) "AnyHarness" else stringResource(R.string.sessions_section_sessions),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -137,7 +138,7 @@ internal fun HomeTopBar(
                 }
             },
             actions = {
-                if (!searching) {
+                if (!searching && !projectMode) {
                     IconButton(onClick = onOpenSearch, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Search, stringResource(R.string.sessions_search_open))
                     }

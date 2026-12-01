@@ -1,0 +1,28 @@
+Use case: ui-mockup.
+Create ONE static design board for the AnyHarness TASK SELECTION WINDOW, with TWO large close-up floating windows side by side. Use supplied five-state board ONLY as the visual/material reference, especially its fifth task-selection window. Do NOT reproduce other states, composers or controls from reference.
+Board title "任务选择界面", small subtitle "按工作区分组 · 点击任务直接切换". Left external caption "当前工作区", right external caption "展开其他工作区". Small footer "示例内容 · 静态视觉稿".
+Style: nearly transparent neutral smoky GRAY/BLACK liquid glass with STRONG background blur. Fine edge highlight, thin rim, minimal padding, restrained shadow. NOT opaque black, NOT milky white, NOT thick layered glass borders, NOT blue solid panels. A dark blue/charcoal abstract wallpaper is visible THROUGH the glass as soft blurred colors, wallpaper outside remains sharper. White/light gray titles, smaller darker-gray metadata, slight blue selected indication, amber only for actionable approval. Compact small Chinese text with clear size and weight hierarchy. Straight-on front-facing UI, no angled device render, no giant empty screen or excess board margins. Windows use available space efficiently. One simple outer glass shell per window, not nesting many rounded cards. Target high resolution landscape, legible exact simplified Chinese.
+This TASK SELECTOR replaces the entire capsule window: NO Agent conversation preview, NO input field, NO plus, NO send or stop buttons, NO context usage bar, NO bottom toolbar, NO create task button. NO avatars, NO initials, NO counts or notification badges.
+Both windows have a compact pinned header: small back arrow, exact title "切换任务", small collapse chevron at right. Close below are workspace groups with chevrons. A workspace group label includes project name and machine. Each task row has task title, subordinate Agent label and state; no extra description. All labels left aligned with minimal but comfortable spacing. Only a currently selected task may have one small right-side check; not every row a radio button. Row tap selects task immediately. Group headings may be clicked to expand/collapse. Show a subtle scrollbar to communicate vertical scrolling while header stays pinned. Do not label it a mockup inside the product UI.
+LEFT WINDOW:
+Expanded group header "AnyHarness · 工作电脑" with downward chevron.
+Row 1 selected: main "修复登录", secondary "DSH · 执行中", very subtle translucent highlight and small blue check on far right.
+Row 2: "调整通知布局", secondary "Codex · 等待输入".
+Row 3: "整理接口文档", secondary "Claude · 本轮结束".
+Thin divider.
+Collapsed group header "Web前端 · 工作电脑" with right-pointing chevron, no count.
+Thin divider.
+Collapsed group header "工具项目 · 笔记本" with right-pointing chevron, no count.
+RIGHT WINDOW:
+Collapsed group header "AnyHarness · 工作电脑" with right chevron.
+Thin divider.
+Expanded group header "Web前端 · 工作电脑" with downward chevron.
+Row 1: "优化首页排版", secondary "Codex · 执行中".
+Row 2: "检查登录接口", secondary "DSH · 等待审批" with understated amber status.
+Row 3: "修复移动端导航", secondary "Claude · 等待输入".
+Row 4: "整理组件样式", secondary "DSH · 本轮结束".
+Thin divider.
+Collapsed group header "工具项目 · 笔记本" with right chevron.
+In RIGHT window do NOT show any selected check, because selected original task is inside collapsed AnyHarness group; merely expanding a group does not switch tasks.
+Keep list order stable, no recent-activity sorting, no large avatar gutters. Expanded/collapsed group states must be visually distinct. Adaptive card heights can differ slightly to fit content, no big blank card area. Preserve compactness and readable row touch areas.
+Both are just visual proposals with example data, not claims of running application capabilities.

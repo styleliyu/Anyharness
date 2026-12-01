@@ -493,6 +493,11 @@ export class AcpMessageHandler {
         this.textChunkMode = this.options.textChunkMode ?? 'dedupe';
     }
 
+    /** Permission requests may reference an earlier tool_call by id alone. */
+    getToolCallContext(toolCallId: string): Readonly<{ name: string; input: unknown }> | undefined {
+        return this.acceptingUpdates ? this.toolCalls.get(toolCallId) : undefined;
+    }
+
     /** Drop late updates from a cancelled prompt before the next handler exists. */
     deactivate(): void {
         this.acceptingUpdates = false;

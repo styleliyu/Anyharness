@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">HAPI</string>
+    <string name="app_name">AnyHarness</string>
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">Copy</string>
@@ -13,8 +13,8 @@
 
     <!-- Pairing (B-M1d) -->
     <string name="pairing_title">Pair with your hub</string>
-    <string name="pairing_intro">HAPI is self-hosted: your coding agents run on your own machines behind a HAPI hub you operate. Pair this app with that hub to watch and steer them from your phone.</string>
-    <string name="pairing_hint">Scan the “Companion app” QR code your hub prints on startup (with --relay), or enter the hub URL and access token by hand.</string>
+    <string name="pairing_intro">Your projects and agents run on your computer. Open AnyHarness desktop, add a project, start the connection service, then open Phone connection and scan its QR code. Both devices share the same tasks and history.</string>
+    <string name="pairing_hint">Scan the QR code on the desktop Phone connection page, or enter your HTTPS hub address and access token.</string>
     <string name="pairing_scan_qr">Scan QR code</string>
     <string name="pairing_manual_entry">Enter manually</string>
     <string name="pairing_notice_dismiss">Dismiss</string>
@@ -724,4 +724,6 @@
     <string name="runner_skew_binary_updated_hint">(newer CLI on disk — runner should self-restart soon)</string>
     <string name="runner_skew_upgrade_cli_first">(no newer CLI on disk yet — install/upgrade on that host)</string>
     <string name="runner_skew_restart_failed">Failed to restart runner</string>
+    <string name="workbench_new_task">New task on computer</string>
+    <string name="workbench_computer_offline">The computer is offline. Open AnyHarness on the computer and start the connection service.</string>
 </resources>

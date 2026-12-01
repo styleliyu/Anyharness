@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AnyHarness · 交互原型</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="prototype.js" defer></script>
+</head>
+<body>
+    <header class="preview-bar">
+        <div class="brand"><span class="mark" aria-hidden="true"></span>AnyHarness <small>Android 原型</small></div>
+    </header>
+    <main class="stage">
+        <aside class="walkthrough" aria-label="原型场景">
+            <h1>随身的<br class="wide">开发工作台</h1>
+            <p>在手机交代任务、处理阻塞，再查看改动、验收或要求返工。工作由你的电脑执行。</p>
+            <div class="journeys">
+                <button type="button" data-jump="home"><strong>看现在的工作</strong><span>跨项目找到待处理事项</span></button>
+                <button type="button" data-jump="compose"><strong>开始一项任务</strong><span>选项目、写要求、发送</span></button>
+                <button type="button" data-jump="approval"><strong>处理一条审批</strong><span>查看实际命令和运行目录</span></button>
+                <button type="button" data-jump="review"><strong>验收一份结果</strong><span>查看检查、差异和返工入口</span></button>
+            </div>
+            <div id="watch-preview" hidden></div>
+            <div class="simulation">
+                <label><input type="checkbox" id="offline"> 模拟电脑不可达</label>
+                <button type="button" id="deliver" hidden>送回示例返工结果</button>
+                <button type="button" id="reset">重置示例</button>
+            </div>
+        </aside>
+        <section class="device" aria-label="AnyHarness 应用预览"><div id="app"></div></section>
+    </main>
+    <div id="announcement" class="sr-only" role="status"></div>
+</body>
+</html>

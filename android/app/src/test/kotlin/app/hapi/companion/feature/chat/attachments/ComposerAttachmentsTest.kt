@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
 
 private const val SESSION = "sess-att"
 
@@ -59,6 +60,29 @@ private fun prepared(
 ) = PreparedAttachment(id = id, filename = filename, mimeType = mimeType, bytes = bytes, previewBytes = previewBytes)
 
 class ComposerAttachmentsTest {
+
+    @Test fun `restored computer references retain their paths and removal never deletes originals`() = runTest {
+        val api = FakeUploadApi()
+        val tray = harness(backgroundScope, api)
+        val file = app.hapi.protocol.wire.AttachmentMetadata("computer", "report.pdf", "application/pdf", 42, "D:/repo/report.pdf")
+        tray.addReference(file)
+        val restored = harness(backgroundScope, api)
+        restored.restore(tray.snapshot())
+        assertEquals(file, restored.consume()?.single())
+        restored.addReference(file)
+        restored.remove(file.id)
+        runCurrent()
+        assertTrue(api.deletes.value.isEmpty())
+        assertTrue(restored.snapshot().isEmpty())
+    }
+
+    @Test fun `unfinished attachment restored after process death blocks sending instead of disappearing`() = runTest {
+        val tray = harness(backgroundScope, FakeUploadApi())
+        tray.restore(listOf(DraftAttachment(app.hapi.protocol.wire.AttachmentMetadata("pending", "a.png", "image/png", 2, ""), true)))
+        assertTrue(tray.hasUnsettled())
+        assertNull(tray.consume())
+        assertEquals("a.png", tray.snapshot().single().metadata.filename)
+    }
 
     /**
      * Test scaffold: production shape except the base64 encode hop, which is

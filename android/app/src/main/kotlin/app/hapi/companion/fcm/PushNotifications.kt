@@ -4,6 +4,10 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import app.hapi.companion.feature.taskwatch.HarnessPrefs
+import app.hapi.protocol.wire.QueueControl
+import app.hapi.protocol.wire.QueueControlRequest
+import app.hapi.protocol.wire.HapiJson
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -51,7 +55,9 @@ object PushNotifications {
 
     /** Renders [payload] (already past the suppress-when-open check). */
     fun show(context: Context, payload: PushPayload) {
-        val builder = baseBuilder(context, payload.channelId, payload.sessionId)
+        context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).edit()
+            .putString(payload.notificationTag, payload.sourceHubUrl).apply()
+        val builder = baseBuilder(context, payload.channelId, payload.sessionId, payload.sourceHubUrl)
             .setContentTitle(payload.displayTitle)
             .setContentText(firstLine(payload.displayBody))
             .setStyle(NotificationCompat.BigTextStyle().bigText(payload.displayBody))
@@ -60,15 +66,39 @@ object PushNotifications {
 
         severityColor(payload.severity)?.let(builder::setColor)
 
-        if (payload.supportsActions) {
-            when (payload.type) {
-                PushType.PERMISSION_REQUEST -> addPermissionActions(context, builder, payload)
-                PushType.READY, PushType.TASK_NOTIFICATION -> addReplyActions(context, builder, payload)
-                PushType.INPUT_REQUEST, null -> Unit
-            }
-        }
+        addConfiguredActions(context, builder, payload)
 
         notify(context, payload.notificationTag, builder.build())
+    }
+
+    internal fun addConfiguredActions(context: Context, builder: NotificationCompat.Builder, payload: PushPayload,
+        control: QueueControl? = null, limit: Int = 3) {
+        if (!payload.supportsActions || payload.sourceHubUrl == null) return
+        context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).edit().putString(payload.notificationTag, payload.sourceHubUrl).apply()
+        var used = 0
+        for (choice in HarnessPrefs(context).list("notification", HarnessPrefs.NOTIFICATION_ACTIONS)) {
+            if (used >= limit) break
+            when {
+                choice == "open" -> { builder.addAction(0, context.getString(R.string.watch_open), openSessionIntent(context, payload.sessionId, payload.sourceHubUrl)); used++ }
+                choice == "reply" && control?.settled != false && payload.type in listOf(PushType.READY, PushType.TASK_NOTIFICATION) -> { addReplyActions(context, builder, payload); used++ }
+                choice == "approval" && control?.settled != false && payload.type == PushType.PERMISSION_REQUEST && used + 2 <= limit -> { addPermissionActions(context, builder, payload); used += 2 }
+                choice in listOf("stop", "resume") && control != null &&
+                    ((!control.settled && control.action == choice) || (control.settled && ((choice == "stop" && control.turnId != null) || (choice == "resume" && control.policy == "held")))) -> {
+                    val request = QueueControlRequest(if (!control.settled) control.action ?: choice else choice,
+                        if (!control.settled) control.operationId ?: return else java.util.UUID.nameUUIDFromBytes("${payload.sourceHubUrl}:${payload.sessionId}:$choice:${control.revision}".toByteArray()).toString(),
+                        control.revision, control.runtimeId, control.turnId)
+                    val intent = Intent(context, NotificationActionReceiver::class.java)
+                        .setAction(NotificationActionReceiver.ACTION_QUEUE)
+                        .setData(android.net.Uri.parse("hapi-internal://queue/${request.operationId}"))
+                        .putExtra(NotificationActionReceiver.EXTRA_HUB_URL, payload.sourceHubUrl)
+                        .putExtra(NotificationActionReceiver.EXTRA_SESSION_ID, payload.sessionId)
+                        .putExtra(NotificationActionReceiver.EXTRA_QUEUE_REQUEST, HapiJson.encodeToString(QueueControlRequest.serializer(), request))
+                    builder.addAction(0, if (!control.settled) context.getString(R.string.harness_control_check) else if (choice == "stop") context.getString(R.string.harness_stop_hold) else context.getString(R.string.harness_queue_resume),
+                        PendingIntent.getBroadcast(context, request.operationId.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                    used++
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------ action updates --
@@ -82,7 +112,7 @@ object PushNotifications {
         title: String,
         text: String,
     ) {
-        val builder = baseBuilder(context, channelId, sessionId)
+        val builder = baseBuilder(context, channelId, sessionId, context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).getString(tag, null))
             .setContentTitle(title)
             .setContentText(text)
             .setOnlyAlertOnce(true)
@@ -104,7 +134,7 @@ object PushNotifications {
         text: String,
         autoExpire: Boolean,
     ) {
-        val builder = baseBuilder(context, channelId, sessionId)
+        val builder = baseBuilder(context, channelId, sessionId, context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).getString(tag, null))
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -120,10 +150,13 @@ object PushNotifications {
 
     // ------------------------------------------------------------- helpers --
 
-    private fun baseBuilder(context: Context, channelId: String, sessionId: String?) =
+    private fun baseBuilder(context: Context, channelId: String, sessionId: String?, hubUrl: String? = null) =
         NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_hapi)
-            .apply { sessionId?.let { setContentIntent(openSessionIntent(context, it)) } }
+            .apply {
+                sessionId?.let { setContentIntent(openSessionIntent(context, it, hubUrl)) }
+                setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            }
 
     private fun notify(context: Context, tag: String, notification: Notification) {
         val manager = NotificationManagerCompat.from(context)
@@ -140,13 +173,15 @@ object PushNotifications {
     /**
      * Tap-through: an explicit intent into [MainActivity] carrying the
      * session id — MainActivity feeds it to the existing navigation flow
-     * (`AppGraph.pendingOpenSessionId`). Deliberately *not* a URI deep link:
+     * (`AppGraph.pendingOpenSession`). Deliberately *not* a URI deep link:
      * this route is internal, nothing external should be able to speak it.
      */
-    private fun openSessionIntent(context: Context, sessionId: String): PendingIntent {
+    private fun openSessionIntent(context: Context, sessionId: String, hubUrl: String? = null): PendingIntent {
         val intent = Intent(context, MainActivity::class.java)
             .setAction(ACTION_OPEN_SESSION)
+            .setData(android.net.Uri.parse("hapi-internal://open/${android.net.Uri.encode(hubUrl.orEmpty())}/${android.net.Uri.encode(sessionId)}"))
             .putExtra(EXTRA_SESSION_ID, sessionId)
+            .putExtra(NotificationActionReceiver.EXTRA_HUB_URL, hubUrl)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return PendingIntent.getActivity(
             context,
@@ -167,7 +202,7 @@ object PushNotifications {
                 /* icon = */ 0,
                 context.getString(R.string.notif_action_allow),
                 actionIntent(context, NotificationActionReceiver.ACTION_APPROVE, payload, requestId, slot = 1),
-            ).build()
+            ).apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
         )
         builder.addAction(
             NotificationCompat.Action.Builder(
@@ -201,13 +236,7 @@ object PushNotifications {
                 ),
             ).addRemoteInput(remoteInput).setAllowGeneratedReplies(false).build()
         )
-        builder.addAction(
-            NotificationCompat.Action.Builder(
-                /* icon = */ 0,
-                context.getString(R.string.notif_action_dismiss),
-                actionIntent(context, NotificationActionReceiver.ACTION_DISMISS, payload, requestId = null, slot = 4),
-            ).build()
-        )
+
     }
 
     private fun actionIntent(
@@ -220,7 +249,9 @@ object PushNotifications {
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java)
             .setAction(action)
+            .setData(android.net.Uri.parse("hapi-internal://action/${android.net.Uri.encode(payload.notificationTag)}/${android.net.Uri.encode(requestId.orEmpty())}/$slot"))
             .putExtra(NotificationActionReceiver.EXTRA_SESSION_ID, payload.sessionId)
+            .putExtra(NotificationActionReceiver.EXTRA_HUB_URL, payload.sourceHubUrl)
             .putExtra(NotificationActionReceiver.EXTRA_TAG, payload.notificationTag)
             .putExtra(NotificationActionReceiver.EXTRA_CHANNEL_ID, payload.channelId)
             .putExtra(NotificationActionReceiver.EXTRA_TITLE, payload.displayTitle)

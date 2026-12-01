@@ -16,6 +16,7 @@ import type { AccessErrorReason, AccessResult } from './types'
 
 type SessionAlivePayload = {
     sid: string
+    runtimeId?: string
     time: number
     thinking?: boolean
     mode?: 'local' | 'remote'
@@ -30,6 +31,7 @@ type SessionAlivePayload = {
 
 type SessionEndPayload = {
     sid: string
+    runtimeId?: string
     time: number
     reason?: SessionEndReason
 }
@@ -90,6 +92,7 @@ function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown 
 }
 
 export type SessionHandlersDeps = {
+    ownsQueueRuntime?: (sessionId: string) => boolean
     store: Store
     resolveSessionAccess: ResolveSessionAccess
     emitAccessError: EmitAccessError
@@ -295,6 +298,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
+        const currentGeneration = (store.sessions.getSession(sid)?.metadata as Metadata | null)?.harnessTask?.runtimeId
+        if (currentGeneration && data.runtimeId !== currentGeneration) { cb({ result: 'error' }); return }
+
         const result = store.sessions.updateSessionMetadata(
             sid,
             preserveHubOwnedMetadata(metadata, sessionAccess.value.metadata),
@@ -361,6 +367,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
+        const currentGeneration = (store.sessions.getSession(sid)?.metadata as Metadata | null)?.harnessTask?.runtimeId
+        if (currentGeneration && data.runtimeId !== currentGeneration) { cb({ result: 'error' }); return }
+
         const result = store.sessions.updateSessionAgentState(
             sid,
             agentState,
@@ -406,11 +415,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (!data || typeof data.sid !== 'string' || typeof data.time !== 'number') {
             return
         }
-        const sessionAccess = resolveSessionAccess(data.sid)
+        const sessionAccess = resolveSessionAccess(data.sid, { fresh: true })
         if (!sessionAccess.ok) {
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
+        const currentGeneration = (sessionAccess.value.metadata as Metadata | null)?.harnessTask?.runtimeId
+        if (currentGeneration && data.runtimeId !== currentGeneration) return
+
         onSessionAlive?.(data)
     })
 
@@ -426,7 +438,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         onSessionReady?.(data)
     })
 
-    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => {
+    socket.on('messages-consumed', (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; runtimeId?: string }) => {
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
@@ -439,6 +451,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
+        const controlled = store.sessions.getSession(data.sid)?.queueControl
+        if (controlled && (data.runtimeId !== controlled.runtimeId || deps.ownsQueueRuntime?.(data.sid) !== true)) return
         const invokedAt = Date.now()
         let sessionUpdatedAt: number
         try {
@@ -547,6 +561,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
+        const currentGeneration = (sessionAccess.value.metadata as Metadata | null)?.harnessTask?.runtimeId
+        if (currentGeneration && data.runtimeId !== currentGeneration) return
+
 
         // Force-invoke only immediate-queued messages (scheduled_at IS NULL) at
         // session end.  *All* scheduled rows — mature or future — are deliberately
@@ -564,7 +581,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // queue ledger proves which messages can be replayed on ordinary resume.
         // Never stamp pending/uncertain input as executed, including on archive.
         const sharedCodex = (sessionAccess.value.metadata as Metadata | null)?.capabilities?.concurrentClients
-        if (data.reason !== 'cleared' && !sharedCodex) {
+        const controlled = sessionAccess.value.queueControl || (sessionAccess.value.metadata as Metadata | null)?.capabilities?.queueControl
+        if (controlled && deps.ownsQueueRuntime?.(data.sid) !== true) return
+        if (data.reason !== 'cleared' && !sharedCodex && !controlled) {
             try {
                 onSweepImmediateQueued?.(data.sid, Date.now())
             } catch (err) {

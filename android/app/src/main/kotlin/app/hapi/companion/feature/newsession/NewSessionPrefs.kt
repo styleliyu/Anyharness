@@ -24,8 +24,8 @@ data class NewSessionPrefsData(
     val recentPaths: Map<String, List<String>> = emptyMap(),
     /**
      * Machine id → agent flavor → remembered launch defaults (web
-     * `hapi:newSession:launchSettings:v1:<machine>:<agent>`). Written only
-     * after a successful spawn; stale shapes degrade field-by-field in
+     * `hapi:newSession:launchSettings:v1:<machine>:<agent>`). Saved as the form changes;
+     * stale shapes degrade field-by-field in
      * [NewSessionLogic.resolvePreferredLaunchSettings], never crash.
      */
     val launchSettings: Map<String, Map<String, PreferredLaunchSettings>> = emptyMap(),

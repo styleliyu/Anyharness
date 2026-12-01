@@ -7,7 +7,7 @@ import app.hapi.protocol.wire.SendMessageRequest
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Terminal state of one hub-resolving push action (see [PushActionRunner]). */
+/** Terminal state of one source-bound push action (see [PushActionRunner]). */
 sealed interface PushActionOutcome {
 
     /** The call succeeded against [hubUrl]. */
@@ -24,82 +24,59 @@ sealed interface PushActionOutcome {
     /** A hub recognized the session but it is inactive (409 `session_inactive`). */
     data class SessionInactive(val hubUrl: String) : PushActionOutcome
 
-    /** No paired hub knows the session (or nothing is paired). Permanent. */
+    /** The bound origin is no longer paired or cannot find the session. Permanent. */
     data object SessionNotFound : PushActionOutcome
 
     /** A hub rejected the call outright (unexpected 4xx). Permanent. */
     data class Failed(val hubUrl: String, val status: Int) : PushActionOutcome
 
     /**
-     * At least one hub failed transiently (offline, 5xx, auth hiccup) and
-     * none succeeded — worth retrying with backoff.
+     * The bound hub failed transiently (offline, 5xx, auth hiccup); retry
+     * the same origin with backoff.
      */
     data object Transient : PushActionOutcome
 }
 
-/**
- * Executes notification actions (approve / deny / reply) against the right
- * hub. The FCM data payload deliberately carries **no hub URL** (contract v1),
- * so with several paired hubs the sender is ambiguous. Resolution strategy —
- * simple and correct rather than clever:
- *
- *  1. Try the **active** hub first, then the other paired hubs in roster
- *     order. Single-hub users therefore never pay anything for this.
- *  2. A 404 `Session not found` (and a 403 access-denied) means "not this
- *     hub" — move on. Session ids are UUIDs, so a false positive on another
- *     hub is not a practical concern.
- *  3. Any hub that recognizes the session answers authoritatively
- *     (success / request-already-handled / session-inactive) and the search
- *     stops.
- *
- * Wire bodies per `docs/api/native-companion-contract.md`: approve/deny post
- * `{}` (no options from the notification surface), reply posts
- * `{text, localId}`.
- */
-class PushActionRunner(private val hubAccess: PushHubAccess) {
+
+/** Actions are bound to one paired origin. A miss or outage never redirects a write. */
+class PushActionRunner(private val hubAccess: PushHubAccess, private val sourceHubUrl: String) {
 
     /** `POST /sessions/:id/permissions/:rid/approve` with an empty options body. */
     suspend fun approve(sessionId: String, requestId: String): PushActionOutcome =
-        resolveAcrossHubs { api ->
+        callBoundHub { api ->
             api.approvePermission(sessionId, requestId, ApprovePermissionRequest())
         }
 
     /** `POST /sessions/:id/permissions/:rid/deny` with an empty options body. */
     suspend fun deny(sessionId: String, requestId: String): PushActionOutcome =
-        resolveAcrossHubs { api ->
+        callBoundHub { api ->
             api.denyPermission(sessionId, requestId, decision = null)
         }
 
     /** `POST /sessions/:id/messages` `{text, localId}` (notification reply). */
     suspend fun sendMessage(sessionId: String, text: String, localId: String): PushActionOutcome =
-        resolveAcrossHubs { api ->
+        callBoundHub { api ->
             api.sendMessage(sessionId, SendMessageRequest(text = text, localId = localId))
         }
 
-    private suspend fun resolveAcrossHubs(call: suspend (HapiApi) -> Unit): PushActionOutcome {
-        val hubs = hubAccess.pairedHubsActiveFirst()
-        if (hubs.isEmpty()) return PushActionOutcome.SessionNotFound
-
-        var sawTransient = false
-        for (hubUrl in hubs) {
-            try {
-                hubAccess.withApi(hubUrl, call)
-                return PushActionOutcome.Success(hubUrl)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: ApiError) {
-                when (classify(error)) {
-                    HubVerdict.NOT_THIS_HUB -> Unit // try the next hub
-                    HubVerdict.ALREADY_HANDLED -> return PushActionOutcome.AlreadyHandled(hubUrl)
-                    HubVerdict.SESSION_INACTIVE -> return PushActionOutcome.SessionInactive(hubUrl)
-                    HubVerdict.REJECTED -> return PushActionOutcome.Failed(hubUrl, error.status)
-                    HubVerdict.TRANSIENT -> sawTransient = true
-                }
-            } catch (_: IOException) {
-                sawTransient = true // hub unreachable right now
+    private suspend fun callBoundHub(call: suspend (HapiApi) -> Unit): PushActionOutcome {
+        if (sourceHubUrl !in hubAccess.registry.state.value.hubs) return PushActionOutcome.SessionNotFound
+        return try {
+            hubAccess.withApi(sourceHubUrl, call)
+            PushActionOutcome.Success(sourceHubUrl)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: ApiError) {
+            when (classify(error)) {
+                HubVerdict.NOT_THIS_HUB -> PushActionOutcome.SessionNotFound
+                HubVerdict.ALREADY_HANDLED -> PushActionOutcome.AlreadyHandled(sourceHubUrl)
+                HubVerdict.SESSION_INACTIVE -> PushActionOutcome.SessionInactive(sourceHubUrl)
+                HubVerdict.REJECTED -> PushActionOutcome.Failed(sourceHubUrl, error.status)
+                HubVerdict.TRANSIENT -> PushActionOutcome.Transient
             }
+        } catch (_: IOException) {
+            PushActionOutcome.Transient
         }
-        return if (sawTransient) PushActionOutcome.Transient else PushActionOutcome.SessionNotFound
     }
 
     private enum class HubVerdict { NOT_THIS_HUB, ALREADY_HANDLED, SESSION_INACTIVE, REJECTED, TRANSIENT }

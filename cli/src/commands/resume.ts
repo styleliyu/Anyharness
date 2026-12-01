@@ -114,6 +114,8 @@ async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
             workingDirectory: base.workingDirectory,
             resumeSessionId: base.resumeSessionId,
             startedBy: base.startedBy,
+            model: target.model ?? undefined,
+            effort: target.effort ?? undefined,
             startingMode: 'remote'
         })
         return

@@ -9,6 +9,7 @@ import {
     SessionSchema
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
+import { QueueModeSnapshotSchema } from './queueControl'
 import {
     PeerSpawnDefaultsSchema,
     ResolvedPeerSpawnDefaultsSchema
@@ -56,6 +57,8 @@ export type CreateOrLoadSessionRequest = z.infer<typeof CreateOrLoadSessionReque
 
 export const CliMessagesResponseSchema = z.object({
     messages: z.array(z.object({
+        queueHeld: z.literal(true).optional(),
+        queueMode: QueueModeSnapshotSchema.optional(),
         id: z.string(),
         seq: z.number(),
         createdAt: z.number(),
@@ -744,6 +747,7 @@ export const QueuedStateRequestSchema = z.object({
 export type QueuedStateRequest = z.infer<typeof QueuedStateRequestSchema>
 
 export type QueuedStateResponse = {
+    heldLocalIds?: string[]
     queuedLocalIds: string[]
     indeterminateLocalIds?: string[]
     /** Subset of indeterminateLocalIds still awaiting delivery confirmation. */
@@ -996,6 +1000,9 @@ export type DshModelsResponse = {
     success: boolean
     availableModels?: DshModelSummary[]
     currentModelId?: string | null
+    currentEffort?: string | null
+    /** Live choices for the selected native model, not a generic effort list. */
+    effortOptions?: Array<{ value: string; name?: string }>
     error?: string
 }
 export type ListDshModelsResponse = DshModelsResponse

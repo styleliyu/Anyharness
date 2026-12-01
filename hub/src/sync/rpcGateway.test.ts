@@ -53,6 +53,16 @@ function createGateway() {
 }
 
 describe('RpcGateway RPC timeouts', () => {
+    it('rejects queue RPC routing across namespaces or session sockets', async () => {
+        const socket = { data: { namespace: 'owner' }, handshake: { auth: { sessionId: 'session' } } }
+        const io = { of: () => ({ sockets: new Map([['socket', socket]]) }) } as unknown as Server
+        const registry = { getSocketIdForMethod: () => 'socket' } as unknown as RpcRegistry
+        const gateway = new RpcGateway(io, registry)
+        expect(gateway.queueConnection('session', 'owner')).toBe('socket')
+        expect(gateway.queueConnection('other-session', 'owner')).toBeUndefined()
+        expect(gateway.queueConnection('session', 'other-namespace')).toBeUndefined()
+        await expect(gateway.syncQueue('session', { stage: 'prepare' }, 'other-namespace')).rejects.toThrow('namespace')
+    })
     it('allows Codex startup and preflight to finish before the outer RPC expires', async () => {
         const { gateway, timeouts } = createGateway()
         await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')

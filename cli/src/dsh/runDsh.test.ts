@@ -8,7 +8,11 @@ const harness = vi.hoisted(() => {
         emitMessagesConsumed: vi.fn(),
         updateMetadata: vi.fn(),
         onUserMessage: vi.fn(),
-        onCancelQueuedMessage: vi.fn()
+        onReconnect: vi.fn(),
+        setQueueRuntime: vi.fn(),
+        on: vi.fn(),
+        onCancelQueuedMessage: vi.fn(),
+        sendSessionEvent: vi.fn()
     }
     const lifecycleOptions: { stopKeepAlive?: () => void; onBeforeClose?: () => void | Promise<void> } = {}
     const lifecycle = {
@@ -51,7 +55,8 @@ vi.mock('@/agent/runnerLifecycle', () => ({
 vi.mock('@/claude/registerKillSessionHandler', () => ({
     registerKillSessionHandler: harness.registerKillSessionHandler
 }))
-vi.mock('@/agent/sessionConfigRpc', () => ({
+vi.mock('@/agent/sessionConfigRpc', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/agent/sessionConfigRpc')>(),
     registerSessionConfigRpc: harness.registerSessionConfigRpc
 }))
 vi.mock('@/ui/logger', () => ({
@@ -62,6 +67,7 @@ vi.mock('@/ui/logger', () => ({
 }))
 vi.mock('./dshRemoteLauncher', () => ({
     DshRemoteLauncher: class {
+        queueControl = { runtimeId: 'runtime', pause() {} }
         constructor(...args: unknown[]) {
             harness.launcherConstructor(...args)
         }
@@ -79,6 +85,8 @@ import { runDsh } from './runDsh'
 describe('runDsh', () => {
     beforeEach(() => {
         harness.session.rpcHandlerManager.registerHandler.mockClear()
+        harness.session.onUserMessage.mockClear()
+        harness.session.sendSessionEvent.mockClear()
         harness.lifecycleOptions.stopKeepAlive = undefined
         harness.lifecycleOptions.onBeforeClose = undefined
         harness.bootstrapExistingSession.mockReset()
@@ -87,7 +95,7 @@ describe('runDsh', () => {
         harness.createRunnerLifecycle.mockClear()
         harness.registerKillSessionHandler.mockClear()
         harness.registerSessionConfigRpc.mockClear()
-        harness.launcherLaunch.mockClear()
+        harness.launcherLaunch.mockReset()
         harness.launcherConstructor.mockClear()
         harness.bootstrapExistingSession.mockResolvedValue({
             api: {},
@@ -97,6 +105,38 @@ describe('runDsh', () => {
                 metadata: { dshSessionId: 'dsh-session-1' }
             }
         })
+    })
+
+    it('restores held input with its original three-state model instead of the current preference', async () => {
+        harness.launcherLaunch.mockImplementationOnce(async () => {
+            const onMessage = harness.session.onUserMessage.mock.calls[0][0]
+            for (const [index, queueMode] of [{}, { model: null }, { model: 'saved' }].entries()) {
+                onMessage({ content: { text: 'old' } }, `old-${index}`, { queueHeld: true, queueMode })
+            }
+            onMessage({ content: { text: 'new' } }, 'new')
+            const session = harness.launcherConstructor.mock.calls[0][0]
+            expect(session.queue.queue.map((item: { localId: string; held?: true; mode: unknown }) => ({
+                localId: item.localId, held: item.held, mode: item.mode
+            }))).toEqual([
+                { localId: 'old-0', held: true, mode: {} },
+                { localId: 'old-1', held: true, mode: { model: null } },
+                { localId: 'old-2', held: true, mode: { model: 'saved' } },
+                { localId: 'new', held: undefined, mode: { model: 'current' } }
+            ])
+        })
+        await runDsh({ existingSessionId: 'hapi-session-dsh', workingDirectory: '/tmp/project', model: 'current' })
+    })
+
+    it('refuses to substitute a model for held input with no saved preference', async () => {
+        harness.launcherLaunch.mockImplementationOnce(async () => {
+            harness.session.onUserMessage.mock.calls[0][0]({ content: { text: 'old' } }, 'old', { queueHeld: true })
+            expect(harness.launcherConstructor.mock.calls[0][0].queue.size()).toBe(0)
+            expect(harness.session.sendSessionEvent).toHaveBeenCalledWith({
+                type: 'message', message: expect.stringContaining('queue reconciliation is required')
+            })
+            expect(harness.session.emitMessagesConsumed).not.toHaveBeenCalled()
+        })
+        await runDsh({ existingSessionId: 'hapi-session-dsh', workingDirectory: '/tmp/project', model: 'current' })
     })
 
     it('registers the local handoff RPC for an active DSH resume', async () => {

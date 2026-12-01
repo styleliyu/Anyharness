@@ -4,6 +4,7 @@ import { recordUserMessage } from './sessionUserActivity'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { QueueModeSnapshotSchema } from '@hapi/protocol'
 
 import { hasUnreadMessageContent, getLiveReasoningStreamId } from '@hapi/protocol/messages'
 
@@ -17,6 +18,8 @@ import {
 } from './messageContentSearch'
 
 type DbMessageRow = {
+    queue_held: number
+    queue_mode: string | null
     content_revision: number
     id: string
     session_id: string
@@ -109,6 +112,8 @@ export function addImportedMessage(
 }
 function toStoredMessage(row: DbMessageRow): StoredMessage {
     return {
+        ...(row.queue_held === 1 ? { queueHeld: true as const } : {}),
+        ...(row.queue_mode ? { queueMode: QueueModeSnapshotSchema.parse(JSON.parse(row.queue_mode)) } : {}),
         id: row.id,
         sessionId: row.session_id,
         ...(row.content_revision > 0 ? { contentRevision: row.content_revision } : {}),

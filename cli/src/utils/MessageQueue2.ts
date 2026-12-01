@@ -13,6 +13,8 @@ export interface QueueItem<T> {
      * (e.g. Cursor Auto-review toggle slash), not a user-authored turn.
      */
     internal?: boolean;
+    /** Retained by an explicit stop; skipped until an explicit resume. */
+    held?: true;
 }
 
 export type QueueItemOptions = {
@@ -38,8 +40,11 @@ export class MessageQueue2<T> {
     public queue: QueueItem<T>[] = []; // Made public for testing
     private waiter: ((hasMessages: boolean) => void) | null = null;
     private closed = false;
+    private dequeuePaused = false;
     private onMessageHandler: ((message: string, mode: T) => void) | null = null;
     onBatchConsumed: ((localIds: string[]) => void) | null = null;
+    /** Runs synchronously at dequeue, before any asynchronous launcher work. */
+    onBatchDequeued: ((localIds: string[]) => void) | null = null;
     modeHasher: (mode: T) => string;
     private readonly reservations = new Map<string, QueueReservation<T>>();
     private readonly consumedReservations = new Set<string>();
@@ -60,6 +65,32 @@ export class MessageQueue2<T> {
      */
     setOnMessage(handler: ((message: string, mode: T) => void) | null): void {
         this.onMessageHandler = handler;
+    }
+
+    setDequeuePaused(paused: boolean): void {
+        this.dequeuePaused = paused;
+        if (this.hasDeliverableMessages() && this.waiter) {
+            const waiter = this.waiter;
+            this.waiter = null;
+            waiter(true);
+        }
+    }
+
+    holdPending(): void {
+        for (const item of this.queue) item.held = true;
+    }
+
+    releaseHeld(): void {
+        for (const item of this.queue) delete item.held;
+        if (this.hasDeliverableMessages() && this.waiter) {
+            const waiter = this.waiter;
+            this.waiter = null;
+            waiter(true);
+        }
+    }
+
+    private hasDeliverableMessages(): boolean {
+        return !this.dequeuePaused && this.queue.some(item => !item.held);
     }
 
     /**
@@ -354,6 +385,7 @@ export class MessageQueue2<T> {
      * operation may need to put the item back in order.
      */
     takeByLocalId(localId: string): QueueReservation<T> | null {
+        if (this.dequeuePaused || this.peekByLocalId(localId)?.held) return null;
         if (!localId) return null;
 
         // An indeterminate steer is deliberately held outside the normal queue.
@@ -596,36 +628,35 @@ export class MessageQueue2<T> {
      * Wait for messages and return all messages with the same mode as a single string
      * Returns { message: string, mode: T } or null if aborted/closed
      */
-    async waitForMessagesAndGetAsString(abortSignal?: AbortSignal): Promise<{ message: string, mode: T, isolate: boolean, hash: string, items: Array<{ message: string, localId?: string, internal?: boolean }> } | null> {
-        // If we have messages, return them immediately
-        if (this.queue.length > 0) {
-            return this.collectBatch();
+    async waitForMessagesAndGetAsString(abortSignal?: AbortSignal, prepare?: (mode: T) => Promise<void>): Promise<{ message: string, mode: T, isolate: boolean, hash: string, items: Array<{ message: string, localId?: string, internal?: boolean }> } | null> {
+        while (!abortSignal?.aborted) {
+            if (this.hasDeliverableMessages()) {
+                if (prepare) {
+                    const first = this.queue.find(item => !item.held)!;
+                    const hash = first.modeHash;
+                    // Remain queued and cancellable during native configuration.
+                    await prepare(first.mode);
+                    if (abortSignal?.aborted) return null;
+                    if (!this.hasDeliverableMessages() || this.queue.find(item => !item.held) !== first || first.modeHash !== hash) continue;
+                }
+                return this.collectBatch();
+            }
+            if (this.closed || !await this.waitForMessages(abortSignal)) return null;
+            // A stop may have closed the dequeue gate after the waiter woke.
         }
-
-        // If closed or already aborted, return null
-        if (this.closed || abortSignal?.aborted) {
-            return null;
-        }
-
-        // Wait for messages to arrive
-        const hasMessages = await this.waitForMessages(abortSignal);
-
-        if (!hasMessages) {
-            return null;
-        }
-
-        return this.collectBatch();
+        return null;
     }
 
     /**
      * Collect a batch of messages with the same mode, respecting isolation requirements
      */
     private collectBatch(): { message: string, mode: T, hash: string, isolate: boolean, items: Array<{ message: string, localId?: string, internal?: boolean }> } | null {
-        if (this.queue.length === 0) {
+        if (!this.hasDeliverableMessages()) {
             return null;
         }
 
-        const firstItem = this.queue[0];
+        const firstIndex = this.queue.findIndex(item => !item.held);
+        const firstItem = this.queue[firstIndex];
         const sameModeMessages: string[] = [];
         const consumedLocalIds: string[] = [];
         // Per-item breakdown of this batch, preserved alongside the joined
@@ -639,20 +670,22 @@ export class MessageQueue2<T> {
 
         // If the first message requires isolation, only process it alone
         if (firstItem.isolate) {
-            const item = this.queue.shift()!;
+            const item = this.queue.splice(firstIndex, 1)[0];
             sameModeMessages.push(item.message);
             items.push({ message: item.message, localId: item.localId, internal: item.internal });
             if (item.localId) consumedLocalIds.push(item.localId);
             logger.debug(`[MessageQueue2] Collected isolated message with mode hash: ${targetModeHash}`);
         } else {
             // Collect all messages with the same mode until we hit an isolated message
-            while (this.queue.length > 0 &&
-                this.queue[0].modeHash === targetModeHash &&
-                !this.queue[0].isolate) {
-                const item = this.queue.shift()!;
+            let nextIndex = firstIndex;
+            while (nextIndex >= 0 &&
+                this.queue[nextIndex].modeHash === targetModeHash &&
+                !this.queue[nextIndex].isolate) {
+                const item = this.queue.splice(nextIndex, 1)[0];
                 sameModeMessages.push(item.message);
                 items.push({ message: item.message, localId: item.localId, internal: item.internal });
                 if (item.localId) consumedLocalIds.push(item.localId);
+                nextIndex = this.queue.findIndex(candidate => !candidate.held);
             }
             logger.debug(`[MessageQueue2] Collected batch of ${sameModeMessages.length} messages with mode hash: ${targetModeHash}`);
         }
@@ -660,6 +693,7 @@ export class MessageQueue2<T> {
         // Join all messages with newlines
         const combinedMessage = sameModeMessages.join('\n');
 
+        this.onBatchDequeued?.(consumedLocalIds);
         if (consumedLocalIds.length > 0) {
             this.onBatchConsumed?.(consumedLocalIds);
         }
@@ -714,7 +748,7 @@ export class MessageQueue2<T> {
             this.waiter = waiterFunc;
 
             // Check again in case messages arrived or queue closed while setting up
-            if (this.queue.length > 0) {
+            if (this.hasDeliverableMessages()) {
                 finish(true);
                 return;
             }

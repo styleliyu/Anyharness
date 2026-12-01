@@ -8,10 +8,13 @@
         "web",
         "website",
         "docs",
-        "relay"
+        "relay",
+        "desktop"
     ],
     "packageManager": "bun@1.4.4",
     "scripts": {
+        "desktop:dev": "bun run --cwd desktop dev",
+        "desktop:package": "bun run --cwd desktop package:win",
         "build:site": "bun run --cwd website build && bun run --cwd docs docs:build && cp -r docs/.vitepress/dist website/dist/public/docs",
         "dev": "bun run --parallel dev:hub dev:web",
         "build": "bun run build:cli && bun run build:web && (cd hub && bun run generate:embedded-web-assets) && bun run build:hub",

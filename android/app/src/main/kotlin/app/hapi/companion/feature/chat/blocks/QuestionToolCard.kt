@@ -2,6 +2,8 @@ package app.hapi.companion.feature.chat.blocks
 
 import android.content.Context
 import android.content.Intent
+import app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage
+import app.hapi.protocol.wire.HapiJson
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +42,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
@@ -189,6 +194,32 @@ internal fun QuestionAnswerFormView(
 ) {
     val form = remember(tool.name, tool.input) { QuestionAnswerForm(tool) }
     var draft by rememberSaveable(requestId, stateSaver = QuestionAnswerDraft.Saver) { mutableStateOf(QuestionAnswerDraft()) }
+    val storage = LocalQuestionDraftStorage.current
+    var restored by remember(requestId) { mutableStateOf(false) }
+    LaunchedEffect(requestId, storage) {
+        storage?.let { saved ->
+            saved.drafts.loadState(saved.sessionId, "question:$requestId")?.let { raw ->
+                runCatching { HapiJson.decodeFromString(QuestionAnswerDraft.serializer(), raw) }.getOrNull()?.let { draft = it }
+            }
+        }
+        restored = true
+    }
+    LaunchedEffect(draft, restored) {
+        if (restored) storage?.let { saved -> saved.drafts.saveState(saved.sessionId, "question:$requestId", HapiJson.encodeToString(QuestionAnswerDraft.serializer(), draft)) }
+    }
+    val latestDraft by rememberUpdatedState(draft)
+    val latestRestored by rememberUpdatedState(restored)
+    DisposableEffect(requestId, storage) {
+        onDispose {
+            if (latestRestored && storage != null) {
+                val saved = HapiJson.encodeToString(QuestionAnswerDraft.serializer(), latestDraft)
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { storage.drafts.saveState(storage.sessionId, "question:$requestId", saved) }
+                }
+            }
+        }
+    }
     var error by remember(requestId) { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     val textFocus = remember(requestId) { FocusRequester() }

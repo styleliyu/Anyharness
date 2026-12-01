@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite'
+import { QueueControlSchema } from '@hapi/protocol'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { randomUUID } from 'node:crypto'
@@ -172,6 +173,7 @@ export function mergeSessionMetadata(prior: unknown, next: unknown): unknown {
 }
 
 type DbSessionRow = {
+    queue_control: string | null
     content_revision: number
     read_revision: number
     read_state_version: number
@@ -204,6 +206,7 @@ type DbSessionRow = {
 
 function toStoredSession(row: DbSessionRow): StoredSession {
     return {
+        ...(row.queue_control ? { queueControl: QueueControlSchema.parse(JSON.parse(row.queue_control)) } : {}),
         id: row.id,
         tag: row.tag,
         namespace: row.namespace,

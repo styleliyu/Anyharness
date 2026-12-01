@@ -19,6 +19,7 @@ import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentM
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
+import { SessionConfigurationError } from './sessionConfigurationError'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import type {
     MessageContentSearchMatch,
@@ -74,6 +75,11 @@ import {
     type RpcUploadFileResponse
 } from './rpcGateway'
 import { SessionCache } from './sessionCache'
+import { QueueControlService, QueueControlError, hasControlledQueue } from './queueControlService'
+import { HarnessTaskControlService } from './harnessTaskControl'
+import { HarnessRestoreService } from './harnessRestore'
+import { HarnessStoreError } from '../store/harnessStore'
+import type { QueueControlRequest } from '@hapi/protocol'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
@@ -199,6 +205,9 @@ export class SyncEngine {
     private readonly sessionCache: SessionCache
     private readonly machineCache: MachineCache
     private readonly messageService: MessageService
+    private readonly queueControlService: QueueControlService
+    private readonly harnessTaskControlService: HarnessTaskControlService
+    private readonly harnessRestoreService: HarnessRestoreService
     private readonly titleSuggestionService: TitleSuggestionService
     private readonly automaticTitleSuggestionService: AutomaticTitleSuggestionService
     /** Completed turns whose final chat message may still be in transit. */
@@ -286,7 +295,9 @@ export class SyncEngine {
             store,
             io,
             this.eventPublisher,
-            (sessionId, updatedAt) => this.recordSessionActivity(sessionId, updatedAt)
+            (sessionId, updatedAt) => this.recordSessionActivity(sessionId, updatedAt),
+            sessionId => this.queueControlService?.isReady(sessionId) ?? false,
+            sessionId => this.queueControlService?.deliveryTarget(sessionId)
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
         this.automaticTitleSuggestionService = new AutomaticTitleSuggestionService(
@@ -294,6 +305,50 @@ export class SyncEngine {
             this.titleSuggestionService
         )
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        this.queueControlService = new QueueControlService(store, this.rpcGateway, this.messageService,
+            sessionId => { this.sessionCache.refreshSession(sessionId) })
+        this.harnessTaskControlService = new HarnessTaskControlService(store, this.queueControlService, (namespace, taskId, operationId) => {
+            const task = store.harness.task(namespace, taskId)
+            const project = task ? store.harness.project(namespace, task.projectId) : null
+            if (!task || !project) return
+            this.handleRealtimeEvent({ type: 'task-updated', namespace, machineId: project.machineId, resourceId: taskId, revision: task.revision, observedAt: Date.now() })
+            const operation = store.harness.operation(namespace, operationId)
+            if (operation) this.handleRealtimeEvent({ type: 'operation-updated', namespace, machineId: project.machineId, resourceId: operationId, revision: operation.revision, observedAt: Date.now() })
+            if (task.control?.phase === 'synced') for (const member of store.harness.members(namespace, taskId)) {
+                if (member.sessionId) this.messageService.replayImmediateQueuedMessages(member.sessionId)
+            }
+        })
+        this.harnessRestoreService = new HarnessRestoreService(store, {
+            session: (id, namespace) => this.getSessionByNamespace(id, namespace),
+            stop: (machineId, id) => this.rpcGateway.stopRunnerSession(machineId, id),
+            ready: id => this.queueControlService.isReady(id),
+            spawn: (id, machineId, path, namespace, launch) => this.spawnHarnessTask(id, machineId, path, namespace, launch),
+            prepareSession: async (id, namespace) => {
+                const cached = this.getSessionByNamespace(id, namespace)
+                if (cached?.active) this.handleSessionEnd({ sid: id, time: Date.now(), reason: 'terminated' })
+                await this.sessionCache.clearSessionArchiveMetadata(id)
+                const session = store.sessions.getSessionByNamespace(id, namespace)!
+                const task = store.harness.taskForSession(namespace, id)!
+                const member = store.harness.members(namespace, task.taskId).find(item => item.sessionId === id)!
+                const metadata = session.metadata as import('@hapi/protocol').Metadata
+                const queue = session.queueControl
+                if (queue) store.queueControls.compareAndSet(id, namespace, queue.revision, { ...queue, revision: queue.revision + 1,
+                    phase: 'unknown', policy: 'held', operationId: null, action: null })
+                const updated = store.sessions.updateSessionMetadata(id, { ...metadata, harnessTask: {
+                    ...metadata.harnessTask!, runtimeId: member.runtimeId!, ready: false,
+                } }, session.metadataVersion, namespace)
+                if (updated.result !== 'success') throw new Error('Restore binding could not be saved')
+                store.sessions.updateSessionAgentState(id, { controlledByUser: false, requests: {}, completedRequests: {} }, session.agentStateVersion, namespace)
+                this.sessionCache.refreshSession(id)
+            },
+            publish: (namespace, taskId, operationId) => {
+                const task = store.harness.task(namespace, taskId)!
+                const project = store.harness.project(namespace, task.projectId)!
+                this.handleRealtimeEvent({ type: 'task-updated', namespace, machineId: project.machineId, resourceId: taskId, revision: task.revision, observedAt: Date.now() })
+                const operation = store.harness.operation(namespace, operationId)!
+                this.handleRealtimeEvent({ type: 'operation-updated', namespace, machineId: project.machineId, resourceId: operationId, revision: operation.revision, observedAt: Date.now() })
+            },
+        })
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
@@ -570,7 +625,7 @@ export class SyncEngine {
         return this.messageService.getSessionExport(sessionId, session, options)
     }
 
-    getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number }): DecryptedMessage[] {
+    getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number; runtimeId?: string }): DecryptedMessage[] {
         return this.messageService.getDeliverableMessagesAfter(sessionId, options)
     }
 
@@ -700,7 +755,11 @@ export class SyncEngine {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
         }
-        this.messageService.replayImmediateQueuedMessages(payload.sid)
+        if (hasControlledQueue(this.store.sessions.getSession(payload.sid))) {
+            void this.queueControlService.reconcile(payload.sid)
+        } else {
+            this.messageService.replayImmediateQueuedMessages(payload.sid)
+        }
         this.triggerDedupIfNeeded(payload.sid)
     }
 
@@ -1262,7 +1321,8 @@ export class SyncEngine {
             sentFrom?: 'telegram-bot' | 'webapp'
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
-        }
+        },
+        onAccepted?: (sessionId: string) => void
     ): Promise<void> {
         if (this.historyActionsInFlight.has(sessionId)) {
             throw new Error('Conversation history action already in progress')
@@ -1270,7 +1330,7 @@ export class SyncEngine {
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
-        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, payload)
+        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, payload, onAccepted)
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
     }
@@ -1384,7 +1444,206 @@ export class SyncEngine {
     }
 
     async abortSession(sessionId: string): Promise<void> {
+        const session = this.store.sessions.getSession(sessionId)
+        const task = session ? this.store.harness.taskForSession(session.namespace, sessionId) : null
+        const member = task && session ? this.store.harness.members(session.namespace, task.taskId).find(item => item.sessionId === sessionId) : null
+        if (task?.creationOperationId && member?.role === 'main' && member.runtimeId && session) {
+            const control = await this.inspectHarnessTaskControl(session.namespace, task.taskId)
+            const previous = control.operationId ? this.store.harness.operation(session.namespace, control.operationId)?.result as { request?: import('@hapi/protocol').HarnessTaskControlRequest } : null
+            const request = control.phase !== 'synced' && previous?.request?.action === 'stop' ? previous.request : {
+                action: 'stop' as const, operationId: randomUUID(), expectedRevision: control.revision,
+                expectedExecutionId: task.executionId ?? null, expectedRuntimeId: member.runtimeId, bindingRevision: member.bindingRevision,
+            }
+            const result = await this.controlHarnessTask(session.namespace, task.taskId, request)
+            if (result.control.phase !== 'synced') throw new QueueControlError('task_control_unsettled')
+            return
+        }
+        if (hasControlledQueue(session)) {
+            const state = session?.queueControl
+            if (!state) throw new QueueControlError('control_unsettled')
+            await this.controlQueue(sessionId, session!.namespace, {
+                action: 'stop', operationId: state.phase !== 'synced' && state.action === 'stop' && state.operationId
+                    ? state.operationId : randomUUID(), expectedRevision: state.revision,
+                expectedRuntimeId: state.runtimeId, expectedTurnId: state.turnId
+            })
+            return
+        }
         await this.rpcGateway.abortSession(sessionId)
+    }
+
+    async controlQueue(sessionId: string, namespace: string, request: QueueControlRequest) {
+        const task = this.store.harness.taskForSession(namespace, sessionId)
+        if (task?.control && task.control.phase !== 'synced') throw new QueueControlError('task_control_unsettled')
+        const main = task?.creationOperationId ? this.store.harness.members(namespace, task.taskId).find(item => item.sessionId === sessionId && item.role === 'main') : null
+        if (task && main && request.action === 'stop') {
+            const state = this.store.sessions.getSessionByNamespace(sessionId, namespace)?.queueControl
+            if (!state || state.runtimeId !== request.expectedRuntimeId || state.revision !== request.expectedRevision || state.turnId !== request.expectedTurnId) throw new QueueControlError('stale_queue_control', state)
+            const control = await this.inspectHarnessTaskControl(namespace, task.taskId)
+            const result = await this.controlHarnessTask(namespace, task.taskId, { action: 'stop', operationId: request.operationId,
+                expectedRevision: control.revision, expectedRuntimeId: request.expectedRuntimeId, expectedExecutionId: control.executionId,
+                expectedMainTurnId: request.expectedTurnId, bindingRevision: main.bindingRevision })
+            if (result.control.phase !== 'synced') throw new QueueControlError('task_control_unsettled')
+            return this.store.sessions.getSessionByNamespace(sessionId, namespace)!.queueControl!
+        }
+        if (task?.control?.policy === 'held' && request.action === 'resume') throw new QueueControlError('use_task_control')
+        const result = await this.queueControlService.control(sessionId, namespace, request)
+        if (task && request.action === 'stop' && result.phase === 'synced' && result.policy === 'held') {
+            const member = this.store.harness.members(namespace, task.taskId).find(item => item.sessionId === sessionId)
+            if (member?.role === 'worker' && member.runtimeId === result.runtimeId && member.executionState !== 'settled') {
+                const updated = this.store.harness.updateMember(namespace, { ...member, executionState: 'settled', outcome: 'cancelled' })
+                const project = this.store.harness.project(namespace, task.projectId)!
+                this.handleRealtimeEvent({ type: 'task-member-updated', namespace, machineId: project.machineId, resourceId: member.memberId, revision: updated.revision, observedAt: Date.now() })
+            }
+        }
+        return result
+    }
+
+    controlHarnessTask(namespace: string, taskId: string, request: import('@hapi/protocol').HarnessTaskControlRequest) {
+        const task = this.store.harness.task(namespace, taskId)
+        if (task?.restoreOperationId && ['running', 'waiting_confirmation'].includes(this.store.harness.operation(namespace, task.restoreOperationId)?.state ?? '')) {
+            throw new QueueControlError('task_control_unsettled')
+        }
+        return this.harnessTaskControlService.control(namespace, taskId, request)
+    }
+
+    inspectHarnessTaskControl(namespace: string, taskId: string) {
+        return this.harnessTaskControlService.inspect(namespace, taskId)
+    }
+
+    restoreHarnessTask(namespace: string, taskId: string, operationId: string, expectedRevision: number) {
+        return this.harnessRestoreService.start(namespace, taskId, operationId, expectedRevision)
+    }
+
+    inspectHarnessRestore(namespace: string, operationId: string) {
+        return this.harnessRestoreService.inspect(namespace, operationId)
+    }
+    cancelHarnessRestore(namespace: string, taskId: string, operationId: string) {
+        return this.harnessRestoreService.cancel(namespace, taskId, operationId)
+    }
+
+    private async resumeManagedHarnessSession(sessionId: string, namespace: string): Promise<ResumeSessionResult | undefined> {
+        const task = this.store.harness.taskForSession(namespace, sessionId)
+        const session = this.getSessionByNamespace(sessionId, namespace)
+        if (!task?.creationOperationId || !session?.metadata?.harnessTask) return undefined
+        if (session.active && session.metadata.harnessTask.ready && task.control?.phase !== 'unknown' && this.queueControlService.isReady(sessionId)) return { type: 'success', sessionId }
+        try {
+            const previous = task.restoreOperationId ? this.store.harness.operation(namespace, task.restoreOperationId) : null
+            let operation = previous && ['running', 'waiting_confirmation'].includes(previous.state)
+                ? await this.inspectHarnessRestore(namespace, previous.operationId)
+                : await this.restoreHarnessTask(namespace, task.taskId, randomUUID(), task.revision)
+            for (let attempt = 0; attempt < 20 && operation.state !== 'succeeded'; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, 500))
+                operation = await this.inspectHarnessRestore(namespace, operation.operationId)
+            }
+            return operation.state === 'succeeded' ? { type: 'success', sessionId }
+                : { type: 'error', code: 'resume_failed', message: '原任务恢复结果待确认；再次点击核对原操作，旧队列不会自动执行' }
+        } catch (error) {
+            return { type: 'error', code: 'resume_failed', message: error instanceof HarnessStoreError && error.code === 'execution_busy'
+                ? '原成员仍在执行或已有恢复操作，请先核对原任务' : '无法确认原运行或原生历史，原任务和队列已保留' }
+        }
+    }
+
+    async harnessRuntime(sessionId: string, namespace: string, request: import('@hapi/protocol').HarnessRuntimeRequest): Promise<import('@hapi/protocol').HarnessRuntimeResponse> {
+        const session = this.getSessionByNamespace(sessionId, namespace)
+        const identity = session?.metadata?.harnessTask
+        const needsReady = request.action === 'begin' || request.action === 'permit' || request.action === 'create'
+        if (!session || !identity || (needsReady && (!session.active || !identity.ready)) || identity.taskId !== request.taskId || identity.memberId !== request.memberId
+            || identity.runtimeId !== request.runtimeId) throw new HarnessStoreError('binding_changed')
+        const parent = this.store.harness.runtimeMember(namespace, sessionId, request)
+        const task = this.store.harness.task(namespace, request.taskId)!
+        const project = this.store.harness.project(namespace, task.projectId)!
+        const publish = (memberId: string, revision: number) => this.handleRealtimeEvent({ type: 'task-member-updated',
+            namespace, machineId: project.machineId, resourceId: memberId, revision, observedAt: Date.now() })
+        if (request.action === 'permit') {
+            if (task.control && task.control.phase !== 'synced') throw new HarnessStoreError('control_unsettled')
+            const row = this.store.messages.getUninvokedLocalMessages(sessionId).find(item => item.localId === request.localId)
+            if (!row || row.queueMode?.executionId !== request.executionId || row.queueHeld
+                || (row.deliveryState === 'indeterminate' && !row.deliveryPending)) throw new HarnessStoreError('binding_changed')
+        }
+        if (request.action === 'begin') {
+            if (task.control && task.control.phase !== 'synced') throw new HarnessStoreError('control_unsettled')
+            const row = this.store.messages.getUninvokedLocalMessages(sessionId).find(item => item.localId === request.localId)
+            if (parent.executionId !== request.executionId || parent.executionState !== 'running' || parent.activeLocalId !== request.localId) {
+                if (!row?.queueMode?.pi || row.queueMode.executionId !== request.executionId || row.queueHeld
+                    || (row.deliveryState === 'indeterminate' && !row.deliveryPending)) throw new HarnessStoreError('binding_changed')
+                const member = this.store.harness.beginExecution(namespace, sessionId, request, row.queueMode.pi.configSnapshotId)
+                publish(member.memberId, member.revision)
+                const updated = this.store.harness.task(namespace, task.taskId)!
+                this.handleRealtimeEvent({ type: 'task-updated', namespace, machineId: project.machineId, resourceId: task.taskId, revision: updated.revision, observedAt: Date.now() })
+            }
+        } else if (request.action === 'settled') {
+            const member = this.store.harness.settleExecution(namespace, sessionId, request)
+            publish(member.memberId, member.revision)
+        }
+        let operation: import('@hapi/protocol').HarnessOperation | undefined
+        if (request.action === 'create') {
+            if (!request.operationId || !request.assignment) throw new Error('Missing member assignment identity')
+            if (session.metadata?.path !== project.path) throw new HarnessStoreError('binding_changed')
+            if (request.targetMemberId) {
+                const target = this.store.harness.members(namespace, task.taskId).find(item => item.memberId === request.targetMemberId)
+                const current = target?.sessionId ? this.getSessionByNamespace(target.sessionId, namespace) : null
+                if (!current?.active || current.metadata?.harnessTask?.runtimeId !== target?.runtimeId) throw new HarnessStoreError('binding_changed')
+            }
+            const accepted = this.store.harness.reserveWorker(namespace, sessionId, request)
+            if (accepted.created) {
+                operation = this.store.harness.operation(namespace, request.operationId)!
+                const result = operation.result as { memberId: string; reused?: boolean }
+                const worker = this.store.harness.members(namespace, task.taskId).find(item => item.memberId === result.memberId)!
+                publish(worker.memberId, worker.revision)
+                // Reservation precedes the RPC. If stop wins after reservation,
+                // this starting member remains in its cancellation/unknown set.
+                const current = this.store.harness.task(namespace, task.taskId)!
+                if ((!current.control || current.control.phase === 'synced') && !result.reused) {
+                    try {
+                        const snapshot = this.store.harness.snapshot(namespace, worker.configSnapshotId!)!
+                        const spawned = await this.spawnHarnessTask(worker.sessionId!, project.machineId, project.path, namespace, {
+                            taskId: task.taskId, memberId: worker.memberId, runtimeId: worker.runtimeId!, role: 'worker', snapshot,
+                        })
+                        if (spawned.type === 'error') {
+                            operation = this.store.harness.finishOperation(namespace, request.operationId, 'waiting_confirmation', operation.result, 'member_start_unconfirmed')
+                        }
+                    } catch {
+                        operation = this.store.harness.finishOperation(namespace, request.operationId, 'waiting_confirmation', operation.result, 'member_start_unconfirmed')
+                    }
+                } else if (current.control && current.control.phase !== 'synced') operation = this.store.harness.finishOperation(namespace, request.operationId, 'waiting_confirmation', operation.result, 'task_control_unsettled')
+            }
+        }
+        const lookupOperationId = request.operationId ?? (request.targetMemberId
+            ? this.store.harness.members(namespace, task.taskId).find(item => item.memberId === request.targetMemberId)?.creationOperationId : undefined)
+        if (lookupOperationId) {
+            operation = this.store.harness.operation(namespace, lookupOperationId) ?? undefined
+            if (!operation || operation.kind !== 'member-create') throw new HarnessStoreError('not_found')
+            const result = operation.result as { memberId: string; localId: string; assignment: string; dispatch: string }
+            const worker = this.store.harness.members(namespace, task.taskId).find(item => item.memberId === result.memberId)
+            if (!worker || worker.parentMemberId !== parent.memberId) throw new HarnessStoreError('binding_changed')
+            const child = worker.sessionId ? this.getSessionByNamespace(worker.sessionId, namespace) : undefined
+            const binding = child?.metadata?.harnessTask
+            const currentTask = this.store.harness.task(namespace, task.taskId)!
+            const currentParent = this.getSessionByNamespace(sessionId, namespace)
+            if (result.dispatch === 'reserved' && child?.active && binding?.ready && binding.runtimeId === worker.runtimeId && this.queueControlService.isReady(worker.sessionId!)
+                && child.metadata?.runtimeConfiguration?.status === 'applied' && !child.metadata.piCatalogRefreshPending
+                && binding.memberId === worker.memberId && binding.taskId === worker.taskId
+                && (!currentTask.control || currentTask.control.phase === 'synced') && currentTask.executionId === request.executionId && worker.executionId === request.executionId
+                && currentParent?.active && currentParent.metadata?.harnessTask?.runtimeId === request.runtimeId && this.queueControlService.isReady(sessionId)
+                && this.store.harness.members(namespace, task.taskId).some(item => item.memberId === parent.memberId && item.executionState === 'running' && item.activeLocalId === request.localId)) {
+                // Claim synchronously before awaiting delivery. A lost response
+                // is queried under the same localId, never another assignment.
+                this.store.harness.finishOperation(namespace, operation.operationId, 'running', { ...result, dispatch: 'dispatching' })
+                try {
+                    await this.sendMessage(worker.sessionId!, { text: result.assignment, localId: result.localId })
+                    operation = this.store.harness.finishOperation(namespace, operation.operationId, 'succeeded', { ...result, dispatch: 'accepted' })
+                } catch {
+                    operation = this.store.harness.finishOperation(namespace, operation.operationId, 'waiting_confirmation', { ...result, dispatch: 'dispatching' }, 'assignment_delivery_unconfirmed')
+                }
+            } else if (result.dispatch === 'dispatching' && worker.sessionId) {
+                const states = this.store.messages.getLocalMessageStates(worker.sessionId, [result.localId])
+                if (states.length) operation = this.store.harness.finishOperation(namespace, operation.operationId, 'succeeded', { ...result, dispatch: 'accepted' })
+            }
+        }
+        const selectedMemberId = request.targetMemberId ?? (operation?.result as { memberId?: string } | null)?.memberId
+        const members = this.store.harness.members(namespace, task.taskId).filter(member => member.memberId === parent.memberId
+            || (parent.role === 'main' && member.parentMemberId === parent.memberId && (!selectedMemberId || member.memberId === selectedMemberId)))
+        return { members, ...(operation ? { operation } : {}) }
     }
 
     private assertConversationHistoryIdle(session: Session, allowRunningHistoricalFork = false): void {
@@ -2535,6 +2794,42 @@ export class SyncEngine {
         this.releaseSessionEnumerations(sessionId)
     }
 
+    async confirmPiConfiguration(sessionId: string, request: { operationId: string; runtimeId: string; observedAt: number; action: 'observe' | 'accept' }) {
+        const session = this.sessionCache.getSession(sessionId)
+        if (!session?.active || session.metadata?.harnessTask?.runtimeId !== request.runtimeId) throw new Error('运行绑定已变化，请重新打开任务')
+        const accepted = this.store.harness.acceptOperation(session.namespace, request.operationId, 'configuration-confirm', { sessionId, ...request })
+        if (accepted.operation.state === 'succeeded') return accepted.operation
+        try {
+            const result = await this.rpcGateway.confirmPiConfiguration(sessionId, request)
+            this.rememberWorkerConfiguration(sessionId, { model: session.model, effort: session.effort })
+            return this.store.harness.finishOperation(session.namespace, request.operationId, 'succeeded', result)
+        } catch (error) {
+            const rejected = error instanceof Error && /Configuration observation changed|Configuration is busy/.test(error.message)
+            return this.store.harness.finishOperation(session.namespace, request.operationId, rejected ? 'failed' : 'waiting_confirmation', null, rejected ? 'configuration_observation_changed' : 'configuration_confirmation_pending')
+        }
+    }
+    async refreshPiConfigurationCatalog(sessionId: string) {
+        const session = this.sessionCache.getSession(sessionId)
+        const identity = session?.metadata?.harnessTask
+        if (!identity) throw new Error('该任务未接入受管目录刷新，请由电脑刷新模型服务')
+        const snapshot = this.store.harness.snapshot(session!.namespace, identity.configSnapshotId)
+        if (!snapshot) throw new Error('运行配置尚未确认')
+        return this.rpcGateway.refreshPiModelCatalog(sessionId, snapshot.main.model.connectionId)
+    }
+
+    private rememberWorkerConfiguration(sessionId: string, applied: { model?: Session['model']; effort?: Session['effort'] }) {
+        const session = this.sessionCache.getSession(sessionId)
+        const identity = session?.metadata?.harnessTask
+        if (!session || identity?.role !== 'worker' || !applied.model || !session.metadata?.harnessDesiredConfiguration) return
+        const member = this.store.harness.members(session.namespace, identity.taskId).find(item => item.memberId === identity.memberId)
+        if (!member || member.runtimeId !== identity.runtimeId || !member.configSnapshotId) return
+        const baseline = this.store.harness.snapshot(session.namespace, member.configSnapshotId)!
+        const desired = session.metadata.harnessDesiredConfiguration
+        const snapshot = this.store.harness.saveSnapshot(session.namespace, { ...baseline, configSnapshotId: randomUUID(), createdAt: Date.now(),
+            main: { ...baseline.main, model: { ...baseline.main.model, providerId: desired.model.provider, modelId: desired.model.modelId }, thinking: { mode: 'value', value: desired.effort } } })
+        this.store.harness.updateMember(session.namespace, { ...member, configSnapshotId: snapshot.configSnapshotId })
+    }
+
     async applySessionConfig(
         sessionId: string,
         config: {
@@ -2572,12 +2867,17 @@ export class SyncEngine {
                 copilotAgentMode?: Session['copilotAgentMode']
             }
         }
-        if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
-            throw new Error(obj.error)
-        }
         const applied = obj.applied
         if (!applied || typeof applied !== 'object') {
+            if (typeof obj.error === 'string') throw new Error(obj.error)
             throw new Error(`Missing applied session config, got: ${JSON.stringify(result)}`)
+        }
+
+        // Pi can apply a model before thinking fails or is adjusted. Persist
+        // the read-back state before reporting failure to the caller.
+        if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
+            this.sessionCache.applySessionConfig(sessionId, applied)
+            throw new SessionConfigurationError(obj.error, applied)
         }
 
         const requestedKeys = Object.keys(config) as Array<keyof typeof config>
@@ -2588,6 +2888,7 @@ export class SyncEngine {
         }
 
         this.sessionCache.applySessionConfig(sessionId, applied)
+        this.rememberWorkerConfiguration(sessionId, applied)
     }
 
     async spawnSession(
@@ -2727,6 +3028,34 @@ export class SyncEngine {
         }
 
         return result
+    }
+
+    async spawnHarnessTask(sessionId: string, machineId: string, directory: string, namespace: string, managedTask: import('@hapi/protocol').HarnessManagedLaunch) {
+        const machine = this.getMachineByNamespace(machineId, namespace)
+        if (!machine?.active) throw new Error('Machine offline')
+        // Adopt the identity already persisted in the task operation. An unknown
+        // outcome must keep this row and may never mint another task/session.
+        if (!managedTask.resume) this.getOrCreateSession(`machine-spawn:${sessionId}`, {
+            path: directory, host: machine.metadata?.host ?? 'unknown', flavor: 'pi', machineId,
+            startedBy: 'runner', startedFromRunner: true,
+        }, null, namespace, undefined, undefined, undefined, sessionId)
+        return this.rpcGateway.spawnSession(machineId, directory, 'pi', undefined, undefined, false,
+            'simple', undefined, managedTask.resume?.nativeSessionId, undefined, undefined, undefined, managedTask.resume ? sessionId : undefined,
+            undefined, undefined, 'remote', undefined, managedTask.resume ? undefined : sessionId, managedTask)
+    }
+
+    async refreshModelConnectionRuntimes(namespace: string, connectionId: string) {
+        const sessions = this.getSessionsByNamespace(namespace).filter(session => {
+            const identity = session.metadata?.harnessTask
+            return session.active && identity && this.store.harness.snapshot(namespace, identity.configSnapshotId)?.main.model.connectionId === connectionId
+        })
+        return Promise.all(sessions.map(async session => {
+            try {
+                const response = await this.rpcGateway.refreshPiModelCatalog(session.id, connectionId) as { status?: unknown }
+                const status = response?.status === 'refreshed' ? 'refreshed' : response?.status === 'pending_until_readback' ? 'pending_until_readback' : 'failed'
+                return { sessionId: session.id, status }
+            } catch { return { sessionId: session.id, status: 'unknown' } }
+        }))
     }
 
     /**
@@ -3555,6 +3884,8 @@ export class SyncEngine {
     }
 
     async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+        const managed = await this.resumeManagedHarnessSession(sessionId, namespace)
+        if (managed) return managed
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -4061,6 +4392,9 @@ export class SyncEngine {
      * needed to resume is missing.
      */
     async reopenSession(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
+        const managed = await this.resumeManagedHarnessSession(sessionId, namespace)
+        if (managed) return managed.type === 'success' ? { type: 'success', sessionId: managed.sessionId, resumed: true }
+            : { type: 'error', message: managed.message, code: 'resume_failed' }
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -4773,6 +5107,14 @@ export class SyncEngine {
 
     async listMachineDirectory(machineId: string, path: string, includeHidden?: boolean): Promise<RpcListDirectoryResponse> {
         return await this.rpcGateway.listMachineDirectory(machineId, path, includeHidden)
+    }
+
+    async resolveProjectDirectory(machineId: string, path: string): Promise<unknown> {
+        return await this.rpcGateway.resolveProjectDirectory(machineId, path)
+    }
+
+    async modelConnectionControl(machineId: string, action: string, input: Record<string, unknown>): Promise<unknown> {
+        return await this.rpcGateway.modelConnectionControl(machineId, action, input)
     }
 
     async getGitStatus(sessionId: string, cwd?: string): Promise<RpcCommandResponse> {

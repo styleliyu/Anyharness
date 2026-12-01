@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { CodexCollaborationMode, PermissionMode } from './modes'
 import type { CopilotAgentMode } from './copilotModes'
 import type { SessionEndReason } from './schemas'
+import { QueueModeSnapshotSchema } from './queueControl'
 export { SessionEndReasonSchema, type SessionEndReason } from './schemas'
 
 export type SocketErrorReason = 'namespace-missing' | 'access-denied' | 'not-found'
@@ -103,6 +104,8 @@ export const UpdateNewMessageBodySchema = z.object({
     t: z.literal('new-message'),
     sid: z.string(),
     message: z.object({
+        queueHeld: z.literal(true).optional(),
+        queueMode: QueueModeSnapshotSchema.optional(),
         id: z.string(),
         seq: z.number(),
         createdAt: z.number(),
@@ -252,6 +255,7 @@ export interface ServerToClientEvents {
 }
 
 export interface ClientToServerEvents {
+    'model-auth-state': (data: import('./anyHarness').HarnessAuthState & { machineId: string }) => void
     // createdAt: optional client-provided timestamp (epoch ms) for the entry's
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
@@ -259,6 +263,7 @@ export interface ClientToServerEvents {
     message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
     'session-alive': (data: {
         sid: string
+        runtimeId?: string
         time: number
         thinking: boolean
         mode?: 'local' | 'remote'
@@ -272,14 +277,14 @@ export interface ClientToServerEvents {
     }) => void
   /** CLI agent finished session/load (or equivalent) and can accept prompts. */
     'session-ready': (data: { sid: string; time: number }) => void
-    'session-end': (data: { sid: string; time: number; reason?: SessionEndReason }) => void
-    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
+    'session-end': (data: { sid: string; time: number; reason?: SessionEndReason; runtimeId?: string }) => void
+    'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean; runtimeId?: string }) => void
     'messages-indeterminate': (data: { sid: string; localIds: string[] }) => void
     /** Native shared-engine queue projection. null = positively acknowledged removal. */
     'native-queue-message': (data: { sid: string; localId: string; text: string | null }) => void
     'messages-steer-state': (data: { sid: string; localIds: string[]; state: 'queued' | 'dispatching' }, cb: (response: { ok: boolean }) => void) => void
-    'update-metadata': (data: { sid: string; expectedVersion: number; metadata: unknown }, cb: (answer: UpdateMetadataAck) => void) => void
-    'update-state': (data: { sid: string; expectedVersion: number; agentState: unknown | null }, cb: (answer: UpdateStateAck) => void) => void
+    'update-metadata': (data: { sid: string; expectedVersion: number; metadata: unknown; runtimeId?: string }, cb: (answer: UpdateMetadataAck) => void) => void
+    'update-state': (data: { sid: string; expectedVersion: number; agentState: unknown | null; runtimeId?: string }, cb: (answer: UpdateStateAck) => void) => void
     'machine-alive': (data: { machineId: string; time: number; health?: unknown }) => void
     'machine-update-metadata': (data: { machineId: string; expectedVersion: number; metadata: unknown }, cb: (answer: MachineUpdateMetadataAck) => void) => void
     'machine-update-state': (data: { machineId: string; expectedVersion: number; runnerState: unknown | null }, cb: (answer: MachineUpdateStateAck) => void) => void

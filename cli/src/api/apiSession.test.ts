@@ -171,6 +171,31 @@ function triggerIncomingUserMessage(
 }
 
 describe('ApiSessionClient input buffered during initialization', () => {
+    it.each([false, true])('preserves held state and the saved model across delivery (buffered=%s)', buffered => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession({ namespace: 'default' }))
+        const socket = socketHarness.sockets[0]!
+        const received = vi.fn()
+        if (!buffered) client.onUserMessage(received)
+        try {
+            for (const [index, mode] of [{}, { model: null }, { model: 'saved' }].entries()) {
+                socket.trigger('update', { body: { t: 'new-message', message: {
+                    id: `held-${index}`, seq: index + 1, localId: `held-${index}`,
+                    queueHeld: true, queueMode: mode,
+                    content: { role: 'user', content: { type: 'text', text: 'held' } }
+                } } })
+            }
+            if (buffered) client.onUserMessage(received)
+            expect(received.mock.calls.map(call => call[2])).toEqual([
+                { queueHeld: true, queueMode: {} },
+                { queueHeld: true, queueMode: { model: null } },
+                { queueHeld: true, queueMode: { model: 'saved' } }
+            ])
+        } finally {
+            client.close()
+        }
+    })
+
     function message(text: string, localId: string, seq: number) {
         return {
             id: `message-${seq}`, seq, localId,

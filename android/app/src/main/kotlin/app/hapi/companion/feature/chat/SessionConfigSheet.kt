@@ -16,6 +16,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -48,6 +55,8 @@ fun SessionConfigSheet(
     onSetModel: (String?) -> Unit,
     onSetEffort: (String?) -> Unit,
     onLoadModelOptions: () -> Unit,
+    onRefreshModels: (() -> Unit)? = null,
+    onConfirmActual: (() -> Unit)? = null,
 ) {
     LaunchedEffect(Unit) { onLoadModelOptions() }
 
@@ -57,6 +66,8 @@ fun SessionConfigSheet(
             onSetPermissionMode = onSetPermissionMode,
             onSetModel = onSetModel,
             onSetEffort = onSetEffort,
+            onConfirmActual = onConfirmActual,
+            onRefreshModels = onRefreshModels,
         )
     }
 }
@@ -67,7 +78,12 @@ internal fun SessionConfigSheetContent(
     onSetPermissionMode: (PermissionMode) -> Unit,
     onSetModel: (String?) -> Unit,
     onSetEffort: (String?) -> Unit,
+    onConfirmActual: (() -> Unit)? = null,
+    onRefreshModels: (() -> Unit)? = null,
 ) {
+    var modelQuery by rememberSaveable(config.flavor) { mutableStateOf("") }
+    val preferences = LocalContext.current.getSharedPreferences("model-picker", Context.MODE_PRIVATE)
+    var favorites by remember(config.flavor) { mutableStateOf(preferences.getStringSet("favorites:${config.flavor}", emptySet())!!.toSet()) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -81,6 +97,15 @@ internal fun SessionConfigSheetContent(
         } else if (config.controlledByUser) {
             Notice(stringResource(R.string.chat_config_terminal_note))
         }
+        if (config.runtimeStatus == "partial") Notice("设置未全部生效。下方显示实际值，请重新选择确认后继续发送。")
+        if (config.runtimeStatus == "unknown") Notice("设置结果待确认，后续输入已暂停。")
+        if (config.runtimeStatus in listOf("partial", "unknown") && onConfirmActual != null) {
+            androidx.compose.material3.TextButton(enabled = config.active && !config.changeDisabled, onClick = onConfirmActual) {
+                Text(if (config.runtimeStatus == "unknown") "重新核对实际设置" else "接受显示的实际设置")
+            }
+        }
+        if (config.catalogRefreshPending) Notice("正在刷新此任务的模型目录，草稿会保留。")
+        if (config.flavor == "pi" && config.changeDisabled) Notice("本轮结束后可更改模型与思考设置。")
 
         // Web parity: the permission section disappears only when the switch
         // callback is withheld — copilot sessions under local terminal
@@ -126,13 +151,24 @@ internal fun SessionConfigSheetContent(
                 )
             } else {
                 val currentModel = normalizedCurrentModel(config)
-                modelOptions.forEach { option ->
-                    OptionRow(
-                        label = option.label,
-                        selected = option.value == currentModel,
-                        onClick = { onSetModel(option.value) },
-                    )
+                OutlinedTextField(modelQuery, { modelQuery = it }, label = { Text("搜索模型或服务商") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                onRefreshModels?.let { refresh -> TextButton(enabled = !config.changeDisabled, onClick = refresh) { Text("刷新当前目录") } }
+                val visible = modelOptions.filter { it.label.contains(modelQuery, true) || it.value?.contains(modelQuery, true) == true }
+                val groups = visible.sortedByDescending { it.value in favorites }.groupBy { option ->
+                    if (option.value in favorites) "常用模型" else if (config.flavor == "pi") option.value?.substringBefore('/') ?: "模型" else "模型"
                 }
+                for ((name, options) in groups) {
+                    SectionTitle(name)
+                    for (option in options) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { OptionRow(label = option.label, selected = option.value == currentModel,
+                            onClick = { onSetModel(option.value) }, enabled = !config.changeDisabled) }
+                        option.value?.let { value -> TextButton(onClick = {
+                            favorites = if (value in favorites) favorites - value else favorites + value
+                            preferences.edit().putStringSet("favorites:${config.flavor}", favorites).apply()
+                        }) { Text(if (value in favorites) "★" else "☆") } }
+                    }
+                }
+                if (visible.isEmpty()) Text("没有匹配的模型")
             }
         }
 
@@ -144,6 +180,7 @@ internal fun SessionConfigSheetContent(
                     label = option.label,
                     selected = option.value == currentEffort,
                     onClick = { onSetEffort(option.value) },
+                    enabled = !config.changeDisabled,
                 )
             }
         }
@@ -173,11 +210,12 @@ private fun OptionRow(
     selected: Boolean,
     onClick: () -> Unit,
     tone: PermissionModeTone? = null,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .selectable(selected = selected, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

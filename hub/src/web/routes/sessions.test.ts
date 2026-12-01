@@ -5,6 +5,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { QueueControlError } from '../../sync/queueControlService'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -59,6 +60,7 @@ type ReopenResultMock =
     | { type: 'incomplete'; message: string; missing: [string, ...string[]] }
 
 function createApp(session: Session, opts?: {
+    controlQueue?: SyncEngine['controlQueue']
     resumeSession?: (sessionId: string, namespace: string, resumeOpts?: { permissionMode?: string }) => Promise<{ type: string; sessionId?: string; message?: string; code?: string }>
     reopenSession?: (sessionId: string, namespace: string) => Promise<ReopenResultMock>
     listSlashCommands?: SyncEngine['listSlashCommands']
@@ -141,6 +143,7 @@ function createApp(session: Session, opts?: {
     const sessionExists = opts?.sessionExists !== false
     const archiveSessionMock = opts?.archiveSession ?? (async () => {})
     const engine = {
+        controlQueue: opts?.controlQueue,
         resolveSessionAccess: () => sessionExists
             ? { ok: true, sessionId: session.id, session }
             : { ok: false, reason: 'not-found' },
@@ -198,6 +201,24 @@ function createApp(session: Session, opts?: {
 }
 
 describe('sessions routes', () => {
+    it('returns accepted or confirmed queue control and preserves structured conflicts', async () => {
+        const session = createSession()
+        const request = { action: 'stop' as const, operationId: 'operation', expectedRevision: 0, expectedRuntimeId: 'runtime', expectedTurnId: null }
+        for (const phase of ['synced', 'unknown'] as const) {
+            const queueControl = { revision: 2, policy: 'held' as const, phase, runtimeId: 'runtime', turnId: null, operationId: 'operation', action: 'stop' as const }
+            const { app } = createApp(session, { controlQueue: async (id, namespace, input) => {
+                expect([id, namespace, input]).toEqual([session.id, 'default', request])
+                return queueControl
+            } })
+            const response = await app.request('/api/sessions/session-1/queue-control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) })
+            expect(response.status).toBe(phase === 'synced' ? 200 : 202)
+            expect(await response.json()).toEqual({ queueControl })
+        }
+        const { app } = createApp(session, { controlQueue: async () => { throw new QueueControlError('stale_queue_control') } })
+        const response = await app.request('/api/sessions/session-1/queue-control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) })
+        expect(response.status).toBe(409)
+        expect((await response.json() as { code: string }).code).toBe('stale_queue_control')
+    })
     it('dispatches plan implementation using the authenticated namespace and returns stale/unknown outcomes', async () => {
         const session = createSession({ metadata: { path: '/tmp', host: 'test', flavor: 'codex', capabilities: { concurrentClients: true } } })
         const calls: unknown[] = []
@@ -847,7 +868,7 @@ describe('sessions routes', () => {
         ])
     })
 
-    it('rejects an effort sent with a model change for Pi, which applies the two separately', async () => {
+    it('forwards a combined Pi model and thinking request to its native readback handler', async () => {
         const session = createSession({
             metadata: { path: '/tmp/project', host: 'localhost', flavor: 'pi' }
         })
@@ -859,8 +880,8 @@ describe('sessions routes', () => {
             body: JSON.stringify({ model: 'gpt-5.6-sol', effort: null })
         })
 
-        expect(response.status).toBe(400)
-        expect(applySessionConfigCalls).toEqual([])
+        expect(response.status).toBe(200)
+        expect(applySessionConfigCalls).toEqual([['session-1', { model: 'gpt-5.6-sol', effort: null }]])
     })
 
     it('rejects an effort sent with a model change for a flavor without effort', async () => {

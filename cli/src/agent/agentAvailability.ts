@@ -10,6 +10,7 @@ import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { resolvePiLaunchSpec } from '@/pi/launch'
 
 type LaunchEnvironment = Record<string, string | undefined>
 type LaunchContext = 'runner' | 'terminal'
@@ -20,6 +21,7 @@ type AgentLaunchSpec = {
 }
 
 function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: LaunchContext): AgentLaunchSpec {
+    if (agent === 'pi') return resolvePiLaunchSpec(env)
     if (agent === 'claude') {
         return { command: getDefaultClaudeCodePath(env), args: [] }
     }

@@ -2233,7 +2233,7 @@ function SessionChatInner(props: SessionChatProps) {
                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
                         model={agentFlavor === 'agy' ? agyCurrentModel : props.session.model}
                         modelReasoningEffort={agentFlavor === 'codex' || agentFlavor === 'opencode' ? props.session.modelReasoningEffort : undefined}
-                        effort={agentFlavor === 'agy' ? agyCurrentEffort : props.session.effort}
+                        effort={agentFlavor === 'dsh' ? props.session.metadata?.dshSelectedEffort : agentFlavor === 'agy' ? agyCurrentEffort : props.session.effort}
                         agentFlavor={agentFlavor}
                         availableModelOptions={
                             agentFlavor === 'codex'
@@ -2277,7 +2277,9 @@ function SessionChatInner(props: SessionChatProps) {
                                     : undefined
                         }
                         availableEffortOptions={
-                            agentFlavor === 'agy'
+                            agentFlavor === 'dsh'
+                                ? props.session.metadata?.dshEffortOptions ?? []
+                                : agentFlavor === 'agy'
                                 ? agyEffortOptions
                                 : agentFlavor === 'grok' && grokEffortState.options.length > 0
                                 ? grokEffortState.options

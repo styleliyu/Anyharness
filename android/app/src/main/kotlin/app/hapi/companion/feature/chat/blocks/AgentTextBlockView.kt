@@ -30,7 +30,12 @@ import app.hapi.protocol.chat.AgentTextBlock
 /** Assistant prose: full-width markdown (the shared M2d1 renderer). */
 @Composable
 fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
-    Markdown(text = block.text, modifier = modifier.fillMaxWidth())
+    Column(modifier.fillMaxWidth()) {
+        Markdown(text = block.text)
+        app.hapi.companion.feature.chat.LocalChatInteractions.current?.quoteText?.let { quote ->
+            androidx.compose.material3.TextButton(onClick = { quote(block.text) }) { Text(stringResource(R.string.harness_quote)) }
+        }
+    }
 }
 
 /**

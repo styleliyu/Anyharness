@@ -344,6 +344,41 @@ private class Harness(
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
+    @Test fun `entering a task clears its unread revision even when restoring an older reading position`() = runTest {
+        val harness = Harness(this, ScriptedTransport(listOf("ok")))
+        harness.sessionStore.detailToLoad = detailSession().copy(contentRevision = 9)
+        harness.viewModel.start()
+        runCurrent()
+        harness.viewModel.setTranscriptVisible(true)
+        harness.viewModel.readingViewportChanged(false, false)
+        harness.viewModel.markEntered()
+        harness.lastSeenStore.state.first { it.lastSeen[SESSION_ID] == 9L }
+        assertEquals(9, harness.lastSeenStore.lastSeenAt(SESSION_ID))
+        harness.viewModel.stop()
+    }
+    @Test fun `unknown queue operation is queried with the same id and never resumes a different action`() = runTest {
+        val requests = mutableListOf<app.hapi.protocol.wire.QueueControlRequest>()
+        val api = object : FakeMessagesApi(), app.hapi.data.api.AgentControlApi {
+            override suspend fun controlQueue(sessionId: String, request: app.hapi.protocol.wire.QueueControlRequest): app.hapi.protocol.wire.QueueControlResponse {
+                requests += request
+                return app.hapi.protocol.wire.QueueControlResponse(app.hapi.protocol.wire.QueueControl(8, "held", "unknown", "runtime", "turn", request.operationId, request.action))
+            }
+            override suspend fun getDshModels(sessionId: String) = app.hapi.protocol.wire.DshModelsResponse(false)
+        }
+        val harness = Harness(this, ScriptedTransport(listOf("ok")), api)
+        harness.sessionStore.detailToLoad = detailSession().copy(queueControl = app.hapi.protocol.wire.QueueControl(7, "open", "synced", "runtime", "turn"))
+        harness.viewModel.start()
+        runCurrent()
+        harness.viewModel.controlQueue("stop")
+        runCurrent()
+        harness.viewModel.controlQueue("resume")
+        runCurrent()
+        assertEquals(2, requests.size)
+        assertEquals(requests.first(), requests.last())
+        assertEquals("stop", requests.last().action)
+        assertEquals(false, harness.viewModel.queueControl.value?.settled)
+        harness.viewModel.stop()
+    }
     @Test
     fun `inspection cancels hidden history demand and keeps one session subscription`() = runTest {
         val transport = ScriptedTransport(listOf("ok"))

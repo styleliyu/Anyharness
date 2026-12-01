@@ -99,6 +99,7 @@ fun ManualEntryScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             PairingStatus(state = state, onDismissError = onDismissError)
+            app.hapi.companion.feature.update.AppUpdatePanel(hubUrl)
 
             Button(
                 onClick = { onPair(hubUrl, accessToken) },

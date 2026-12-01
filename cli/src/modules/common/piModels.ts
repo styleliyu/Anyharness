@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { resolvePiLaunchSpec } from '@/pi/launch'
 import { homedir } from 'node:os'
 import { parse } from 'node:path'
 import type { PiModelSummary, PiModelsResponse } from '@hapi/protocol/apiTypes'
@@ -121,13 +121,14 @@ export function resolveProbeCwd(): string {
 
 function runPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
     return new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('pi'), [...PI_PROBE_ARGS], {
+        const launch = resolvePiLaunchSpec()
+        const child = spawn(launch.command, [...launch.args, ...PI_PROBE_ARGS], {
             env: process.env,
             // Probe from the runner's cwd, falling back to home at a
             // filesystem root (see resolveProbeCwd).
             cwd: resolveProbeCwd(),
             stdio: ['pipe', 'pipe', 'pipe'],
-            shell: process.platform === 'win32',
+            shell: false,
             windowsHide: process.platform === 'win32',
         })
         let stdoutBuffer = ''

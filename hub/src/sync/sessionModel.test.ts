@@ -867,6 +867,22 @@ describe('session model', () => {
         })
     })
 
+    it('persists actual Pi state before reporting partial application', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+            new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('partial-pi', { path: '/project', host: 'localhost', flavor: 'pi' }, null, 'default')
+            engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+            ;(engine as any).rpcGateway.requestSessionConfig = async () => ({ status: 'partial', error: 'Thinking was adjusted',
+                applied: { model: { provider: 'test', modelId: 'new-model' }, effort: 'low' } })
+            await expect(engine.applySessionConfig(session.id, { model: { provider: 'test', modelId: 'new-model' }, effort: 'high' })).rejects.toThrow('Thinking was adjusted')
+            expect(engine.getSession(session.id)?.model).toBe('new-model')
+            expect(engine.getSession(session.id)?.effort).toBe('low')
+            expect(engine.getSession(session.id)?.metadata?.piSelectedModel).toEqual({ provider: 'test', modelId: 'new-model' })
+        } finally { engine.stop() }
+    })
+
     it('rejects active session config updates when CLI ignores requested keys', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(

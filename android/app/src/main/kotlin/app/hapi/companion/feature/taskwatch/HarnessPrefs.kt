@@ -1,0 +1,33 @@
+package app.hapi.companion.feature.taskwatch
+
+import android.content.Context
+import org.json.JSONArray
+
+/** Small user choices; contains no authentication material. */
+internal class HarnessPrefs(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("anyharness", Context.MODE_PRIVATE)
+    fun list(key: String, defaults: List<String> = emptyList()): List<String> {
+        val raw = prefs.getString(key, null) ?: return defaults
+        return runCatching { val array = JSONArray(raw); List(array.length()) { array.getString(it) } }.getOrDefault(defaults)
+    }
+    fun saveList(key: String, values: List<String>) { prefs.edit().putString(key, JSONArray(values).toString()).apply() }
+    fun model(agent: String): String? = prefs.getString("model:$agent", null)
+    fun saveModel(agent: String, value: String?) { prefs.edit().putString("model:$agent", value ?: "auto").apply() }
+    fun saveTarget(target: WatchTarget) {
+        prefs.edit().putString("hub", target.hubUrl).putString("session", target.sessionId).putString("task", target.taskId).apply()
+    }
+    fun lastTarget(): WatchTarget? {
+        val hub = prefs.getString("hub", null) ?: return null
+        val session = prefs.getString("session", null) ?: return null
+        return WatchTarget(hub, session, true, prefs.getString("task", null))
+    }
+    fun clearTarget() { prefs.edit().remove("hub").remove("session").remove("task").apply() }
+    fun reading(key: String) = Triple(prefs.getInt("reading:$key:index", 0), prefs.getInt("reading:$key:offset", 0), prefs.getBoolean("reading:$key:tail", true))
+    fun saveReading(key: String, index: Int, offset: Int, tail: Boolean) {
+        prefs.edit().putInt("reading:$key:index", index).putInt("reading:$key:offset", offset).putBoolean("reading:$key:tail", tail).apply()
+    }
+    companion object {
+        val CAPSULE_ACTIONS = listOf("files", "model", "agent", "modes", "usage")
+        val NOTIFICATION_ACTIONS = listOf("reply", "stop", "resume", "approval", "open")
+    }
+}

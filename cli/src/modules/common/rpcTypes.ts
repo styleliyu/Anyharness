@@ -1,7 +1,9 @@
 import type { AgentFlavor } from '@hapi/protocol'
 import type { CopilotAgentMode } from '@hapi/protocol'
+import type { HarnessManagedLaunch } from '@hapi/protocol'
 
 export interface SpawnSessionOptions {
+    managedTask?: HarnessManagedLaunch
     machineId?: string
     directory: string
     sessionId?: string
@@ -45,4 +47,6 @@ export type SpawnSessionResult =
          * until StopSession confirms gone (#1911 B3).
          */
         childStarted?: boolean
+        /** Managed startup reported an OS exit before the readiness webhook. */
+        childExited?: true
     }

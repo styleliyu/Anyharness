@@ -47,16 +47,22 @@ export class MachinePathPolicy {
 
     constructor(options: {
         workspaceRoots?: readonly string[]
+        denyUnscoped?: boolean
     } = {}) {
         this.workspaceRoots = normalizeRoots(options.workspaceRoots ?? [])
+        this.denyUnscoped = options.denyUnscoped ?? process.env.HAPI_WORKSPACE_ACCESS === 'scoped'
     }
+
+    private readonly denyUnscoped: boolean
 
     hasWorkspaceRoots(): boolean {
         return this.workspaceRoots.length > 0
     }
 
     isWithinSpawnRoots(path: string): boolean {
-        return !this.hasWorkspaceRoots() || isPathWithinRoots(path, this.workspaceRoots)
+        return this.hasWorkspaceRoots()
+            ? isPathWithinRoots(path, this.workspaceRoots)
+            : !this.denyUnscoped
     }
 
     isWithinBrowseRoots(path: string): boolean {

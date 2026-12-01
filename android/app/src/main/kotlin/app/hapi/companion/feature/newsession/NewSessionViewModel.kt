@@ -176,6 +176,8 @@ class NewSessionViewModel(
     initialMachineId: String? = null,
     private val debounceMs: Long = 250L,
     private val strings: NewSessionStrings = NewSessionStrings(),
+    private val modelDefault: (String) -> String? = { null },
+    private val saveModelDefault: (String, String) -> Unit = { _, _ -> },
 ) {
     private val form = MutableStateFlow(NewSessionForm())
     private val prefsData = MutableStateFlow(NewSessionPrefsData())
@@ -254,6 +256,13 @@ class NewSessionViewModel(
             launch {
                 form.drop(1).collectLatest { current ->
                     runCatching { prefs.writeDraft(current) }
+                    current.machineId?.let { machine ->
+                        val stored = prefsData.value
+                        val updated = stored.copy(launchSettings = stored.launchSettings +
+                            (machine to (stored.launchSettings[machine].orEmpty() + (current.agent to launchPreferenceFrom(current)))))
+                        prefsData.value = updated
+                        prefs.writePrefs(updated)
+                    }
                 }
             }
 
@@ -350,6 +359,7 @@ class NewSessionViewModel(
         confirmCreateDirectory.value = false
         clearGrokAutoSupport()
         form.update { it.copy(directory = value) }
+        if (form.value.agent == "dsh") refreshCodexModelsIfNeeded()
         scheduleDirectoryWork()
     }
 
@@ -396,6 +406,7 @@ class NewSessionViewModel(
     }
 
     fun setModel(model: String) {
+        saveModelDefault(form.value.agent, model)
         form.update { current ->
             val next = current.copy(model = model)
             if (current.agent == "codex") reconcileCodexSelections(next) else next
@@ -544,7 +555,7 @@ class NewSessionViewModel(
         )
         form.update { current ->
             current.copy(
-                model = resolved.model,
+                model = modelDefault(agent) ?: resolved.model,
                 effort = resolved.effort,
                 modelReasoningEffort = resolved.modelReasoningEffort,
                 permissionMode = if (usesSharedPermissionModeState(agent)) {
@@ -730,7 +741,7 @@ class NewSessionViewModel(
 
     private fun refreshCodexModelsIfNeeded() {
         val current = form.value
-        if (current.agent != "codex") {
+        if (current.agent !in listOf("codex", "dsh")) {
             codexJob?.cancel()
             codexFetchedForMachine = null
             codexModels.value = CodexModelsUi.Hidden
@@ -741,13 +752,17 @@ class NewSessionViewModel(
             codexModels.value = CodexModelsUi.Hidden
             return
         }
-        if (codexFetchedForMachine == machineId && codexModels.value !is CodexModelsUi.Hidden) return
-        codexFetchedForMachine = machineId
+        val catalogKey = "$machineId:${current.agent}:${if (current.agent == "dsh") current.trimmedDirectory else ""}"
+        if (codexFetchedForMachine == catalogKey && codexModels.value !is CodexModelsUi.Hidden) return
+        codexFetchedForMachine = catalogKey
         codexJob?.cancel()
         codexModels.value = CodexModelsUi.Loading
         codexJob = scope.launch {
             val state = try {
-                val response = gateway.codexModels(machineId)
+                val response = if (current.agent == "dsh") {
+                    (gateway as? DshCatalogGateway)?.dshModels(machineId, current.trimmedDirectory)
+                        ?: app.hapi.protocol.wire.CodexModelsResponse(success = false, error = "DSH model discovery unavailable")
+                } else gateway.codexModels(machineId)
                 if (response.success) {
                     CodexModelsUi.Loaded(response.models.orEmpty())
                 } else {
@@ -764,6 +779,7 @@ class NewSessionViewModel(
             } catch (error: Exception) {
                 CodexModelsUi.Failed(error.message ?: strings.codexModelsFailed)
             }
+            if (codexFetchedForMachine != catalogKey) return@launch
             codexModels.value = state
             if (state is CodexModelsUi.Loaded) {
                 // Reconcile restored selections with the live catalog (web
@@ -914,10 +930,10 @@ class NewSessionViewModel(
 
         val modelOptions: List<OptionItem>? = when {
             agent == "claude" -> NewSessionCatalogs.CLAUDE_MODELS
-            agent == "codex" && codex is CodexModelsUi.Loaded -> {
+            agent in listOf("codex", "dsh") && codex is CodexModelsUi.Loaded -> {
                 listOf(OptionItem("auto", "Default")) + codex.models.map { OptionItem(it.id, it.displayName) }
             }
-            agent == "codex" && (codex is CodexModelsUi.Loading || codex is CodexModelsUi.Failed) ->
+            agent in listOf("codex", "dsh") && (codex is CodexModelsUi.Loading || codex is CodexModelsUi.Failed) ->
                 listOf(OptionItem("auto", "Default"))
             // codex Unsupported (old runner) and every other flavor: hidden.
             else -> null

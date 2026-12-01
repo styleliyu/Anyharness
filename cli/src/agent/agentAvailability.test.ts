@@ -14,6 +14,13 @@ async function makeExecutable(directory: string, name: string): Promise<string> 
 }
 
 describe('agent executable resolution', () => {
+    it('uses desktop-selected executables for non-DSH agents', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-desktop-agent-'))
+        const executable = await makeExecutable(directory, process.platform === 'win32' ? 'custom-kimi.exe' : 'custom-kimi')
+        expect(getAgentLaunchCommand('kimi', { HAPI_KIMI_PATH: executable })).toBe(executable)
+        expect(getAgentAvailability('kimi', { HAPI_KIMI_PATH: executable, PATH: '' })).toEqual({ agent: 'kimi', available: true })
+        expect(getAgentAvailability('kimi', { HAPI_KIMI_PATH: join(directory, 'missing'), PATH: '' })).toEqual({ agent: 'kimi', available: false, reason: 'not_found' })
+    })
     it('resolves commands from PATH and absolute environment overrides', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
         const copilot = await makeExecutable(directory, 'copilot-custom')

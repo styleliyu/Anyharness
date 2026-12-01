@@ -11,7 +11,7 @@ import { isAbsolute } from 'node:path'
  */
 export function resolveWorkspaceRoots(explicit?: string[]): string[] | undefined {
     if (!explicit?.length) {
-        return undefined
+        return process.env.HAPI_WORKSPACE_ACCESS === 'scoped' ? [] : undefined
     }
 
     const uniqueRoots = Array.from(

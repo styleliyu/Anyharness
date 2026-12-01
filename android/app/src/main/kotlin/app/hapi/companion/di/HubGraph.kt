@@ -96,14 +96,15 @@ class HubGraph(
     )
 
     val machineStore: MachineStore = MachineStore(session.api, scope, snapshotDir)
-
     private val readNamespace = credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
+    val projectStore = app.hapi.data.store.ProjectStore(session.api, scope, snapshotDir, readNamespace)
     val lastSeenStore: LastSeenStore = LastSeenStore(scope, snapshotDir, namespace = readNamespace)
 
     private fun configureReadState() {
         scope.launch {
             val namespace = readNamespace ?: runCatching { session.ensureFreshToken()?.let { JwtPeek.peek(it)?.ns } }.getOrNull()
                 ?: return@launch
+            projectStore.configure(namespace)
             lastSeenStore.configure(namespace) { id, state ->
                 check(session.ensureFreshToken()?.let { JwtPeek.peek(it)?.ns } == namespace) { "Read state identity changed" }
                 session.api.updateSessionReadState(id, state).readState
@@ -159,6 +160,7 @@ class HubGraph(
         onToastEvent = { mutableToasts.tryEmit(it) },
         onHandshakeEvent = visibilityReporter::onHandshake,
         onResyncEvent = connectionChrome::onResyncEvent,
+        onHarnessInvalidation = projectStore::invalidate,
     )
 
     val syncEventRouter: SyncEventRouter = SyncEventRouter(syncTargets)

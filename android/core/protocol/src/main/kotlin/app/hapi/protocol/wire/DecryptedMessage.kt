@@ -41,6 +41,8 @@ data class DecryptedMessage(
     val scheduledAt: Long? = null,
     val deliveryState: String? = null,
     val contentRevision: Long? = null,
+    val queueHeld: Boolean = false,
+    val queueMode: JsonObject? = null,
 ) {
     /** `invokedAt` collapsed to a plain value (both absent and `null` → null). */
     val invokedAtOrNull: Long? get() = invokedAt.valueOrNull()
@@ -59,6 +61,8 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
         val obj = input.decodeJsonElement() as? JsonObject
             ?: throw SerializationException("DecryptedMessage must be a JSON object")
         return DecryptedMessage(
+            queueHeld = obj["queueHeld"].toString() == "true",
+            queueMode = obj["queueMode"] as? JsonObject,
             contentRevision = obj["contentRevision"]?.longOrNull,
             id = obj["id"].stringOrNull
                 ?: throw SerializationException("DecryptedMessage.id must be a string"),
@@ -81,6 +85,8 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
         val output = encoder as? JsonEncoder
             ?: throw SerializationException("DecryptedMessage supports JSON only")
         output.encodeJsonElement(buildJsonObject {
+            if (value.queueHeld) put("queueHeld", JsonPrimitive(true))
+            value.queueMode?.let { put("queueMode", it) }
             value.contentRevision?.let { put("contentRevision", JsonPrimitive(it)) }
             put("id", JsonPrimitive(value.id))
             put("seq", value.seq?.let(::JsonPrimitive) ?: JsonNull)

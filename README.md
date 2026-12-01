@@ -1,5 +1,9 @@
 # HAPI
 
+本地 AnyHarness 桌面工作台与配套 Android 测试版的安装、配对及使用方式见 [桌面使用说明](desktop/README.md)。
+
+AnyHarness 的产品目标、各端职责和协作约定见[项目总览](docs/anyharness/PRODUCT.md)。当前版本设计、执行进度和历史交付见[项目文档导航](docs/anyharness/README.md)。
+
 Run official Claude Code / Codex / Cursor Agent / Grok Build / OpenCode / Kimi / Copilot / Antigravity / Pi / DeepSeek Harness sessions and control them remotely through native iOS / Android apps, Web / PWA, or Telegram Mini App.
 
 > **Why HAPI?** HAPI is a local-first alternative to Happy. See [Why Not Happy?](docs/guide/why-hapi.md) for the key differences.

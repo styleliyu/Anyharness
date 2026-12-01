@@ -7,6 +7,8 @@ import app.hapi.data.push.PushPayload
 import app.hapi.data.push.shouldSuppressPush
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * FCM entry point (B-M4a). Messages are **data-only** by contract
@@ -34,11 +36,14 @@ class HapiFirebaseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val graph = appGraph
         val payload = graph.pushMessageDecoder.decode(message.data) ?: return
-        if (shouldSuppressPush(graph.foreground, graph.openChatSessionId.value, payload.sessionId)) {
-            return
-        }
         // In-app language (B-M5a): notification strings resolve from this
         // service context, which per-app locales miss on API < 33.
-        PushNotifications.show(localizedForAppLanguage(graph.appLanguage.value), payload)
+        graph.scope.launch {
+            graph.awaitReady()
+            val source = withTimeoutOrNull(5_000) { graph.pushHubAccess.resolveSessionSource(payload.sessionId) }
+            if (source != null && graph.activeHubGraph.value?.hubUrl == source &&
+                shouldSuppressPush(graph.foreground, graph.openChatSessionId.value, payload.sessionId)) return@launch
+            PushNotifications.show(localizedForAppLanguage(graph.appLanguage.value), payload.copy(sourceHubUrl = source))
+        }
     }
 }

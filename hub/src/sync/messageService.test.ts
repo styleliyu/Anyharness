@@ -17,6 +17,7 @@ import { Store } from '../store'
 import type { Server } from 'socket.io'
 import { SESSION_EXPORT_MESSAGE_LIMIT } from '@hapi/protocol/sessionExport'
 import type { Session, SyncEvent } from '@hapi/protocol/types'
+import { randomUUID } from 'node:crypto'
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -101,6 +102,50 @@ function makePublisher() {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+describe('managed Pi input snapshots', () => {
+    it('keeps each accepted input configuration across later preferences and retry, and rejects partial configuration', async () => {
+        const store = makeStore()
+        try {
+            const project = store.harness.importProject('default', 'computer', '/project', 'Project').project
+            const connectionId = randomUUID()
+            const configSnapshotId = randomUUID()
+            store.harness.insertConnection('default', { connectionId, machineId: 'computer', providerId: 'test', displayName: 'Test',
+                authMethods: ['api_key'], credentialStatus: 'configured', credentialRevision: 1, catalogStatus: 'available', catalogRevision: 1,
+                models: [{ modelId: 'chosen', providerId: 'test', name: 'Chosen', reasoning: true, inputKinds: ['text'] }], revision: 1, observedAt: Date.now() })
+            store.harness.saveSnapshot('default', { configSnapshotId, projectId: project.projectId, machineId: 'computer',
+                runtimeDefinitionId: 'pi:computer', policyRevision: 1, createdAt: Date.now(), sourceRevisions: [],
+                connections: [{ connectionId, credentialRevision: 1, catalogRevision: 1 }],
+                main: { model: { connectionId, providerId: 'test', modelId: 'chosen' }, thinking: { mode: 'value', value: 'low' } },
+                worker: { model: { connectionId, providerId: 'test', modelId: 'chosen' }, thinking: { mode: 'value', value: 'off' } } })
+            const metadata = { path: '/project', host: 'computer', machineId: 'computer', flavor: 'pi', capabilities: { queueControl: true },
+                harnessTask: { taskId: randomUUID(), memberId: randomUUID(), runtimeId: randomUUID(), configSnapshotId, ready: true },
+                runtimeConfiguration: { status: 'applied', observedAt: Date.now() },
+                piSelectedModel: { provider: 'test', modelId: 'old-queued-model' },
+                harnessDesiredConfiguration: { model: { provider: 'test', modelId: 'chosen' }, effort: 'low' } }
+            const session = store.sessions.getOrCreateSession('managed-snapshots', metadata, null, 'default')
+            store.queueControls.compareAndSet(session.id, 'default', null, { revision: 0, policy: 'open', phase: 'synced',
+                runtimeId: metadata.harnessTask.runtimeId, turnId: null, operationId: null, action: null })
+            const service = new MessageService(store, makeIo(() => {}), makePublisher() as unknown as EventPublisher,
+                undefined, () => true, () => 'runtime-socket')
+            await service.sendMessage(session.id, { text: 'first', localId: 'first' })
+            const first = store.messages.getMessages(session.id, 10).find(row => row.localId === 'first')!
+            expect(first.queueMode?.pi).toMatchObject({ model: { provider: 'test', modelId: 'chosen' }, effort: 'low' })
+            const changed = { ...metadata, harnessDesiredConfiguration: { ...metadata.harnessDesiredConfiguration, effort: 'high' } }
+            store.sessions.updateSessionMetadata(session.id, changed, session.metadataVersion, 'default')
+            await service.sendMessage(session.id, { text: 'second', localId: 'second' })
+            await service.sendMessage(session.id, { text: 'first', localId: 'first' })
+            const rows = store.messages.getMessages(session.id, 10)
+            expect(rows.find(row => row.localId === 'first')?.queueMode?.pi).toEqual(first.queueMode!.pi)
+            expect(rows.find(row => row.localId === 'second')?.queueMode?.pi?.effort).toBe('high')
+            expect(store.harness.snapshot('default', first.queueMode!.pi!.configSnapshotId)?.main.thinking).toEqual({ mode: 'value', value: 'low' })
+            const current = store.sessions.getSession(session.id)!
+            store.sessions.updateSessionMetadata(session.id, { ...changed, runtimeConfiguration: { status: 'partial', observedAt: Date.now() } }, current.metadataVersion, 'default')
+            await expect(service.sendMessage(session.id, { text: 'do not send', localId: 'third' })).rejects.toThrow('configuration_unconfirmed')
+            expect(store.messages.getMessages(session.id, 10)).toHaveLength(2)
+        } finally { store.close() }
+    })
+})
 
 describe('MessageService goal status filtering', () => {
     it('does not discard or replay an uncertain shared input on a not-found cancellation ACK', async () => {

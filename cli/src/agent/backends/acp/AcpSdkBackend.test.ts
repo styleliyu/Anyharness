@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentMessage } from '@/agent/types';
+import type { AgentMessage, PermissionRequest } from '@/agent/types';
 import { AcpSdkBackend } from './AcpSdkBackend';
 import { AcpMessageHandler } from './AcpMessageHandler';
 import { buildAcpStdioSpawnOptions } from './AcpStdioTransport';
@@ -52,6 +52,55 @@ afterEach(() => {
 });
 
 describe('AcpSdkBackend', () => {
+    it('fills id-only permission details from the preceding tool update before it finishes processing', async () => {
+        const backend = new AcpSdkBackend({ command: 'dsh', flavor: 'dsh' });
+        const internal = backend as unknown as {
+            activeSessionId: string;
+            messageHandler: AcpMessageHandler;
+            handleSessionUpdate(params: unknown): void;
+            handlePermissionRequest(params: unknown, requestId: null): Promise<unknown>;
+        };
+        internal.activeSessionId = 'session-1';
+        internal.messageHandler = new AcpMessageHandler(() => {});
+        internal.handleSessionUpdate({ sessionId: 'session-1', update: {
+            sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Write', kind: 'edit', status: 'in_progress',
+            rawInput: { file_path: '/repo/probe.txt', content: 'test content' }
+        } });
+        let captured: PermissionRequest | undefined;
+        backend.onPermissionRequest(request => {
+            captured = request;
+            void backend.respondToPermission(request.sessionId, request, { outcome: 'selected', optionId: 'allow-once' });
+        });
+        const outcome = await internal.handlePermissionRequest({ sessionId: 'session-1', toolCall: { toolCallId: 'call-1' },
+            options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }] }, null);
+        expect(captured).toMatchObject({ title: 'Write', rawInput: { file_path: '/repo/probe.txt', content: 'test content' },
+            options: [{ optionId: 'allow-once', kind: 'allow_once' }] });
+        expect(outcome).toEqual({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
+    });
+
+    it.each(['explicit', 'different-session', 'different-call'] as const)('keeps permission context isolated: %s', async mode => {
+        const backend = new AcpSdkBackend({ command: 'dsh', flavor: 'dsh' });
+        const internal = backend as unknown as {
+            activeSessionId: string;
+            messageHandler: AcpMessageHandler;
+            handlePermissionRequest(params: unknown, requestId: null): Promise<unknown>;
+        };
+        internal.activeSessionId = 'session-1';
+        internal.messageHandler = new AcpMessageHandler(() => {});
+        await internal.messageHandler.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Write',
+            rawInput: { file_path: '/repo/cached.txt', content: 'cached content' }, status: 'in_progress' });
+        let captured: PermissionRequest | undefined;
+        backend.onPermissionRequest(request => {
+            captured = request;
+            void backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' });
+        });
+        await internal.handlePermissionRequest({ sessionId: mode === 'different-session' ? 'session-2' : 'session-1',
+            toolCall: { toolCallId: mode === 'different-call' ? 'call-2' : 'call-1',
+                ...(mode === 'explicit' ? { title: 'Bash', rawInput: { command: 'echo explicit' } } : {}) }, options: [] }, null);
+        expect(captured?.title).toBe(mode === 'explicit' ? 'Bash' : undefined);
+        expect(captured?.rawInput).toEqual(mode === 'explicit' ? { command: 'echo explicit' } : undefined);
+    });
+
     it('forwards ACP session_info_update titles without requiring an active prompt', () => {
         const backend = new AcpSdkBackend({ command: 'agent' });
         const updates: Array<{ sessionId: string | null; title: string | null }> = [];

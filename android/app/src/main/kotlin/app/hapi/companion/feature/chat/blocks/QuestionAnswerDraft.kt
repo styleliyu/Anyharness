@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.chat.blocks
 
 import androidx.compose.runtime.saveable.Saver
+import kotlinx.serialization.Serializable
 import app.hapi.companion.feature.chat.PermissionAction
 import app.hapi.companion.feature.chat.PermissionRowOverride
 import app.hapi.companion.feature.chat.permissions.AskOption
@@ -127,6 +128,7 @@ internal class QuestionAnswerForm(tool: ChatToolCall) {
  * One request-owned value (iOS `QuestionAnswerDraft` twin). Only explicit
  * user actions navigate; re-rendering or restoring a draft cannot.
  */
+@Serializable
 internal data class QuestionAnswerDraft(
     val page: Int = 0,
     val selections: Map<Int, Set<Int>> = emptyMap(),

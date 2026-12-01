@@ -27,8 +27,14 @@ function pickOptionId(request: PermissionRequest, preferredKinds: string[]): str
 
 function mapDecisionToOutcome(
     request: PermissionRequest,
-    decision: PermissionResponseMessage['decision']
+    decision: PermissionResponseMessage['decision'],
+    oneShotOnly = false
 ): PermissionResponse {
+    if (oneShotOnly) {
+        const kind = decision === 'approved' ? 'allow_once' : decision === 'denied' ? 'reject_once' : null
+        const option = kind ? request.options.find(option => option.kind === kind) : undefined
+        return option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' }
+    }
     if (decision === 'abort') return { outcome: 'cancelled' }
     if (decision === 'approved_for_session') {
         const optionId = pickOptionId(request, ['allow_always', 'allow_once'])
@@ -49,7 +55,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     constructor(
         session: ApiSessionClient,
         private readonly backend: AgentBackend,
-        private readonly getPermissionMode: () => PermissionMode | undefined
+        private readonly getPermissionMode: () => PermissionMode | undefined,
+        private readonly options: { oneShotOnly?: boolean } = {}
     ) {
         super(session)
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request))
@@ -86,7 +93,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         toolInput: unknown,
         decision: AutoApprovalDecision
     ): Promise<void> {
-        await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
+        const outcome = mapDecisionToOutcome(request, decision, this.options.oneShotOnly)
+        await this.backend.respondToPermission(request.sessionId, request, outcome)
         const timestamp = Date.now()
         this.client.updateAgentState((currentState) => ({
             ...currentState,
@@ -97,8 +105,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                     arguments: toolInput,
                     createdAt: timestamp,
                     completedAt: timestamp,
-                    status: 'approved',
-                    decision
+                    status: outcome.outcome === 'cancelled' ? 'canceled' : 'approved',
+                    decision: outcome.outcome === 'cancelled' ? 'abort' : decision
                 }
             }
         }))
@@ -115,13 +123,12 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         if (decision === 'abort' && request) {
             await this.backend.cancelPrompt(request.sessionId)
         }
-        if (request) {
-            await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
-        }
+        const outcome = request ? mapDecisionToOutcome(request, decision, this.options.oneShotOnly) : null
+        if (request && outcome) await this.backend.respondToPermission(request.sessionId, request, outcome)
         pending.resolve()
 
         return {
-            status: response.approved ? 'approved' : 'denied',
+            status: this.options.oneShotOnly && outcome?.outcome === 'cancelled' ? 'canceled' : response.approved ? 'approved' : 'denied',
             decision,
             reason: response.reason
         }

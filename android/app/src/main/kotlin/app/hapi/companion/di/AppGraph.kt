@@ -157,11 +157,12 @@ class AppGraph(context: Context) {
     val pendingBindLink = MutableStateFlow<BindLink?>(null)
 
     /**
-     * Session id from a tapped push notification, waiting for navigation
+     * Bound hub and session from a notification, waiting for navigation
      * (the internal intent route — no public URI). MainActivity posts;
      * `HapiNavigation` consumes, clears, and opens the chat.
      */
-    val pendingOpenSessionId = MutableStateFlow<String?>(null)
+    data class OpenSessionTarget(val hubUrl: String, val sessionId: String, val taskId: String? = null)
+    val pendingOpenSession = MutableStateFlow<OpenSessionTarget?>(null)
 
     /**
      * The session id of the currently composed chat screen, or null. Feeds
@@ -199,7 +200,7 @@ class AppGraph(context: Context) {
     val pushHubAccess: PushHubAccess = PushHubAccess(hubRegistry, credentialStore, authEvents)
 
     /** Executes notification actions with active-hub-first resolution. */
-    val pushActionRunner: PushActionRunner = PushActionRunner(pushHubAccess)
+    fun pushActionRunner(hubUrl: String): PushActionRunner = PushActionRunner(pushHubAccess, hubUrl)
 
     /**
      * FCM device registration fan-out: every paired hub gets this install's

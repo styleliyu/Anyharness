@@ -31,6 +31,8 @@ class HapiWorkerFactory(private val appGraph: () -> AppGraph) : WorkerFactory() 
             PermissionActionWorker(appContext, workerParameters, appGraph())
         SendMessageWorker::class.java.name ->
             SendMessageWorker(appContext, workerParameters, appGraph())
+        app.hapi.companion.fcm.QueueControlWorker::class.java.name ->
+            app.hapi.companion.fcm.QueueControlWorker(appContext, workerParameters, appGraph())
         RegisterDeviceWorker::class.java.name ->
             RegisterDeviceWorker(appContext, workerParameters, appGraph())
         else -> null // unknown class: let WorkManager's default factory try

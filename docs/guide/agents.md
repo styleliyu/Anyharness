@@ -30,7 +30,7 @@ Gemini is no longer launchable: `hapi gemini` is kept as a tombstone command tha
 
 ### ACP
 
-Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, and DeepSeek Harness remote sessions all run over ACP. DSH's official ACP server is automation-focused and currently supports committed assistant output, cancellation, one-shot permissions, native session resume via `session/resume`, and per-turn model switching through `session/set_config_option`; it does not provide MCP injection or live tool/reasoning telemetry. Legacy or incompatible DSH ACP servers fall back to a fresh session when native resume is unavailable.
+Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, and DeepSeek Harness remote sessions all run over ACP. DSH's official ACP server is automation-focused and currently supports committed assistant output, cancellation, one-shot permissions, native session resume via `session/resume`, and per-turn model switching through `session/set_config_option`; it does not provide MCP injection. Tool/reasoning telemetry depends on the server version; both were observed with the installed DSH 0.2.1-rc.2 ACP profile. Legacy or incompatible DSH ACP servers fall back to a fresh session when native resume is unavailable.
 
 ### Permission modes
 
@@ -298,6 +298,18 @@ one-shot permission requests remain answerable in the standard HAPI UI, but
 the ACP composition owns the overall permission policy. A legacy or
 fresh-session-only server falls back to a new session and surfaces that outcome
 in the chat.
+
+The default DSH 0.2.1-rc.2 ACP composition does not register the
+`ask_user_question` tool, so it does not provide structured question forms in
+this configuration. Ordinary text questions can be answered in chat.
+
+On Windows, DSH's sandboxed PowerShell applies a low-integrity label to its
+workspace grant. The workspace must be owned by the current Windows user and
+allow `WRITE_OWNER` as well as `WRITE_DAC`; Full Control satisfies these rights,
+while inherited Modify permission alone is insufficient. A `SetNamedSecurityInfoW` / Win32 5
+failure during `grantWrite` occurs before the command runs. The default sandbox
+was verified to execute commands in a user-owned workspace with Full Control;
+HAPI does not automatically change existing workspace permissions.
 
 `*` Resume requires a DSH ACP server that implements `session/resume`.
 

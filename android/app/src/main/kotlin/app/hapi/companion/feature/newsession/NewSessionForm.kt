@@ -165,7 +165,7 @@ object NewSessionLogic {
             // v1 model pickers: claude (static presets) and codex (machine
             // catalog). Other flavors' discovery endpoints are TODO(M3d+),
             // so their model is never sent.
-            (agent == "claude" || agent == "codex") && form.model != "auto" -> form.model
+            agent in listOf("claude", "codex", "dsh") && form.model != "auto" -> form.model
             else -> null
         }
         return SpawnSessionRequest(

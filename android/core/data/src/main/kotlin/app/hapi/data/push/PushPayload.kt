@@ -76,6 +76,8 @@ data class PushPayload(
     val severity: PushSeverity?,
     val contractVersion: String?,
     val notifySummary: PushNotifySummary?,
+    /** Bound locally after checking paired origins; never trusted from FCM data. */
+    val sourceHubUrl: String? = null,
 ) {
 
     /**
@@ -121,7 +123,7 @@ data class PushPayload(
      * stacking (mirrors the hub-side `tag` scheme it uses for Web Push).
      */
     val notificationTag: String
-        get() = "${rawType.ifBlank { "unknown" }}-$sessionId"
+        get() = "${rawType.ifBlank { "unknown" }}-$sessionId" + (sourceHubUrl?.let { ":$it" } ?: "")
 
     /** Title to render; falls back to the session name, then a constant. */
     val displayTitle: String

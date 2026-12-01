@@ -12,7 +12,7 @@ import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
 import { extractUserRequest } from '@/agy/utils/agyMessageText'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
-import type { SessionEndReason } from '@hapi/protocol'
+import type { SessionEndReason, QueueModeSnapshot } from '@hapi/protocol'
 import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
     AgentTerminalInputPayloadSchema,
@@ -167,6 +167,11 @@ export class IncomingMessageFilter {
 
 export type ApiSessionClientState = 'pending' | 'materializing' | 'active' | 'closed'
 
+export type QueueDelivery = {
+    queueHeld?: true
+    queueMode?: QueueModeSnapshot
+}
+
 export type PendingSessionSnapshot = {
     metadata: Metadata | null
     agentState: AgentState | null
@@ -234,6 +239,8 @@ function hasSameJsonValue(left: unknown, right: unknown): boolean {
 export class ApiSessionClient extends EventEmitter {
     private reconnectHandler: (() => void) | null = null
     onReconnect(handler: (() => void) | null): void { this.reconnectHandler = handler }
+    private queueRuntimeId?: string
+    setQueueRuntime(runtimeId: string): void { this.queueRuntimeId = runtimeId }
     /** When false, socket.io must not keep the CLI immortal after hub archive (#1910). */
     private allowReconnect = true
     /**
@@ -250,9 +257,9 @@ export class ApiSessionClient extends EventEmitter {
     private agentState: AgentState | null
     private agentStateVersion: number
     private readonly socket: Socket<ServerToClientEvents, ClientToServerEvents>
-    private pendingMessages: { message: UserMessage; localId?: string }[] = []
+    private pendingMessages: { message: UserMessage; localId?: string; delivery?: QueueDelivery }[] = []
     private pendingHubPromptEchoes: { text: string; localIds: string[] }[] = []
-    private pendingMessageCallback: ((message: UserMessage, localId?: string) => void) | null = null
+    private pendingMessageCallback: ((message: UserMessage, localId?: string, delivery?: QueueDelivery) => void) | null = null
     private cancelQueuedMessageCallback: ((localId: string) => QueueCancelResult | Promise<QueueCancelResult>) | null = null
     private retryQueuedMessageCallback: ((localId: string) => boolean | Promise<boolean>) | null = null
     private readonly incomingFilter = new IncomingMessageFilter()
@@ -360,6 +367,7 @@ export class ApiSessionClient extends EventEmitter {
             this.reconnectHandler?.()
             this.socket.emit('session-alive', {
                 sid: this.sessionId,
+                runtimeId: this.metadata?.harnessTask?.runtimeId,
                 time: Date.now(),
                 thinking: false,
                 ...this.latestKeepAlive
@@ -371,6 +379,7 @@ export class ApiSessionClient extends EventEmitter {
         })
 
         this.socket.on('disconnect', (reason) => {
+            this.emit('connection-lost')
             logger.debug('[API] Socket disconnected:', reason)
             this.rpcHandlerManager.onSocketDisconnect()
             this.terminalManager.closeAll()
@@ -721,11 +730,12 @@ export class ApiSessionClient extends EventEmitter {
         this.pendingOutboundEvents.push({ emit, retention })
     }
 
-    onUserMessage(callback: (data: UserMessage, localId?: string) => void): void {
+    onUserMessage(callback: (data: UserMessage, localId?: string, delivery?: QueueDelivery) => void): void {
         this.pendingMessageCallback = callback
         while (this.pendingMessages.length > 0) {
             const pending = this.pendingMessages.shift()!
-            callback(pending.message, pending.localId)
+            if (pending.delivery) callback(pending.message, pending.localId, pending.delivery)
+            else callback(pending.message, pending.localId)
         }
     }
 
@@ -746,11 +756,12 @@ export class ApiSessionClient extends EventEmitter {
         return this.cancelQueuedMessageCallback?.(localId) ?? false
     }
 
-    private enqueueUserMessage(message: UserMessage, localId?: string): void {
+    private enqueueUserMessage(message: UserMessage, localId?: string, delivery?: QueueDelivery): void {
         if (this.pendingMessageCallback) {
-            this.pendingMessageCallback(message, localId)
+            if (delivery) this.pendingMessageCallback(message, localId, delivery)
+            else this.pendingMessageCallback(message, localId)
         } else {
-            this.pendingMessages.push({ message, localId })
+            this.pendingMessages.push({ message, localId, delivery })
         }
     }
 
@@ -811,7 +822,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private handleIncomingMessage(
-        message: { id?: string; seq?: number; localId?: string | null; content: unknown },
+        message: { id?: string; seq?: number; localId?: string | null; content: unknown } & QueueDelivery,
         force = false
     ): void {
         const accepted = this.incomingFilter.accept({ id: message.id, seq: message.seq })
@@ -830,7 +841,10 @@ export class ApiSessionClient extends EventEmitter {
                     && message.localId)) {
                 return
             }
-            this.enqueueUserMessage(userResult.data, message.localId ?? undefined)
+            const delivery = message.queueHeld !== undefined || message.queueMode !== undefined
+                ? { queueHeld: message.queueHeld, queueMode: message.queueMode }
+                : undefined
+            this.enqueueUserMessage(userResult.data, message.localId ?? undefined, delivery)
             return
         }
 
@@ -931,7 +945,7 @@ export class ApiSessionClient extends EventEmitter {
                 const response = await axios.get(
                     `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(this.sessionId)}/messages`,
                     {
-                        params: { afterSeq: cursor, limit },
+                        params: { afterSeq: cursor, limit, ...(this.queueRuntimeId ? { runtimeId: this.queueRuntimeId } : {}) },
                         headers: buildHubRequestHeaders({
                             Authorization: `Bearer ${this.token}`,
                             'Content-Type': 'application/json'
@@ -1314,6 +1328,7 @@ export class ApiSessionClient extends EventEmitter {
         }
         this.socket.volatile.emit('session-alive', {
             sid: this.sessionId,
+            runtimeId: this.metadata?.harnessTask?.runtimeId,
             time: Date.now(),
             ...this.latestKeepAlive
         })
@@ -1329,7 +1344,7 @@ export class ApiSessionClient extends EventEmitter {
         }, 'droppable')
     }
 
-    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }): void {
+    emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; runtimeId?: string }): void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
         // the 15s queued-thinking grace immediately. Only synchronous handlers
@@ -1342,6 +1357,7 @@ export class ApiSessionClient extends EventEmitter {
             localIds: string[]
             clearQueuedThinkingGrace?: boolean
             steered?: boolean
+            runtimeId?: string
         } = {
             sid: this.sessionId,
             localIds
@@ -1352,6 +1368,7 @@ export class ApiSessionClient extends EventEmitter {
         if (options?.steered) {
             payload.steered = true
         }
+        if (options?.runtimeId) payload.runtimeId = options.runtimeId
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))
     }
 
@@ -1386,7 +1403,7 @@ export class ApiSessionClient extends EventEmitter {
             else void cleanupUploadDir(this.sessionId)
         }
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
+            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason, runtimeId: this.metadata?.harnessTask?.runtimeId })
         })
     }
 
@@ -1414,6 +1431,7 @@ export class ApiSessionClient extends EventEmitter {
 
                 const answer = await this.socket.emitWithAck('update-metadata', {
                     sid: this.sessionId,
+                    runtimeId: updated.harnessTask?.runtimeId,
                     expectedVersion: this.metadataVersion,
                     metadata: updated
                 }) as unknown
@@ -1488,6 +1506,7 @@ export class ApiSessionClient extends EventEmitter {
 
                 const answer = await this.socket.emitWithAck('update-state', {
                     sid: this.sessionId,
+                    runtimeId: this.metadata?.harnessTask?.runtimeId,
                     expectedVersion: this.agentStateVersion,
                     agentState: updated
                 }) as unknown

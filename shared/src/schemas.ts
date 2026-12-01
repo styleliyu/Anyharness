@@ -3,6 +3,8 @@ import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
 import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
 import { AgentConfigDescriptorSchema } from './agentConfig'
+import { QueueControlSchema, QueueModeSnapshotSchema } from './queueControl'
+import { PI_THINKING_LEVELS } from './piThinkingLevel'
 
 export const PermissionModeSchema = z.enum(PERMISSION_MODES)
 export const CodexCollaborationModeSchema = z.enum(CODEX_COLLABORATION_MODES)
@@ -36,6 +38,7 @@ export const OpencodeClearOperationSchema = z.object({
 export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema>
 
 const SessionCapabilitiesSchema = z.object({
+    queueControl: z.boolean().optional(),
     concurrentClients: z.boolean().optional(),
     terminal: z.boolean().optional(),
     conversationHistory: ConversationHistoryCapabilitiesSchema.optional()
@@ -200,7 +203,27 @@ export const MetadataSchema = z.object({
     // field stores only modelId (shared across all flavors); this preserves
     // the provider so web can resolve the exact model when two providers
     // share a modelId.
-    piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional()
+    piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
+    piAvailableThinkingLevels: z.array(z.enum(PI_THINKING_LEVELS)).optional(),
+    piCatalogRefreshPending: z.boolean().optional(),
+    dshSelectedModel: z.string().optional(),
+    dshSelectedEffort: z.string().nullable().optional(),
+    dshEffortOptions: z.array(z.object({ value: z.string(), name: z.string().optional() })).optional(),
+    dshDesiredConfiguration: z.object({ model: z.string().nullable().optional(), effort: z.string().nullable().optional() }).optional(),
+    runtimeConfiguration: z.object({
+        status: z.enum(['applying', 'applied', 'partial', 'unknown']),
+        observedAt: z.number(),
+        error: z.string().optional()
+    }).optional(),
+    harnessTask: z.object({
+        role: z.enum(['main', 'worker']).optional(),
+        taskId: z.string().uuid(), memberId: z.string().uuid(), runtimeId: z.string().uuid(),
+        configSnapshotId: z.string().uuid(), ready: z.boolean()
+    }).optional(),
+    harnessDesiredConfiguration: z.object({
+        model: z.object({ provider: z.string(), modelId: z.string() }),
+        effort: z.enum(PI_THINKING_LEVELS)
+    }).optional()
 })
 
 export type Metadata = z.infer<typeof MetadataSchema>
@@ -341,6 +364,8 @@ export const AttachmentMetadataSchema = z.object({
 export type AttachmentMetadata = z.infer<typeof AttachmentMetadataSchema>
 
 export const DecryptedMessageSchema = z.object({
+    queueHeld: z.literal(true).optional(),
+    queueMode: QueueModeSnapshotSchema.optional(),
     contentRevision: z.number().int().nonnegative().safe().optional(),
     id: z.string(),
     seq: z.number().nullable(),
@@ -370,6 +395,7 @@ export const BackgroundTaskSchema = z.object({
 export type BackgroundTask = z.infer<typeof BackgroundTaskSchema>
 
 export const SessionSchema = z.object({
+    queueControl: QueueControlSchema.optional(),
     contentRevision: z.number().int().nonnegative().safe().optional(),
     readState: SessionReadStateSchema.optional(),
     lastUserMessageAt: z.number().optional(),
@@ -518,6 +544,7 @@ export const MachineMetadataSchema = z.object({
     happyHomeDir: z.string().optional(),
     happyLibDir: z.string().optional(),
     workspaceRoots: z.array(z.string()).optional(),
+    workspaceAccess: z.enum(['scoped', 'unrestricted']).optional(),
     /** Machine-scoped RPC capability ids this runner registers (see runnerCapabilities). */
     capabilities: z.array(z.string()).optional(),
     /** CLI binary/package mtime when this runner process started. */
@@ -611,6 +638,12 @@ const MachineChangedSchema = SessionEventBaseSchema.extend({
 })
 
 export const SyncEventSchema = z.discriminatedUnion('type', [
+    MachineChangedSchema.extend({
+        type: z.enum(['project-updated', 'task-updated', 'task-member-updated', 'configuration-updated', 'operation-updated', 'model-connection-updated']),
+        resourceId: z.string(),
+        revision: z.number().int().nonnegative(),
+        observedAt: z.number()
+    }),
     SessionChangedSchema.extend({
         type: z.literal('session-added'),
         data: z.unknown().optional()

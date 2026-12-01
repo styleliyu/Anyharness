@@ -15,6 +15,11 @@ type ActiveSteer = {
     nativeSent: boolean;
 };
 
+function asPrompt(entry: PiPreparedSteer): PiPreparedPrompt {
+    const { targetStreamingGeneration: _generation, ...prompt } = entry;
+    return prompt;
+}
+
 /**
  * Serializes explicit native Pi steers by their RPC responses. Pi lifecycle
  * events intentionally do not affect this dispatcher: a steer can be accepted
@@ -34,6 +39,9 @@ export class PiSteerDispatcher {
         onIndeterminateTimeout: (error: PiRpcTimeoutError) => void;
         /** Re-attempt normal prompt pumping after local steer work drains. */
         onPendingStateChange?: () => void;
+        trackNativeConsumption?: boolean;
+        onNativeSend?: (entry: PiPreparedPrompt) => void;
+        onNativeRejected?: (entry: PiPreparedPrompt) => void;
     }) {}
 
     /** A prompt must wait while any earlier steer can still fall back ahead of it. */
@@ -76,6 +84,16 @@ export class PiSteerDispatcher {
         // handlers call stop() before cleanup marks the runner terminal.
     }
 
+    /** Put every unsent steer behind the same stop/sync fence as prompts. */
+    deferPending(): void {
+        for (const entry of this.entries.splice(0)) this.options.enqueuePrompt(asPrompt(entry));
+        if (this.active && !this.active.nativeSent && !this.active.cancelled) {
+            this.active.cancelled = true;
+            this.options.enqueuePrompt(asPrompt(this.active.entry));
+        }
+        this.options.onPendingStateChange?.();
+    }
+
     private pump(): void {
         if (this.stopped || this.active || this.entries.length === 0) return;
         const entry = this.entries.shift()!;
@@ -101,15 +119,17 @@ export class PiSteerDispatcher {
                 const currentGeneration = this.options.session.currentStreamingGeneration;
                 if (
                     !this.options.session.isReady
+                    || this.options.session.configurationBlocked
+                    || this.options.session.queueDispatchPaused
+                    || this.options.session.catalogBlocked
+                    || (active.entry.mode?.pi !== undefined && (
+                        active.entry.mode.pi.model.provider !== this.options.session.currentProvider
+                        || active.entry.mode.pi.model.modelId !== this.options.session.currentModel
+                        || active.entry.mode.pi.effort !== this.options.session.currentThinkingLevel))
                     || currentGeneration === null
                     || currentGeneration !== active.entry.targetStreamingGeneration
                 ) {
-                    this.options.enqueuePrompt({
-                        message: active.entry.message,
-                        images: active.entry.images,
-                        outboundSequence: active.entry.outboundSequence,
-                        ...(active.entry.localId ? { localId: active.entry.localId } : {}),
-                    });
+                    this.options.enqueuePrompt(asPrompt(active.entry));
                     return;
                 }
 
@@ -118,6 +138,7 @@ export class PiSteerDispatcher {
                 // FIFO-correlated even with identical message text.
                 this.options.conversationHistory.registerUserEntry(active.entry.localId);
                 active.nativeSent = true;
+                this.options.onNativeSend?.(asPrompt(active.entry));
                 await sendPiRpcAndWait(this.options.session, this.options.transport, {
                     type: 'steer',
                     message: active.entry.message,
@@ -125,7 +146,7 @@ export class PiSteerDispatcher {
                 });
 
                 if (this.stopped) return;
-                if (active.entry.localId) this.options.session.emitMessagesConsumed([active.entry.localId]);
+                if (active.entry.localId && !this.options.trackNativeConsumption) this.options.session.emitMessagesConsumed([active.entry.localId]);
             }, { poisonOnError: (error) => error instanceof PiRpcTimeoutError });
         } catch (error) {
             // Transport teardown rejects outstanding RPCs. Its cleanup owns the
@@ -142,12 +163,8 @@ export class PiSteerDispatcher {
             // consuming the hub row — a promoted queued message must not be
             // lost just because the steer was rejected.
             if (!(error instanceof PiRpcTimeoutError)) {
-                this.options.enqueuePrompt({
-                    message: active.entry.message,
-                    images: active.entry.images,
-                    outboundSequence: active.entry.outboundSequence,
-                    ...(active.entry.localId ? { localId: active.entry.localId } : {}),
-                });
+                this.options.onNativeRejected?.(asPrompt(active.entry));
+                this.options.enqueuePrompt(asPrompt(active.entry));
                 this.options.session.sendSessionEvent({ type: 'message', message: `Pi steer failed: ${detail}` });
                 return;
             }
@@ -155,7 +172,7 @@ export class PiSteerDispatcher {
             // Indeterminate timeout: Pi may or may not have accepted the
             // steer. Keep the fail-closed handling (consume + escalate) rather
             // than risking a duplicate delivery via the prompt FIFO.
-            if (active.entry.localId) {
+            if (active.entry.localId && !this.options.trackNativeConsumption) {
                 this.options.session.emitMessagesConsumed(
                     [active.entry.localId],
                     { clearQueuedThinkingGrace: true },

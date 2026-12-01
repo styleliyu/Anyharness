@@ -114,6 +114,7 @@ for request/response shapes and error semantics, and `src/web/routes/` for all e
 - `GET /api/sessions` - List all sessions. The default order is global-pinned, project-pinned, then `lastUserMessageAt ?? createdAt` descending (creation time and ID break ties); `?order=updatedAt` requests pure recency. Each summary includes `hasConversationContent`, derived from stored conversation messages (not titles or lifecycle events); full session SSE updates carry changes to this flag. See the [client contract](../docs/api/client-contract/rest.md) for the wire-level ordering rules.
 - `GET /api/sessions/:id` - Get session details.
 - `POST /api/sessions/:id/abort` - Abort session.
+- `POST /api/sessions/:id/queue-control` - Stop and retain, or explicitly resume, a controlled DSH queue; see the client contract for operation identities and confirmation states.
 - `POST /api/sessions/:id/switch` - Hand off session control to the web.
 - `POST /api/sessions/:id/resume` - Resume inactive session.
 - `POST /api/sessions/:id/reopen` - Reopen a session; follow the returned session ID.

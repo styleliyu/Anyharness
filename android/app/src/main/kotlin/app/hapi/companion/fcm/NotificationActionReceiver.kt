@@ -31,6 +31,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
+        val hubUrl = intent.getStringExtra(EXTRA_HUB_URL) ?: return
+        if (intent.action == ACTION_QUEUE) {
+            val request = intent.getStringExtra(EXTRA_QUEUE_REQUEST) ?: return
+            val parsed = runCatching { app.hapi.protocol.wire.HapiJson.decodeFromString(app.hapi.protocol.wire.QueueControlRequest.serializer(), request) }.getOrNull() ?: return
+            enqueueExpedited(context, "queue-${parsed.operationId}", OneTimeWorkRequestBuilder<QueueControlWorker>()
+                .setInputData(workDataOf(EXTRA_HUB_URL to hubUrl, EXTRA_SESSION_ID to sessionId, EXTRA_QUEUE_REQUEST to request)))
+            return
+        }
         val tag = intent.getStringExtra(EXTRA_TAG) ?: return
         val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID) ?: return
         val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
@@ -43,6 +51,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             ACTION_APPROVE, ACTION_DENY -> {
+                if (intent.action == ACTION_APPROVE && context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
                 val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
                 val approve = intent.action == ACTION_APPROVE
                 PushNotifications.showActionProgress(
@@ -53,7 +62,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     context,
                     // One work item per decision — a second tap (or the other
                     // button racing) keeps the first decision.
-                    uniqueName = "push-permission-$sessionId-$requestId",
+                    uniqueName = "push-permission-$hubUrl-$sessionId-$requestId",
                     request = OneTimeWorkRequestBuilder<PermissionActionWorker>()
                         .setInputData(
                             workDataOf(
@@ -63,6 +72,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 PermissionActionWorker.KEY_TAG to tag,
                                 PermissionActionWorker.KEY_CHANNEL_ID to channelId,
                                 PermissionActionWorker.KEY_TITLE to title,
+                                EXTRA_HUB_URL to hubUrl,
                             )
                         ),
                 )
@@ -94,6 +104,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 SendMessageWorker.KEY_TAG to tag,
                                 SendMessageWorker.KEY_CHANNEL_ID to channelId,
                                 SendMessageWorker.KEY_TITLE to title,
+                                EXTRA_HUB_URL to hubUrl,
                             )
                         ),
                 )
@@ -129,8 +140,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_DENY = "app.hapi.companion.action.PERMISSION_DENY"
         const val ACTION_REPLY = "app.hapi.companion.action.NOTIFICATION_REPLY"
         const val ACTION_DISMISS = "app.hapi.companion.action.NOTIFICATION_DISMISS"
+        const val ACTION_QUEUE = "app.hapi.companion.action.QUEUE_CONTROL"
+        const val EXTRA_QUEUE_REQUEST = "queueRequest"
 
         const val EXTRA_SESSION_ID = "app.hapi.companion.extra.SESSION_ID"
+        const val EXTRA_HUB_URL = "app.hapi.companion.extra.HUB_URL"
         const val EXTRA_REQUEST_ID = "app.hapi.companion.extra.REQUEST_ID"
         const val EXTRA_TAG = "app.hapi.companion.extra.TAG"
         const val EXTRA_CHANNEL_ID = "app.hapi.companion.extra.CHANNEL_ID"

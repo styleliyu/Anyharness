@@ -3,8 +3,9 @@
  */
 
 import { io, type Socket } from 'socket.io-client'
-import { readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readdir, realpath, stat } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { HarnessManagedLaunchSchema, ResolveProjectDirectoryRequestSchema, type ResolveProjectDirectoryResponse } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { configuration } from '@/configuration'
@@ -77,6 +78,7 @@ import { homedir } from 'node:os'
 import type { CursorChatStoreStatus } from '@hapi/protocol/apiTypes'
 import { MachinePathPolicy } from './machinePathPolicy'
 import { getAgentAvailabilityResponse } from '@/agent/agentAvailability'
+import { PiSdkAuthBridge } from '@/pi/sdkAuthBridge'
 
 export { normalizeWindowsDriveRoot } from './machinePathPolicy'
 
@@ -125,12 +127,16 @@ export class ApiMachineClient {
     private rpcHandlerManager: RpcHandlerManager
 
     private readonly pathPolicy: MachinePathPolicy
+    private readonly piAuthBridge: PiSdkAuthBridge
 
     constructor(
         private readonly token: string,
         private readonly machine: Machine,
         private readonly workspaceRoots?: string[]
     ) {
+        this.piAuthBridge = new PiSdkAuthBridge(machine.id, state => {
+            this.socket?.emit('model-auth-state', { machineId: machine.id, ...state })
+        })
         this.pathPolicy = new MachinePathPolicy({
             workspaceRoots,
         })
@@ -156,6 +162,28 @@ export class ApiMachineClient {
             RPC_METHODS.AgentAvailability,
             async () => getAgentAvailabilityResponse()
         )
+        this.rpcHandlerManager.registerHandler<{ action?: string; input?: Record<string, unknown> }, unknown>(RPC_METHODS.ModelConnectionControl, async (request) => {
+            if (!request || typeof request.action !== 'string' || !request.input || typeof request.input !== 'object') return { success: false, error: 'invalid_request' }
+            try { return { success: true, ...(await this.piAuthBridge.request(request.action, request.input)) } }
+            catch (error) { return { success: false, error: error instanceof Error ? error.message : 'pi_sdk_unavailable' } }
+        })
+
+        this.rpcHandlerManager.registerHandler<unknown, ResolveProjectDirectoryResponse>(RPC_METHODS.ResolveProjectDirectory, async (params) => {
+            const request = ResolveProjectDirectoryRequestSchema.parse(params)
+            const resolved = await this.pathPolicy.resolveForCheck(request.path)
+            if (!this.pathPolicy.isWithinSpawnRoots(resolved)) {
+                return { success: false, code: 'outside_workspace', error: '目录不在电脑开放范围内' }
+            }
+            try {
+                const path = await realpath(resolved)
+                if (!this.pathPolicy.isWithinSpawnRoots(path) || !(await stat(path)).isDirectory()) {
+                    return { success: false, code: 'path_unavailable', error: '目录不可用或已超出开放范围' }
+                }
+                return { success: true, path, name: basename(path) || path }
+            } catch {
+                return { success: false, code: 'path_unavailable', error: '目录不存在或没有访问权限' }
+            }
+        })
 
         this.rpcHandlerManager.registerHandler<PathExistsRequest, PathExistsResponse>(RPC_METHODS.PathExists, async (params) => {
             const rawPaths = Array.isArray(params?.paths) ? params.paths : []
@@ -449,7 +477,7 @@ export class ApiMachineClient {
     }
 
     private async isLocalSessionWithinWorkspaceRoots(session: { cwd?: string | null }): Promise<boolean> {
-        if (!this.pathPolicy.hasWorkspaceRoots()) return true
+        if (!this.pathPolicy.hasWorkspaceRoots() && process.env.HAPI_WORKSPACE_ACCESS !== 'scoped') return true
         const cwd = session.cwd?.trim()
         if (!cwd) return false
         const resolvedCwd = await this.pathPolicy.resolveForCheck(cwd)
@@ -463,6 +491,12 @@ export class ApiMachineClient {
             return forkArchivedCodex(request, () => this.pathPolicy.allowsSpawn(request.directory))
         })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.SpawnHappySession, async (params: any) => {
+            const managedTask = params?.managedTask === undefined ? undefined : HarnessManagedLaunchSchema.parse(params.managedTask)
+            if (managedTask && (params.agent !== 'pi' || params.token || params.yolo || params.sessionType === 'worktree'
+                || (managedTask.resume ? (params.resumeSessionId !== managedTask.resume.nativeSessionId || params.existingSessionId !== managedTask.resume.sessionId || params.reservedSessionId !== undefined)
+                    : (params.resumeSessionId || params.existingSessionId)))) {
+                return { type: 'error', errorMessage: 'Invalid managed task launch', childStarted: false }
+            }
             const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession } = params || {}
 
             if (!directory) {
@@ -470,6 +504,9 @@ export class ApiMachineClient {
             }
 
             const resolvedDirectory = await this.pathPolicy.resolveForCheck(directory)
+            if (managedTask && (managedTask.snapshot.machineId !== this.machine.id || resolvedDirectory !== directory)) {
+                return { type: 'error', errorMessage: 'Managed project binding changed', code: 'outside_workspace_roots', childStarted: false }
+            }
             if (!this.pathPolicy.isWithinSpawnRoots(resolvedDirectory)) {
                 return {
                     type: 'error',
@@ -481,6 +518,7 @@ export class ApiMachineClient {
             }
 
             const result = await spawnSession({
+                managedTask,
                 directory,
                 sessionId,
                 existingSessionId,
@@ -502,7 +540,8 @@ export class ApiMachineClient {
                 worktreeName,
                 startingMode,
                 forkSession: forkSession === true,
-                validateDirectory: async (path) => await this.pathPolicy.allowsSpawn(path),
+                validateDirectory: async (path) => await this.pathPolicy.allowsSpawn(path)
+                    && (!managedTask || await this.pathPolicy.resolveForCheck(path) === directory),
             })
 
             switch (result.type) {
@@ -516,6 +555,8 @@ export class ApiMachineClient {
                         errorMessage: result.errorMessage,
                         code: result.code,
                         agent: result.agent,
+                        childStarted: result.childStarted,
+                        ...(result.childExited ? { childExited: true } : {}),
                     }
             }
         })
@@ -762,6 +803,7 @@ export class ApiMachineClient {
     }
 
     shutdown(): void {
+        this.piAuthBridge.close()
         this.stopKeepAlive()
         // The listener holds this client, and the socket is about to close.
         setAgyCatalogChangeListener(null)

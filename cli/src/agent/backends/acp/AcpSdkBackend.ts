@@ -58,15 +58,16 @@ export type AcpConfigOptionDescriptor = {
  * (DeepSeek Harness 0.2.x uses this shape for its model picker — the leaf
  * values are opaque strings, there just JSON-encoded provider+model tuples).
  * Grouped entries carry no `value` of their own; their nested options are the
- * real choices, so they are flattened recursively. Non-objects and empty
- * values are dropped.
+ * real choices, so they are flattened recursively. Non-objects and non-string
+ * values are dropped; the empty-string provider default is valid.
  */
 export function flattenConfigOptionChoices(rawOptions: unknown[]): Array<{ value: string; name?: string }> {
     const choices: Array<{ value: string; name?: string }> = [];
     for (const entry of rawOptions) {
         if (!isObject(entry)) continue;
         const value = asString(entry.value);
-        if (value) {
+        // An empty value is a valid ACP selector (DSH's provider default).
+        if (value !== null) {
             choices.push({ value, name: asString(entry.name) ?? undefined });
             continue;
         }
@@ -556,6 +557,15 @@ export class AcpSdkBackend implements AgentBackend {
         configId: string,
         value: string
     ): Promise<void> {
+        await this.setConfigOptionAndReadback(sessionId, configId, value);
+    }
+
+    /** Only values present in this setter's response count as read-back. */
+    async setConfigOptionAndReadback(
+        sessionId: string,
+        configId: string,
+        value: string
+    ): Promise<AcpConfigOptionDescriptor[] | null> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -568,6 +578,9 @@ export class AcpSdkBackend implements AgentBackend {
             value
         });
         this.captureSessionMetadata(sessionId, response);
+        if (!isObject(response) || !Array.isArray(response.configOptions)) return null;
+        const returnedIds = new Set(response.configOptions.filter(isObject).map(option => option.id));
+        return (this.sessionConfigOptions.get(sessionId) ?? []).filter(option => returnedIds.has(option.id));
     }
 
     /**
@@ -1409,9 +1422,16 @@ export class AcpSdkBackend implements AgentBackend {
         const sessionId = asString(params.sessionId) ?? this.activeSessionId ?? 'unknown';
         const toolCall = isObject(params.toolCall) ? params.toolCall : {};
         const toolCallId = asString(toolCall.toolCallId) ?? `tool-${Date.now()}`;
-        const title = asString(toolCall.title) ?? undefined;
+        // DSH sends only the call id here, after publishing the full tool_call.
+        // Drain those earlier updates before reading the current prompt's cache;
+        // never borrow context from a different ACP session or another call.
+        if (sessionId === this.activeSessionId) await this.sessionUpdateQueue;
+        const context = sessionId === this.activeSessionId
+            ? this.messageHandler?.getToolCallContext(toolCallId)
+            : undefined;
+        const title = asString(toolCall.title) ?? context?.name;
         const kind = asString(toolCall.kind) ?? undefined;
-        const rawInput = 'rawInput' in toolCall ? toolCall.rawInput : undefined;
+        const rawInput = 'rawInput' in toolCall ? toolCall.rawInput : context?.input;
         const rawOutput = 'rawOutput' in toolCall ? toolCall.rawOutput : undefined;
         const options = Array.isArray(params.options)
             ? params.options

@@ -1,4 +1,7 @@
 import { compareSessionSummaries } from '@hapi/protocol'
+import { QueueControlRequestSchema } from '@hapi/protocol'
+import { QueueControlError } from '../../sync/queueControlService'
+import { SessionConfigurationError } from '../../sync/sessionConfigurationError'
 import {
     SessionReadStateRequestSchema,
     CursorMigrateToAcpRequestSchema,
@@ -530,6 +533,22 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
     })
 
+    app.post('/sessions/:id/queue-control', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const target = requireSessionFromParam(c, engine, { requireActive: true })
+        if (target instanceof Response) return target
+        const parsed = QueueControlRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid queue control', issues: parsed.error.flatten() }, 400)
+        try {
+            const queueControl = await engine.controlQueue(target.sessionId, c.get('namespace'), parsed.data)
+            return c.json({ queueControl }, queueControl.phase === 'synced' ? 200 : 202)
+        } catch (error) {
+            if (error instanceof QueueControlError) return c.json({ error: error.message, code: error.code, queueControl: error.queueControl }, 409)
+            throw error
+        }
+    })
+
     app.post('/sessions/:id/abort', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -541,7 +560,14 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        await engine.abortSession(sessionResult.sessionId)
+        try {
+            await engine.abortSession(sessionResult.sessionId)
+        } catch (error) {
+            if (error instanceof QueueControlError) return c.json({ error: error.message, code: error.code, queueControl: error.queueControl }, 409)
+            throw error
+        }
+        const queueControl = engine.getSession(sessionResult.sessionId)?.queueControl
+        if (queueControl) return c.json({ ok: queueControl.phase === 'synced', queueControl }, queueControl.phase === 'synced' ? 200 : 202)
         return c.json({ ok: true })
     })
 
@@ -904,11 +930,11 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             }
         }
 
-        // Pi commits the model before setting its thinking level, so a failure
-        // in between would leave half of the request applied.
+        // Pi reports the actual combination after both native setters. Partial
+        // application is returned explicitly and its actual state is retained.
         const { model, effort } = parsed.data
-        if (effort !== undefined && flavor !== 'claude' && flavor !== 'agy') {
-            return c.json({ error: 'Effort can only be sent with a model change for Claude and Antigravity sessions' }, 400)
+        if (effort !== undefined && flavor !== 'claude' && flavor !== 'agy' && flavor !== 'pi') {
+            return c.json({ error: 'Effort can only be sent with a model change for Claude, Antigravity and Pi sessions' }, 400)
         }
 
         try {
@@ -916,6 +942,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ ok: true })
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to apply model'
+            if (error instanceof SessionConfigurationError) return c.json({ error: message, code: error.code, status: 'partial', applied: error.applied }, 409)
             return c.json({ error: message }, 409)
         }
     })
@@ -986,6 +1013,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ ok: true })
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to apply effort'
+            if (error instanceof SessionConfigurationError) return c.json({ error: message, code: error.code, status: 'partial', applied: error.applied }, 409)
             return c.json({ error: message }, 409)
         }
     })
@@ -1807,6 +1835,8 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
     }
 
     // --- Pi models ---
+    app.post('/sessions/:id/pi-models/refresh', c => withPiSession(c, async ({ sessionId, engine }) =>
+        c.json(await engine.refreshPiConfigurationCatalog(sessionId))))
     app.get('/sessions/:id/pi-models', (c) =>
         withPiSession(c, async ({ sessionId, engine }) =>
             c.json(await engine.callPiRpc(sessionId, RPC_METHODS.ListPiModels, {}, 120_000))

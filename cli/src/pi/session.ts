@@ -41,6 +41,11 @@ export class PiSession {
     // only assigned once Pi confirms it (get_state / successful set_model /
     // successful set_thinking_level).
     currentModel: string | null | undefined;
+    configurationBlocked = false;
+    queueDispatchPaused = false;
+    catalogBlocked = false;
+    queueRuntimeId?: string;
+    onMessagesConsumed?: (localIds: string[]) => void;
     currentThinkingLevel: PiThinkingLevel | null | undefined;
     // Pi's set_model requires provider + modelId; learned from get_state
     currentProvider: string | null = null;
@@ -475,7 +480,8 @@ export class PiSession {
     }
 
     emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean }): void {
-        this.client.emitMessagesConsumed(localIds, options);
+        this.onMessagesConsumed?.(localIds);
+        this.client.emitMessagesConsumed(localIds, this.queueRuntimeId ? { ...options, runtimeId: this.queueRuntimeId } : options);
     }
 
     sendSessionEvent(event: Parameters<ApiSessionClient['sendSessionEvent']>[0]): void {

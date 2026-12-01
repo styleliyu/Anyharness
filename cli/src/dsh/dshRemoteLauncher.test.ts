@@ -12,6 +12,8 @@ const harness = vi.hoisted(() => ({
     resumeError: null as Error | null,
     resumeSupported: true,
     modelOption: null as { id: string; category?: string; currentValue?: string } | null,
+    thoughtOption: null as { id: string; category: string; currentValue: string; options: Array<{ value: string; name?: string }> } | null,
+    missingReadback: false,
     modelsMetadata: null as {
         availableModels: Array<{ modelId: string; name?: string }>
         currentModelId: string | null
@@ -20,7 +22,9 @@ const harness = vi.hoisted(() => ({
     configOptionError: null as Error | null,
     // When set, newSession() parks on this promise — lets tests query the
     // catalog RPC while session/new is still pending.
-    newSessionBlocker: null as null | Promise<void>
+    newSessionBlocker: null as null | Promise<void>,
+    promptBlocker: null as null | Promise<void>,
+    modelSwitchBlocker: null as null | Promise<void>
 }))
 
 vi.mock('./utils/dshBackend', () => ({
@@ -42,14 +46,22 @@ vi.mock('./utils/dshBackend', () => ({
             prompt: vi.fn(async (_sessionId: string, content: unknown[], onUpdate: (message: unknown) => void) => {
                 harness.prompts.push(content)
                 onUpdate({ type: 'text', text: 'answer' })
+                if (harness.promptBlocker) await harness.promptBlocker
             }),
             cancelPrompt: vi.fn(async () => {}),
-            getConfigOptionByCategory: vi.fn(() => harness.modelOption),
+            getConfigOptionByCategory: vi.fn((_id: string, category: string) => category === 'thought_level' ? harness.thoughtOption : harness.modelOption && { ...harness.modelOption, options: [{ value: FLASH }, { value: PRO }] }),
             getSessionModelsMetadata: vi.fn(() => harness.modelsMetadata),
-            setConfigOption: vi.fn(async (sessionId: string, configId: string, value: string) => {
+            setConfigOptionAndReadback: vi.fn(async (sessionId: string, configId: string, value: string) => {
                 harness.setConfigOptionCalls.push({ sessionId, configId, value })
+                if (harness.modelSwitchBlocker) await harness.modelSwitchBlocker
                 if (harness.configOptionError) throw harness.configOptionError
-                return {}
+                if (harness.missingReadback) return null
+                if (configId === 'model' && harness.modelOption) harness.modelOption.currentValue = value
+                if (configId === 'reasoning_effort' && harness.thoughtOption) harness.thoughtOption.currentValue = value
+                return [
+                    ...(harness.modelOption ? [{ ...harness.modelOption, options: [{ value: FLASH }, { value: PRO }] }] : []),
+                    ...(harness.thoughtOption ? [harness.thoughtOption] : []),
+                ]
             }),
             onStderrError: vi.fn(),
             onPermissionRequest: vi.fn(),
@@ -71,17 +83,17 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }))
 
 import { DshRemoteLauncher } from './dshRemoteLauncher'
 
-function createSessionWithBatches(batches: Array<[string, DshMode]>, sessionId: string | null = null) {
+function createSessionWithBatches(batches: Array<[string, DshMode]>, sessionId: string | null = null, close = true) {
     const queue = new MessageQueue2<DshMode>((m) => JSON.stringify(m))
     for (const [message, mode] of batches) {
         queue.push(message, mode)
     }
-    queue.close()
+    if (close) queue.close()
 
     return {
         path: '/tmp/dsh-test',
         logPath: '/tmp/dsh-test/hapi.log',
-        client: { rpcHandlerManager: { registerHandler: vi.fn() } },
+        client: { rpcHandlerManager: { registerHandler: vi.fn() }, updateMetadata: vi.fn() },
         queue,
         sessionId,
         getPermissionMode: () => 'default' as const,
@@ -104,10 +116,68 @@ describe('DshRemoteLauncher', () => {
         harness.resumeError = null
         harness.resumeSupported = true
         harness.modelOption = null
+        harness.thoughtOption = null
+        harness.missingReadback = false
         harness.modelsMetadata = null
         harness.setConfigOptionCalls = []
         harness.configOptionError = null
         harness.newSessionBlocker = null
+        harness.promptBlocker = null
+        harness.modelSwitchBlocker = null
+    })
+
+    it('stops through RPC without clearing pending input, then runs new input before explicit resume', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        const session = createSessionWithBatches([], 'dsh-existing', false)
+        let finishPrompt!: () => void
+        harness.promptBlocker = new Promise<void>(resolve => { finishPrompt = resolve })
+        session.queue.pushIsolated('active', {}, 'active')
+        session.queue.push('old', { model: null }, 'old')
+        const launcher = new DshRemoteLauncher(session as never)
+        const launch = launcher.launch()
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+        const rpc = session.client.rpcHandlerManager.registerHandler.mock.calls
+            .find(([method]) => method === 'queue-control')![1] as (request: unknown) => Promise<{ status: string }>
+        const state = launcher.queueControl.snapshot()
+        const request = {
+            action: 'stop', operationId: 'stop', revision: 1, expectedRevision: 0,
+            expectedRuntimeId: state.runtimeId, expectedTurnId: state.turnId
+        }
+        const stopped = rpc(request)
+        expect(harness.backend?.cancelPrompt).toHaveBeenCalledWith('dsh-existing')
+        finishPrompt()
+        expect((await stopped).status).toBe('synced')
+        expect(session.queue.pendingLocalIds()).toEqual(['old'])
+        harness.promptBlocker = null
+        session.queue.push('new', {}, 'new')
+        await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+        expect(session.queue.pendingLocalIds()).toEqual(['old'])
+        await rpc({ ...request, action: 'resume', operationId: 'resume', revision: 3, expectedRevision: 2, expectedTurnId: null })
+        session.queue.close()
+        await launch
+        expect(harness.prompts.map(content => content[0])).toEqual([
+            { type: 'text', text: 'active' }, { type: 'text', text: 'new' }, { type: 'text', text: 'old' }
+        ])
+    })
+
+    it('does not start a prompt when stopped while applying its model', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        let finishSwitch!: () => void
+        harness.modelSwitchBlocker = new Promise<void>(resolve => { finishSwitch = resolve })
+        const session = createSessionWithBatches([['selected', { model: PRO }]], 'dsh-existing', false)
+        const launcher = new DshRemoteLauncher(session as never)
+        const launch = launcher.launch()
+        await vi.waitFor(() => expect(harness.setConfigOptionCalls).toHaveLength(1))
+        const state = launcher.queueControl.snapshot()
+        const stopped = launcher.queueControl.apply({
+            action: 'stop', operationId: 'stop', revision: 1, expectedRevision: 0,
+            expectedRuntimeId: state.runtimeId, expectedTurnId: state.turnId
+        }, async () => {})
+        finishSwitch()
+        expect((await stopped).status).toBe('synced')
+        expect(harness.prompts).toEqual([])
+        session.queue.close()
+        await launch
     })
 
     it('creates a fresh ACP session without MCP injection and forwards text prompts', async () => {
@@ -145,33 +215,35 @@ describe('DshRemoteLauncher', () => {
         expect(session.onSessionFound).toHaveBeenCalledWith('dsh-existing-1')
     })
 
-    it('falls back to a fresh DSH session when native resume fails', async () => {
+    it('preserves the original DSH session when native resume fails', async () => {
         const session = createSession(undefined, 'dsh-existing-1')
         const launcher = new DshRemoteLauncher(session as never)
         harness.resumeError = new Error('method not found')
 
-        await launcher.launch()
+        await expect(launcher.launch()).rejects.toThrow('method not found')
 
         expect(harness.backend?.resumeSession).toHaveBeenCalled()
-        expect(harness.backend?.newSession).toHaveBeenCalledWith({ cwd: '/tmp/dsh-test', mcpServers: [] })
+        expect(harness.backend?.newSession).not.toHaveBeenCalled()
+        expect(session.onSessionFound).not.toHaveBeenCalled()
         expect(session.sendSessionEvent).toHaveBeenCalledWith({
             type: 'message',
-            message: 'DSH resume failed; starting a new session.'
+            message: 'DSH resume failed. The original session and queued input were preserved; no new context was created.'
         })
     })
 
-    it('falls back without probing session/resume when the server does not advertise it', async () => {
+    it('preserves the original context without probing unadvertised session/resume', async () => {
         const session = createSession(undefined, 'dsh-existing-1')
         const launcher = new DshRemoteLauncher(session as never)
         harness.resumeSupported = false
 
-        await launcher.launch()
+        await expect(launcher.launch()).rejects.toThrow('does not advertise session/resume')
 
         expect(harness.backend?.resumeSession).not.toHaveBeenCalled()
-        expect(harness.backend?.newSession).toHaveBeenCalledWith({ cwd: '/tmp/dsh-test', mcpServers: [] })
+        expect(harness.backend?.newSession).not.toHaveBeenCalled()
+        expect(session.onSessionFound).not.toHaveBeenCalled()
         expect(session.sendSessionEvent).toHaveBeenCalledWith({
             type: 'message',
-            message: 'DSH resume failed; starting a new session.'
+            message: 'DSH resume failed. The original session and queued input were preserved; no new context was created.'
         })
     })
 
@@ -185,7 +257,7 @@ describe('DshRemoteLauncher', () => {
 
         // No override → no set_config_option call, only discovery.
         expect(harness.setConfigOptionCalls).toEqual([])
-        expect(onConfigDiscovered).toHaveBeenCalledWith(FLASH)
+        expect(onConfigDiscovered).toHaveBeenCalledWith(FLASH, null)
     })
 
     it('applies a spawn model override through session/set_config_option', async () => {
@@ -201,7 +273,7 @@ describe('DshRemoteLauncher', () => {
             configId: 'model',
             value: PRO
         }])
-        expect(onConfigDiscovered).toHaveBeenCalledWith(PRO)
+        expect(onConfigDiscovered).toHaveBeenCalledWith(PRO, null)
     })
 
     it('switches the model per-turn when the queued mode requests a different one', async () => {
@@ -231,7 +303,7 @@ describe('DshRemoteLauncher', () => {
         await launcher.launch()
 
         expect(harness.setConfigOptionCalls.map((call) => call.value)).toEqual([PRO, FLASH])
-        expect(onConfigDiscovered).toHaveBeenCalledWith(PRO)
+        expect(onConfigDiscovered).toHaveBeenCalledWith(PRO, null)
         expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
     })
 
@@ -252,49 +324,33 @@ describe('DshRemoteLauncher', () => {
         ])
     })
 
-    it('keeps the running model and reports back when Default is requested but no default was discovered', async () => {
-        // No model config option and no metadata: the server never reported a
-        // default to reset to.
-        harness.modelOption = null
-        harness.modelsMetadata = null
-        const onModelRollback = vi.fn()
-        const session = createSessionWithBatches([
-            ['first', { model: PRO }],
-            ['second', { model: null }]
-        ])
-        const launcher = new DshRemoteLauncher(session as never, { onModelRollback })
-
-        await launcher.launch()
-
-        expect(harness.setConfigOptionCalls).toEqual([])
-        expect(session.sendSessionEvent).toHaveBeenCalledWith({
-            type: 'message',
-            message: 'Cannot reset the DSH model: the agent did not report a default model.'
-        })
-        // Both prompts still ran.
-        expect(harness.prompts).toEqual([
-            [{ type: 'text', text: 'first' }],
-            [{ type: 'text', text: 'second' }]
-        ])
+    it('preserves input when the requested model cannot be applied', async () => {
+        const session = createSession({ model: PRO })
+        const launcher = new DshRemoteLauncher(session as never)
+        await expect(launcher.launch()).rejects.toThrow('does not offer this model')
+        expect(harness.prompts).toEqual([])
+        expect(session.queue.queue).toHaveLength(1)
     })
 
-    it('keeps the previous model and rolls back when a per-turn switch fails', async () => {
+    it('does not consume input after a setter loses its read-back reply', async () => {
         harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
-        harness.configOptionError = new Error('unknown model option')
-        const onModelRollback = vi.fn()
+        harness.missingReadback = true
         const session = createSession({ model: PRO })
-        const launcher = new DshRemoteLauncher(session as never, { onModelRollback })
+        const launcher = new DshRemoteLauncher(session as never)
+        await expect(launcher.launch()).rejects.toThrow('did not return its actual')
+        expect(harness.prompts).toEqual([])
+        expect(session.queue.queue).toHaveLength(1)
+    })
 
+    it('applies each input thought level and preserves the native empty default', async () => {
+        harness.modelOption = { id: 'model', category: 'model', currentValue: FLASH }
+        harness.thoughtOption = { id: 'reasoning_effort', category: 'thought_level', currentValue: '',
+            options: [{ value: '', name: 'Provider default' }, { value: '2', name: 'High' }] }
+        const session = createSessionWithBatches([['first', { model: FLASH, effort: '2' }], ['second', { model: FLASH, effort: null }]])
+        const launcher = new DshRemoteLauncher(session as never)
         await launcher.launch()
-
-        expect(harness.setConfigOptionCalls).toHaveLength(1)
-        expect(session.sendSessionEvent).toHaveBeenCalledWith({
-            type: 'message',
-            message: 'Failed to switch DSH model: unknown model option'
-        })
-        expect(onModelRollback).toHaveBeenCalledWith(FLASH)
-        // The prompt still ran with the unchanged model.
-        expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
+        expect(harness.setConfigOptionCalls.map(call => call.value)).toEqual(['2', ''])
+        expect(harness.prompts).toHaveLength(2)
     })
 
     it('does not treat an ordinary turn without model metadata as a reset request', async () => {
@@ -345,7 +401,9 @@ describe('DshRemoteLauncher', () => {
         await expect(pending).resolves.toEqual({
             success: true,
             availableModels: [{ modelId: FLASH, name: 'DeepSeek-V41-Flash' }],
-            currentModelId: FLASH
+            currentModelId: FLASH,
+            currentEffort: null,
+            effortOptions: []
         })
     })
 
@@ -373,7 +431,9 @@ describe('DshRemoteLauncher', () => {
                 { modelId: FLASH, name: 'DeepSeek-V41-Flash' },
                 { modelId: PRO, name: 'DeepSeek-V4-Pro' }
             ],
-            currentModelId: FLASH
+            currentModelId: FLASH,
+            currentEffort: null,
+            effortOptions: []
         })
     })
 })

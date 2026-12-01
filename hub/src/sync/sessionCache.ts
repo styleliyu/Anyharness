@@ -240,6 +240,7 @@ export class SessionCache {
         })()
 
         const session: Session = {
+            ...(stored.queueControl ? { queueControl: stored.queueControl } : {}),
             hasConversationContent: this.store.messages.hasConversationContent(sessionId),
             id: stored.id,
             namespace: stored.namespace,

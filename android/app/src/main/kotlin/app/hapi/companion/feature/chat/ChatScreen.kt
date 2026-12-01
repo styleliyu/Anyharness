@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -32,6 +33,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -64,6 +67,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.hapi.companion.R
+import app.hapi.companion.di.LocalAppGraph
+import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.home.taskStatusLabel
+import app.hapi.companion.feature.taskwatch.TaskWatchDialog
 import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
@@ -81,10 +88,16 @@ import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.VisibleChatBlock
+import app.hapi.protocol.chat.ToolCallBlock
+import app.hapi.protocol.chat.ToolGroupBlock
+import app.hapi.protocol.wire.HarnessTask
 import app.hapi.protocol.chat.buildMessageMetadataLabels
 import app.hapi.protocol.chat.messageMetadataForBlock
 import java.io.File
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Pending camera capture across rotation/process death: uri + scratch path. */
 private val CameraCaptureSaver = listSaver<CameraCapture?, String>(
@@ -115,6 +128,10 @@ internal fun ChatScreen(
     onOpenScratchlist: (() -> Unit)? = null,
     transcriptList: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     readingState: TranscriptReadingState = rememberTranscriptReadingState(viewModel.sessionId),
+    task: HarnessTask? = null,
+    hub: HubGraph? = null,
+    onOpenProjectTask: (HarnessTask) -> Unit = {},
+    onOpenRequestSession: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsState()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
@@ -132,12 +149,28 @@ internal fun ChatScreen(
     var configSheetOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
+    var watchDialogOpen by remember { mutableStateOf(false) }
+    var projectTasksOpen by remember { mutableStateOf(false) }
+    var resultsOpen by remember { mutableStateOf(false) }
+    val queueControl by viewModel.queueControl.collectAsState()
+    val queueBusy by viewModel.queueBusy.collectAsState()
+    val editingQueue by viewModel.editingQueue.collectAsState()
+    val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
+    val appGraph = LocalAppGraph.current
+    val activeHubGraph by appGraph.activeHubGraph.collectAsState()
+    if (watchDialogOpen) activeHubGraph?.let { active ->
+        TaskWatchDialog(active.hubUrl, viewModel.sessionId, task?.taskId) { watchDialogOpen = false }
+    }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
+    var quoteSelection by remember { mutableStateOf<String?>(null) }
+    val quotes by viewModel.quotes.collectAsState()
+    quoteSelection?.let { app.hapi.companion.feature.chat.composer.QuotePicker(it, { quoteSelection = null }, viewModel::addQuote) }
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
         onDispose { viewModel.setTranscriptVisible(false) }
     }
+    LaunchedEffect(viewModel, foreground) { if (foreground) viewModel.markEntered() }
 
     LaunchedEffect(foreground, state.readThroughRevision, state.isSyncingTail, state.warning) {
         if (foreground && state.blocks.isEmpty() && !state.hasMore) {
@@ -283,6 +316,7 @@ internal fun ChatScreen(
             codexPlanActions = codexPlanActions,
             implementCodexPlan = viewModel::implementCodexPlan,
             continueCodexPlan = viewModel::continueCodexPlan,
+            quoteText = { quoteSelection = it },
         )
     }
 
@@ -296,8 +330,12 @@ internal fun ChatScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.chat_back))
                     }
                 },
-                title = { ChatTitle(state.header, reconnecting, viewModel::retry) },
+                title = {
+                    val header = task?.let { state.header.copy(title = it.title, subtitle = taskStatusLabel(it.status)) } ?: state.header
+                    ChatTitle(header, reconnecting, viewModel::retry)
+                },
                 actions = {
+                    TextButton(onClick = { watchDialogOpen = true }) { Text(stringResource(R.string.watch_title)) }
                     // Two icons max (device feedback: four icons squeezed the
                     // title out) — gear for the frequent config switches,
                     // everything else in the overflow menu.
@@ -308,6 +346,8 @@ internal fun ChatScreen(
                     SessionOverflowMenu(
                         active = state.header.active,
                         onOpenFiles = onOpenFiles,
+                        onProjectTasks = if (task != null && hub != null) { { projectTasksOpen = true } } else null,
+                        onResults = if (task != null) { { resultsOpen = true } } else null,
                         scratchlistCount = scratchlistCount,
                         onOpenScratchlist = if (viewModel.scratchlistEnabled) onOpenScratchlist else null,
                         onRename = { renameDialogOpen = true },
@@ -327,6 +367,10 @@ internal fun ChatScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             app.hapi.companion.ui.theme.ReadingColumn {
+                state.managedIdentity?.let { identity ->
+                    Text((if (identity.role == "worker") "工作成员 · " else "主 Agent · ") + identity.memberId.take(8) + " · 任务 " + identity.taskId.take(8) + "；审批仅对应下方当前请求",
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                }
                 // Edge-to-edge (enforced by targetSdk 35+): the bar owns its own
                 // system insets — nav-bar padding when the keyboard is closed,
                 // IME padding when open (inset consumption prevents doubling).
@@ -336,6 +380,20 @@ internal fun ChatScreen(
                         .navigationBarsPadding()
                         .imePadding(),
                 ) {
+                    if (configState.taskControlPhase != null && configState.taskControlPhase != "synced") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("任务控制待确认，草稿已保留", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(enabled = !queueBusy, onClick = { viewModel.controlQueue("query") }) { Text("查询原操作") }
+                            if (configState.taskControlPhase == "unknown") TextButton(enabled = !queueBusy,
+                                onClick = { viewModel.controlQueue("stop-new") }) { Text("停止当前任务") }
+                        }
+                    }
+                    if (configState.runtimeStatus in listOf("partial", "unknown") || configState.catalogRefreshPending) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (configState.catalogRefreshPending) "模型目录刷新中，草稿已保留" else "设置尚未确认，后续输入已暂停", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { configSheetOpen = true }) { Text("核对设置") }
+                        }
+                    }
                     if (!state.header.active && !state.isInitialLoading && !state.loadFailed) {
                         InactiveSessionBar(onReopen = viewModel::reopenSession)
                     }
@@ -346,6 +404,14 @@ internal fun ChatScreen(
                         onEdit = viewModel::editQueuedMessage,
                         onCancel = viewModel::cancelQueuedMessage,
                     )
+                    if (queueControl?.policy == "held" || queueControl?.settled == false) {
+                        TextButton(enabled = !queueBusy, onClick = { viewModel.controlQueue("resume") }) {
+                            Text(if (queueControl?.settled == false) stringResource(R.string.harness_verify_operation) else stringResource(R.string.harness_resume_queue))
+                        }
+                    }
+                    if (hasQueueDraft) TextButton(onClick = viewModel::switchQueueDraft) {
+                        Text(if (editingQueue) stringResource(R.string.harness_normal_draft) else stringResource(R.string.harness_edit_continue))
+                    }
                     // Context-remaining readout; rides the same strip as the
                     // mode chip and hides until the thread reports usage.
                     ContextUsageChip(indicator = state.contextUsage)
@@ -357,7 +423,10 @@ internal fun ChatScreen(
                         config = configState,
                         onClick = { configSheetOpen = true },
                     )
+                    app.hapi.companion.feature.chat.composer.QuoteDraftBar(viewModel)
                     ChatComposer(
+                        supportsSteer = state.flavor != "dsh",
+                        referencesPresent = quotes.isNotEmpty(),
                         state = composerState,
                         onTextChange = viewModel::onComposerChange,
                         onSend = { viewModel.sendMessage() },
@@ -383,6 +452,9 @@ internal fun ChatScreen(
         },
     ) { padding ->
         CompositionLocalProvider(
+            app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage provides activeHubGraph?.let {
+                app.hapi.companion.feature.chat.composer.QuestionDraftStorage(it.chatDrafts, viewModel.sessionId)
+            },
             LocalMarkdownRenderCache provides viewModel.markdownCache,
             LocalChatMedia provides media,
             LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
@@ -440,18 +512,73 @@ internal fun ChatScreen(
             onSetPermissionMode = viewModel::setPermissionMode,
             onSetModel = viewModel::setModel,
             onSetEffort = viewModel::setEffort,
+            onRefreshModels = viewModel::refreshModelOptions,
+            onConfirmActual = if (state.flavor == "pi") viewModel::confirmActualConfiguration else null,
             onLoadModelOptions = viewModel::loadModelOptions,
         )
     }
     if (renameDialogOpen) {
         RenameSessionDialog(
-            initialName = state.header.name ?: state.header.title,
+            initialName = task?.title ?: state.header.name ?: state.header.title,
             onConfirm = { name ->
                 renameDialogOpen = false
-                viewModel.renameSession(name)
+                if (task == null || hub == null) viewModel.renameSession(name)
+                else scope.launch {
+                    try { hub.session.api.patchTask(task.taskId, task.revision, buildJsonObject { put("title", name) }) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { snackbarHostState.showSnackbar(failure.message ?: "任务重命名失败") }
+                }
             },
             onDismiss = { renameDialogOpen = false },
         )
+    }
+    if (projectTasksOpen && task != null && hub != null) {
+        ProjectTaskSwitcher(hub, task, { projectTasksOpen = false }) { item ->
+            projectTasksOpen = false
+            onOpenProjectTask(item)
+        }
+    }
+    if (resultsOpen && task != null) {
+        val inspection = LocalChatInspection.current
+        val tools = state.blocks.flatMap { block -> when (block) {
+            is ToolCallBlock -> listOf(block)
+            is ToolGroupBlock -> block.tools
+            else -> emptyList()
+        } }
+        val recorded = tools.filter { it.tool.result != null && opensToolProcess(it) }.takeLast(5).asReversed()
+        ModalBottomSheet(onDismissRequest = { resultsOpen = false }) {
+            LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+                item { Text("任务结果", style = MaterialTheme.typography.titleLarge) }
+                item {
+                    TextButton(onClick = { resultsOpen = false; onOpenFiles() }) { Text("查看当前工作区变更与差异") }
+                    Text("文件差异以当前工作区为准。", style = MaterialTheme.typography.bodySmall)
+                }
+                item { Text("当前对话中的命令与检查输出", Modifier.padding(top = 12.dp)) }
+                if (recorded.isEmpty()) item { Text("已加载的对话中暂无可查看的命令输出。", style = MaterialTheme.typography.bodySmall) }
+                items(recorded, key = { it.id }) { block ->
+                    TextButton(onClick = { resultsOpen = false; inspection?.openTool(block.id) }) {
+                        Text(block.tool.description ?: block.tool.nativeTitle ?: block.tool.name, maxLines = 2)
+                    }
+                }
+                item { Text("待处理请求", Modifier.padding(top = 12.dp)) }
+                val requests = task.status?.requests
+                if (requests.isNullOrEmpty()) item { Text(if (requests == null) "待同步" else "暂无", style = MaterialTheme.typography.bodySmall) }
+                items(requests.orEmpty(), key = { it.sessionId + ":" + it.requestId }) { request ->
+                    TextButton(onClick = {
+                        resultsOpen = false
+                        if (request.sessionId != viewModel.sessionId) onOpenRequestSession(request.sessionId)
+                        else tools.find { it.tool.permission?.id == request.requestId || it.tool.id == request.requestId }
+                            ?.let { inspection?.openTool(it.id) }
+                    }) {
+                        Text((if (request.role == "worker") "协作成员 ${request.memberId.take(8)}" else "主成员") +
+                            (if (request.kind == "permission") " · 审批" else " · 问题"))
+                    }
+                }
+                items(task.members.filter { it.outcome == "failed" }, key = { it.memberId }) { member ->
+                    Text(member.result?.take(500) ?: "成员 ${member.memberId.take(8)} 的执行失败", Modifier.padding(top = 8.dp))
+                }
+            }
+        }
     }
     if (deleteDialogOpen) {
         DeleteSessionDialog(
@@ -478,6 +605,33 @@ internal fun ChatScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProjectTaskSwitcher(hub: HubGraph, current: HarnessTask, onDismiss: () -> Unit, onOpen: (HarnessTask) -> Unit) {
+    var tasks by remember { mutableStateOf<List<HarnessTask>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var search by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(hub, current.projectId) {
+        try { tasks = hub.session.api.getProjectTasks(current.projectId, includeHistory = false).items }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.message ?: "无法读取项目任务" }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+            item { OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("搜索同项目任务") }) }
+            if (tasks == null) item { Text(error ?: "正在读取项目任务…", Modifier.padding(8.dp)) }
+            val matches = tasks.orEmpty().filter { it.title.contains(search, ignoreCase = true) }
+            if (tasks != null && matches.isEmpty()) item { Text("没有匹配的任务", Modifier.padding(8.dp)) }
+            items(matches, key = { it.taskId }) { task ->
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text(task.title, maxLines = 2) },
+                    supportingContent = { Text(if (task.taskId == current.taskId) "当前任务" else taskStatusLabel(task.status)) },
+                    modifier = Modifier.clickable(enabled = task.taskId != current.taskId) { onOpen(task) })
+            }
+        }
+    }
+}
+
 /**
  * Top-bar ⋮ menu: navigation entries first (Files always, Scratchlist with
  * entry count when enabled), then Rename always; Reopen only for inactive
@@ -496,12 +650,16 @@ private fun SessionOverflowMenu(
     onOpenScratchlist: (() -> Unit)? = null,
     /** null ⇒ hidden (scratchlist off or empty composer). */
     onParkDraft: (() -> Unit)? = null,
+    onProjectTasks: (() -> Unit)? = null,
+    onResults: (() -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }) {
         Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.chat_session_actions))
     }
     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        if (onProjectTasks != null) DropdownMenuItem(text = { Text("切换项目任务") }, onClick = { open = false; onProjectTasks() })
+        if (onResults != null) DropdownMenuItem(text = { Text("任务结果与待处理请求") }, onClick = { open = false; onResults() })
         DropdownMenuItem(
             text = { Text(stringResource(R.string.chat_open_files)) },
             leadingIcon = { Icon(FolderGlyph, contentDescription = null) },

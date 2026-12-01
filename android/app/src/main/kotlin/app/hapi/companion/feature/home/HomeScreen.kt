@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import app.hapi.companion.R
+import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.sessions.SessionDateRangePickerDialog
 import app.hapi.companion.feature.sessions.SessionFilterSheet
 import app.hapi.companion.feature.sessions.SessionListScreen
@@ -42,11 +43,16 @@ fun HomeScreen(
     connectionChrome: ConnectionChrome? = null,
     /** Runner version-skew banner state; null hides the banner (slice C-②). */
     runnerSkewChrome: RunnerSkewChrome? = null,
+    hubGraph: HubGraph? = null,
+    onNewProjectTask: ((app.hapi.protocol.wire.HarnessProject) -> Unit)? = null,
+    onOpenTask: ((app.hapi.protocol.wire.HarnessTask) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     var searchExpanded by rememberSaveable(activeHubUrl) { mutableStateOf(state.searchQuery.isNotEmpty()) }
     var filterDestination by rememberSaveable(activeHubUrl) { mutableStateOf(FilterDestination.Closed) }
     var showSignOutConfirm by rememberSaveable(activeHubUrl) { mutableStateOf(false) }
+    var directoryMode by rememberSaveable(activeHubUrl) { mutableStateOf(true) }
+    val showingProjects = directoryMode && hubGraph != null
 
     Scaffold(
         topBar = {
@@ -55,31 +61,37 @@ fun HomeScreen(
                 pairedHubs = pairedHubs,
                 hasActiveFilters = state.hasActiveFilters,
                 connectionStatus = state.connectionStatus,
-                searchExpanded = searchExpanded,
+                searchExpanded = searchExpanded && !showingProjects,
                 searchQuery = state.searchQuery,
-                onOpenSearch = { searchExpanded = true },
+                onOpenSearch = { directoryMode = false; searchExpanded = true },
                 onSearchQueryChange = viewModel::setSearchQuery,
                 onCloseSearch = {
                     viewModel.setSearchQuery("")
                     searchExpanded = false
                 },
-                onOpenFilters = { filterDestination = FilterDestination.Filters },
+                onOpenFilters = { directoryMode = false; filterDestination = FilterDestination.Filters },
                 onSwitchHub = onSwitchHub,
                 onPairAnotherHub = onPairAnotherHub,
                 onOpenSettings = onOpenSettings,
                 onSignOut = { showSignOutConfirm = true },
+                projectMode = showingProjects,
             )
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             connectionChrome?.let { GlobalConnectionBanner(it) }
             runnerSkewChrome?.let { RunnerSkewBanner(it) }
+            if (directoryMode && hubGraph != null) ProjectHome(hubGraph, onOpenSession,
+                onOpenTask ?: { task -> task.sessionId?.let(onOpenSession); Unit }, onNewProjectTask) { directoryMode = false }
+            else {
+            if (hubGraph != null) TextButton(onClick = { directoryMode = true }) { Text("返回项目清单") }
             SessionListScreen(
                 viewModel = viewModel,
                 onOpenSession = onOpenSession,
                 modifier = Modifier.fillMaxSize(),
                 onNewSession = onNewSession,
             )
+            }
         }
     }
 

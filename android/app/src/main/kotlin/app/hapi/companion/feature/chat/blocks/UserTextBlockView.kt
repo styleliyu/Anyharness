@@ -68,6 +68,9 @@ fun UserTextBlockView(block: UserTextBlock, modifier: Modifier = Modifier) {
                         SelectionContainer {
                             Text(text = preview.text, style = HapiTypography.body)
                         }
+                        LocalChatInteractions.current?.quoteText?.let { quote ->
+                            TextButton(onClick = { quote(block.text) }) { Text(stringResource(R.string.harness_quote)) }
+                        }
                         if (preview.end < block.text.length) {
                             TextButton(onClick = { inspection?.openMessage(block.id) }, enabled = inspection != null) {
                                 Text(stringResource(R.string.chat_view_full_message))

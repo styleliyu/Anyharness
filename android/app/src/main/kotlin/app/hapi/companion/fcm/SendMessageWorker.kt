@@ -6,6 +6,7 @@ import androidx.work.WorkerParameters
 import app.hapi.companion.R
 import app.hapi.companion.di.AppGraph
 import app.hapi.companion.di.localizedForAppLanguage
+import app.hapi.companion.di.chatDraftsDataStore
 import app.hapi.data.push.PushActionOutcome
 
 /**
@@ -23,6 +24,7 @@ class SendMessageWorker(
 
     override suspend fun doWork(): Result {
         val sessionId = inputData.getString(KEY_SESSION_ID) ?: return Result.failure()
+        val hubUrl = inputData.getString(NotificationActionReceiver.EXTRA_HUB_URL) ?: return Result.failure()
         val text = inputData.getString(KEY_TEXT) ?: return Result.failure()
         val localId = inputData.getString(KEY_LOCAL_ID) ?: return Result.failure()
         val tag = inputData.getString(KEY_TAG) ?: return Result.failure()
@@ -33,7 +35,7 @@ class SendMessageWorker(
 
         // In-app language (B-M5a): result strings resolve from the worker context.
         val context = applicationContext.localizedForAppLanguage(appGraph.appLanguage.value)
-        return when (val outcome = appGraph.pushActionRunner.sendMessage(sessionId, text, localId)) {
+        return when (val outcome = appGraph.pushActionRunner(hubUrl).sendMessage(sessionId, text, localId)) {
             is PushActionOutcome.Success -> {
                 result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_sent), autoExpire = true)
                 Result.success()
@@ -47,9 +49,13 @@ class SendMessageWorker(
                 Result.failure()
             }
             is PushActionOutcome.AlreadyHandled, is PushActionOutcome.Failed -> {
+                if (outcome is PushActionOutcome.Failed && outcome.status == 409) {
+                    val drafts = app.hapi.companion.di.DataStoreChatDrafts(applicationContext.chatDraftsDataStore, hubUrl)
+                    drafts.appendSharedText(sessionId, "notification:$localId", drafts.load(sessionId).orEmpty(), text)
+                }
                 // AlreadyHandled cannot happen for message sends; treat both
                 // as a hard rejection.
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_failed), autoExpire = false)
+                result(tag, sessionId, channelId, title, context.getString(if (outcome is PushActionOutcome.Failed && outcome.status == 409) R.string.harness_reply_preserved else R.string.notif_reply_failed), autoExpire = false)
                 Result.failure()
             }
             PushActionOutcome.Transient -> {

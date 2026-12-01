@@ -15,6 +15,7 @@ import app.hapi.protocol.wire.SyncEvent
  * (`app.hapi.protocol.patch.SessionPatching`).
  */
 interface SyncTargets {
+    fun onHarnessEvent(scope: SseSubscriptionKey, event: SyncEvent.HarnessChanged) {}
     /** `session-added` / `session-updated` / `session-removed` / `session-ended`. */
     fun onSessionEvent(scope: SseSubscriptionKey, event: SyncEvent)
 
@@ -71,6 +72,7 @@ class SyncEventRouter(private val targets: SyncTargets) {
 
     private fun routeSync(scope: SseSubscriptionKey, event: SyncEvent) {
         when (event) {
+            is SyncEvent.HarnessChanged -> targets.onHarnessEvent(scope, event)
             is SyncEvent.SessionAdded,
             is SyncEvent.SessionUpdated,
             is SyncEvent.SessionRemoved,

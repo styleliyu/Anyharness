@@ -39,7 +39,8 @@ export class PiTransport extends JsonLineParser {
         this.process = spawn(this.options.command, this.options.args, {
             cwd: this.options.cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
-            env: this.options.env
+            env: this.options.env,
+            windowsHide: true
         }) as ChildProcessWithoutNullStreams;
 
         this.process.stdout.setEncoding('utf8');

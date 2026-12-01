@@ -1130,6 +1130,8 @@ export function HappyComposer(props: {
     const claudeEffortOptions = useMemo(
         () => agentFlavor === 'pi'
             ? getPiThinkingLevelOptions(effort, selectedPiModel?.thinkingLevelMap)
+            : agentFlavor === 'dsh'
+                ? (availableEffortOptions ?? []).map(option => ({ value: option.value === '' ? null : option.value, label: option.name ?? (option.value || 'Provider default') }))
             : (agentFlavor === 'grok' || agentFlavor === 'agy') && availableEffortOptions && availableEffortOptions.length > 0
                 ? [
                     { value: null, label: 'Default' },
@@ -1721,7 +1723,7 @@ export function HappyComposer(props: {
     const piEffortUnavailable = agentFlavor === 'pi'
         && (!selectedPiModel || selectedPiModel.reasoning === false)
     const showEffortSettings = Boolean(onEffortChange && supportsEffort(agentFlavor) && !piEffortUnavailable
-        && (agentFlavor !== 'agy' || availableEffortOptions?.length))
+        && (!['agy', 'dsh'].includes(agentFlavor ?? '') || availableEffortOptions?.length))
     const showFastModeSettings = Boolean(onServiceTierChange)
     const showModelAreaSettings = showModelSettings || showModelEffortSettings || showModelReasoningEffortSettings || showEffortSettings
     const showOtherSettings = showFastModeSettings || showCollaborationSettings || showCopilotAgentModeSettings
@@ -1813,7 +1815,7 @@ export function HappyComposer(props: {
             return option?.label ?? modelReasoningEffort
         }
         if (!onEffortChange || !supportsEffort(agentFlavor)) return undefined
-        if (agentFlavor === 'agy' && !availableEffortOptions?.length) return undefined
+        if (['agy', 'dsh'].includes(agentFlavor ?? '') && !availableEffortOptions?.length) return undefined
         // Pi: without a resolved catalog entry there is no capability map to
         // derive levels from; hide the button until the selected model is known.
         if (agentFlavor === 'pi') {

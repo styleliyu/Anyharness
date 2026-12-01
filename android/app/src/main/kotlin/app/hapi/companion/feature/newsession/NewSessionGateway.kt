@@ -38,7 +38,17 @@ interface NewSessionGateway {
 }
 
 /** Production adapter over the hub's [HapiApi]. */
-class ApiNewSessionGateway(private val api: HapiApi) : NewSessionGateway {
+interface DshCatalogGateway {
+    suspend fun dshModels(machineId: String, cwd: String): CodexModelsResponse
+}
+
+class ApiNewSessionGateway(private val api: HapiApi) : NewSessionGateway, DshCatalogGateway {
+    override suspend fun dshModels(machineId: String, cwd: String): CodexModelsResponse {
+        val response = api.getMachineDshModels(machineId, cwd)
+        return CodexModelsResponse(response.success, response.availableModels?.map {
+            app.hapi.protocol.wire.CodexModelSummary(it.modelId, it.name ?: it.modelId, it.modelId == response.currentModelId)
+        }, response.error)
+    }
     override suspend fun spawn(machineId: String, request: SpawnSessionRequest): SpawnResponse =
         api.spawnSession(machineId, request)
 

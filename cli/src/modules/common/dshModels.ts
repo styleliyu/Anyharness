@@ -41,7 +41,9 @@ async function runDshModelsProbe(): Promise<ListDshModelsForMachineResponse> {
                 return {
                     success: true,
                     availableModels: metadata.availableModels,
-                    currentModelId: metadata.currentModelId
+                    currentModelId: metadata.currentModelId,
+                    currentEffort: backend.getConfigOptionByCategory(sessionId, 'thought_level')?.currentValue || null,
+                    effortOptions: backend.getConfigOptionByCategory(sessionId, 'thought_level')?.options ?? []
                 } satisfies ListDshModelsForMachineResponse
             })(),
             new Promise<never>((_, reject) => {

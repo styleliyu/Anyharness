@@ -39,11 +39,15 @@ import app.hapi.companion.R
 @Composable
 fun SettingsHubScreen(
     viewModel: SettingsViewModel,
+    hubUrl: String = "",
+    deviceLabel: String? = null,
     onOpenCategory: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val isOwner by viewModel.isOwner.collectAsState()
     SettingsHubContent(
+        hubUrl = hubUrl,
+        deviceLabel = deviceLabel,
         entries = SettingsHubCatalog.visibleEntries(SettingsHubState(isOwner = isOwner)),
         onOpenCategory = onOpenCategory,
         onBack = onBack,
@@ -55,6 +59,8 @@ fun SettingsHubScreen(
 @Composable
 internal fun SettingsHubContent(
     entries: List<SettingsHubEntry>,
+    hubUrl: String = "",
+    deviceLabel: String? = null,
     onOpenCategory: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -80,6 +86,8 @@ internal fun SettingsHubContent(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
         ) {
+            deviceLabel?.let { Text(it, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodySmall) }
+            if (hubUrl.isNotBlank()) app.hapi.companion.feature.update.AppUpdatePanel(hubUrl)
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,

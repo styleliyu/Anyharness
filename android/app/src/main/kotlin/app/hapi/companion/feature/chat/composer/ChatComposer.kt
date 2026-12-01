@@ -110,7 +110,15 @@ fun ChatComposer(
     dictation: DictationState? = null,
     onDictationToggle: () -> Unit = {},
     onDictationCancel: () -> Unit = {},
+    referencesPresent: Boolean = false,
+    compact: Boolean = false,
+    supportsSteer: Boolean = true,
 ) {
+    if (compact) {
+        CompactChatComposer(state, onTextChange, onSend, onAbort, attachments,
+            onAddAttachment, onAttachmentRemove, referencesPresent, slashSuggestions, onSlashCommandSelected)
+        return
+    }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     // Do not replay an old focus intent when returning from an inspector.
@@ -139,7 +147,9 @@ fun ChatComposer(
     // resting caret ([ComposerUiState.caretPosition] — a mention insert lands
     // mid-draft, other programmatic sets rest at the tail); user edits and
     // caret moves never adopt, so typing mid-draft keeps its position.
-    var field by remember { mutableStateOf(TextFieldValue(state.text)) }
+    var field by remember { mutableStateOf(TextFieldValue(state.text, TextRange(
+        state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length,
+        state.caretPosition.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length))) }
     LaunchedEffect(state.text) {
         if (field.text != state.text) {
             val caret = if (state.caretPosition >= 0) {
@@ -147,7 +157,7 @@ fun ChatComposer(
             } else {
                 state.text.length
             }
-            field = TextFieldValue(state.text, TextRange(caret))
+            field = TextFieldValue(state.text, TextRange(state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: caret, caret))
         }
     }
     Surface(color = MaterialTheme.colorScheme.surface, modifier = modifier.fillMaxWidth()) {
@@ -223,7 +233,7 @@ fun ChatComposer(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        maxLines = 6,
+                        maxLines = 4,
                         modifier = Modifier
                             .focusRequester(focusRequester)
                             .testTag("chat-composer-input")
@@ -302,6 +312,8 @@ fun ChatComposer(
                             onSend = onSend,
                             onSendSteer = onSendSteer,
                             onAbort = onAbort,
+                            referencesPresent = referencesPresent,
+                            supportsSteer = supportsSteer,
                         )
                     }
                 }
@@ -646,16 +658,18 @@ private fun PrimaryActionButton(
     onSend: () -> Unit,
     onSendSteer: () -> Unit,
     onAbort: () -> Unit,
+    referencesPresent: Boolean = false,
+    supportsSteer: Boolean = true,
 ) {
     var steerMenuOpen by remember { mutableStateOf(false) }
     val hasText = state.text.isNotBlank()
-    val hasDraft = hasText || attachments.isNotEmpty()
+    val hasDraft = hasText || attachments.isNotEmpty() || referencesPresent
     // Attachments gate the send like the web: every chip must settle Ready
     // (uploading waits, failed must be retried or removed); a ready tray
     // allows an attachments-only send (wire: text or attachments required).
     val attachmentsBusy = attachments.any { it.status != ComposerAttachmentStatus.Ready }
     val attachmentsReady = attachments.isNotEmpty() && !attachmentsBusy
-    val canSubmit = (hasText || attachmentsReady) && !attachmentsBusy && !state.isSending && !state.isImportingShare
+    val canSubmit = (hasText || attachmentsReady || referencesPresent) && !attachmentsBusy && !state.isSending && !state.isImportingShare
     val action = when {
         state.isSending || state.isImportingShare -> ComposerPrimaryAction.Sending
         state.canSteer && !hasDraft -> ComposerPrimaryAction.Stop
@@ -687,7 +701,7 @@ private fun PrimaryActionButton(
             ComposerPrimaryAction.Send -> ComposerActionButton(
                 contentDescription = stringResource(R.string.chat_composer_send),
                 onClick = onSend,
-                onLongClick = if (state.canSteer && canSubmit) {
+                onLongClick = if (supportsSteer && state.canSteer && canSubmit) {
                     { steerMenuOpen = true }
                 } else {
                     null

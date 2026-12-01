@@ -46,7 +46,27 @@ data class SessionMetadata(
     val copilotSessionId: String? = null,
     val piSessionId: String? = null,
     val dshSessionId: String? = null,
+    val piSelectedModel: PiSelectedModel? = null,
+    val piAvailableModels: List<PiCatalogModel>? = null,
+    val piAvailableThinkingLevels: List<String>? = null,
+    val piCatalogRefreshPending: Boolean = false,
+    val dshSelectedModel: String? = null,
+    val dshSelectedEffort: String? = null,
+    val dshEffortOptions: List<DshEffortOption>? = null,
+    val runtimeConfiguration: RuntimeConfigurationStatus? = null,
+    val harnessTask: HarnessTaskIdentity? = null,
 )
+
+@Serializable
+data class PiSelectedModel(val provider: String, val modelId: String)
+@Serializable
+data class DshEffortOption(val value: String, val name: String? = null)
+@Serializable
+data class PiCatalogModel(val modelId: String, val provider: String? = null, val name: String? = null)
+@Serializable
+data class RuntimeConfigurationStatus(val status: String, val observedAt: Long, val error: String? = null)
+@Serializable
+data class HarnessTaskIdentity(val taskId: String, val memberId: String, val runtimeId: String, val configSnapshotId: String, val ready: Boolean, val role: String? = null)
 
 /** `metadata.summary` on the detail session (`{text, updatedAt}`). */
 @Serializable
@@ -71,6 +91,7 @@ data class SessionCapabilities(
     val concurrentClients: Boolean? = null,
     val terminal: Boolean? = null,
     val conversationHistory: ConversationHistoryCapabilities? = null,
+    val queueControl: Boolean? = null,
 )
 
 /** `ConversationHistoryCapabilitiesSchema`. */

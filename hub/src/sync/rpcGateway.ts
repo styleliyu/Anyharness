@@ -52,6 +52,7 @@ import type {
 } from '@hapi/protocol/apiTypes'
 import type { Server } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
+import { QueueRuntimeSnapshotSchema, QueueControlRpcResponseSchema, type QueueControlRpcRequest, type QueueSyncRequest } from '@hapi/protocol'
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
@@ -144,6 +145,23 @@ export type RpcListPiModelsResponse = PiModelsResponse
 export type RpcListClaudeModelsResponse = ClaudeModelsResponse
 
 export class RpcGateway {
+    queueConnection(sessionId: string, namespace: string): string | undefined {
+        const socketId = this.rpcRegistry.getSocketIdForMethod(`${sessionId}:${RPC_METHODS.QueueSnapshot}`)
+        if (!socketId || this.rpcRegistry.getSocketIdForMethod(`${sessionId}:${RPC_METHODS.QueueControl}`) !== socketId
+            || this.io.of('/cli').sockets.get(socketId)?.data.namespace !== namespace
+            || this.io.of('/cli').sockets.get(socketId)?.handshake.auth.sessionId !== sessionId) return undefined
+        return socketId
+    }
+
+    async syncQueue(sessionId: string, request: QueueSyncRequest, namespace: string) {
+        if (!this.queueConnection(sessionId, namespace)) throw new Error('Queue runtime unavailable in this namespace')
+        return QueueRuntimeSnapshotSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.QueueSnapshot, request))
+    }
+
+    async controlQueue(sessionId: string, request: QueueControlRpcRequest, namespace: string) {
+        if (!this.queueConnection(sessionId, namespace)) throw new Error('Queue runtime unavailable in this namespace')
+        return QueueControlRpcResponseSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.QueueControl, request))
+    }
     constructor(
         private readonly io: Server,
         private readonly rpcRegistry: RpcRegistry
@@ -208,6 +226,13 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfig, config)
     }
 
+    async refreshPiModelCatalog(sessionId: string, connectionId: string): Promise<unknown> {
+        return this.sessionRpc(sessionId, RPC_METHODS.RefreshPiModelCatalog, { connectionId }, 20_000)
+    }
+    async confirmPiConfiguration(sessionId: string, request: { operationId: string; runtimeId: string; observedAt: number; action: 'observe' | 'accept' }) {
+        return this.sessionRpc(sessionId, RPC_METHODS.ConfirmPiConfiguration, request)
+    }
+
     async killSession(sessionId: string): Promise<{ pid?: number; processStartMarker?: string }> {
         const result = await this.sessionRpc(sessionId, RPC_METHODS.KillSession, {})
         if (!result || typeof result !== 'object') return {}
@@ -269,7 +294,8 @@ export class RpcGateway {
         // latter is adopt-stub (create/getOrCreate with id), not reopen.
         forkSession?: boolean,
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
-        reservedSessionId?: string
+        reservedSessionId?: string,
+        managedTask?: import('@hapi/protocol').HarnessManagedLaunch
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -279,6 +305,7 @@ export class RpcGateway {
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
+            childExited?: true
         }
     > {
         try {
@@ -287,6 +314,7 @@ export class RpcGateway {
                 RPC_METHODS.SpawnHappySession,
                 {
                     type: 'spawn-in-directory',
+                    managedTask,
                     directory,
                     agent,
                     model,
@@ -327,6 +355,7 @@ export class RpcGateway {
                         ...(code ? { code } : {}),
                         ...(unavailableAgent ? { agent: unavailableAgent } : {}),
                         ...(childStarted === false ? { childStarted: false } : {}),
+                        ...(managedTask && obj.childExited === true ? { childExited: true } : {}),
                     }
                 }
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {
@@ -366,6 +395,14 @@ export class RpcGateway {
             return { success: false, error: 'Unexpected list-directory result' }
         }
         return result as RpcListDirectoryResponse
+    }
+
+    async resolveProjectDirectory(machineId: string, path: string): Promise<unknown> {
+        return await this.machineRpc(machineId, RPC_METHODS.ResolveProjectDirectory, { path })
+    }
+
+    async modelConnectionControl(machineId: string, action: string, input: Record<string, unknown>): Promise<unknown> {
+        return await this.machineRpc(machineId, RPC_METHODS.ModelConnectionControl, { action, input }, 45_000)
     }
 
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {

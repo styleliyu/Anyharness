@@ -827,6 +827,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
 
         const args = buildCliArgs(agent, options, yolo);
+        if (options.managedTask) extraEnv.HAPI_MANAGED_TASK_JSON = JSON.stringify(options.managedTask);
 
         // sessionId reserved for future use
         const MAX_TAIL_CHARS = 4000;
@@ -1113,7 +1114,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             clearTimeout(timeout);
             resolve({
               type: 'error',
-              errorMessage
+              errorMessage,
+              ...(options.managedTask && (observedExitCode !== null || observedExitSignal !== null)
+                ? { childExited: true as const } : {}),
             });
           });
         });
@@ -2128,7 +2131,7 @@ export function buildCliArgs(
   if (options.model) {
     args.push('--model', options.model);
   }
-  if (options.effort && (agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'agy')) {
+  if (options.effort && (agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'agy' || agent === 'dsh')) {
     args.push('--effort', options.effort);
   }
   if (options.modelReasoningEffort && (agent === 'codex' || agent === 'opencode')) {

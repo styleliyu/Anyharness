@@ -41,7 +41,7 @@ class ApiError(
             } catch (_: Exception) {
                 return null
             }.objOrNull ?: return null
-            return parsed["code"].stringOrNull ?: parsed["error"].stringOrNull
+            return parsed["code"].stringOrNull ?: parsed["error"].objOrNull?.get("code").stringOrNull ?: parsed["error"].stringOrNull
         }
     }
 }

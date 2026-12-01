@@ -21,6 +21,16 @@ sealed interface SyncEvent {
     val namespace: String?
 
     @Serializable
+    data class HarnessChanged(
+        val type: String,
+        override val namespace: String? = null,
+        val machineId: String,
+        val resourceId: String,
+        val revision: Long,
+        val observedAt: Long,
+    ) : SyncEvent
+
+    @Serializable
     data class SessionAdded(
         override val namespace: String? = null,
         val sessionId: String,
@@ -187,6 +197,7 @@ object SyncEvents {
         val obj = element as? JsonObject ?: return SyncEvent.Unknown(type = null, raw = null)
         val type = obj["type"].stringOrNull ?: return SyncEvent.Unknown(type = null, raw = obj)
         val strategy: DeserializationStrategy<SyncEvent> = when (type) {
+            "project-updated", "task-updated", "task-member-updated", "configuration-updated", "operation-updated", "model-connection-updated" -> SyncEvent.HarnessChanged.serializer()
             "session-added" -> SyncEvent.SessionAdded.serializer()
             "session-updated" -> SyncEvent.SessionUpdated.serializer()
             "session-removed" -> SyncEvent.SessionRemoved.serializer()

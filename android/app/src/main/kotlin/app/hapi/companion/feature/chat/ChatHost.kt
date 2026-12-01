@@ -48,6 +48,10 @@ internal fun ChatHost(
     onOpenFiles: () -> Unit,
     onOpenFile: (String, Int?) -> Unit,
     onOpenScratchlist: (() -> Unit)?,
+    task: app.hapi.protocol.wire.HarnessTask? = null,
+    hub: app.hapi.companion.di.HubGraph? = null,
+    onOpenProjectTask: (app.hapi.protocol.wire.HarnessTask) -> Unit = {},
+    onOpenRequestSession: (String) -> Unit = {},
 ) {
     val navigation = rememberNavController()
     val entry by navigation.currentBackStackEntryAsState()
@@ -61,8 +65,10 @@ internal fun ChatHost(
     val latestKeyboard by rememberUpdatedState(keyboard)
     val latestBack by rememberUpdatedState(onBack)
     val latestNavigate by rememberUpdatedState(onNavigateToSession)
+    val latestTask by rememberUpdatedState(task)
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     // Keep session events alive while any inspector is covering the conversation.
     LaunchedEffect(viewModel, context) {
@@ -133,6 +139,15 @@ internal fun ChatHost(
                         dictation = dictation, onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
                         onOpenScratchlist = onOpenScratchlist?.let { open -> { pauseReading(); open() } },
                         transcriptList = transcriptList, readingState = reading,
+                        task = latestTask, hub = hub,
+                        onOpenProjectTask = { item ->
+                            pauseReading()
+                            scope.launch { viewModel.persistComposerDraft(); onOpenProjectTask(item) }
+                        },
+                        onOpenRequestSession = { id ->
+                            pauseReading()
+                            scope.launch { viewModel.persistComposerDraft(); onOpenRequestSession(id) }
+                        },
                     )
                 }
                 for (kind in listOf("group", "tool", "process", "message")) {

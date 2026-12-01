@@ -61,6 +61,7 @@ data class Session(
     val copilotAgentMode: String? = null,
     val contentRevision: Long? = null,
     val readState: SessionReadState? = null,
+    val queueControl: QueueControl? = null,
 )
 
 /**

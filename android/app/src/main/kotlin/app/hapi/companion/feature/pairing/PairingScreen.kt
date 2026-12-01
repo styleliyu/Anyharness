@@ -90,6 +90,7 @@ fun PairingScreen(
             }
 
             PairingStatus(state = state, onDismissError = onDismissError)
+            if (prefill != null) app.hapi.companion.feature.update.AppUpdatePanel(prefill.hubUrl)
 
             Button(
                 onClick = onScanQr,

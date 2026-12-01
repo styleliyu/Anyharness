@@ -16,6 +16,9 @@ import { UserStore } from './userStore'
 import { TurnStore } from './turnStore'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
+import { QueueControlStore } from './queueControlStore'
+import { createHarnessSchema, HarnessStore } from './harnessStore'
+import { AccessDeviceStore, createAccessDeviceSchema } from './accessDeviceStore'
 import {
     backfillMessageContentSearchLookup,
     backfillMessageContentSearchShortIndex,
@@ -53,7 +56,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 31
+const SCHEMA_VERSION: number = 36
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -70,10 +73,23 @@ const REQUIRED_TABLES = [
     'usage_scan_state',
     'events',
     'event_links',
-    'session_turns'
+    'session_turns',
+    'harness_projects',
+    'harness_tasks',
+    'harness_members',
+    'harness_configuration',
+    'harness_operations',
+    'harness_connections',
+    'harness_auth_sessions',
+    'harness_config_snapshots',
+    'access_devices',
+    'pairing_grants'
 ] as const
 
 export class Store {
+    readonly harness: HarnessStore
+    readonly accessDevices: AccessDeviceStore
+    readonly queueControls: QueueControlStore
     private db: Database
     private readonly _dbPath: string
     private closed: boolean = false
@@ -134,6 +150,7 @@ export class Store {
         }
 
         this.sessions = new SessionStore(this.db)
+        this.queueControls = new QueueControlStore(this.db)
         this.machines = new MachineStore(this.db)
         this.messages = new MessageStore(this.db)
         this.users = new UserStore(this.db)
@@ -143,6 +160,8 @@ export class Store {
         this.usage = new UsageStore(this.db)
         this.turns = new TurnStore(this.db)
         this.workGraph = new WorkGraphStore(this.db)
+        this.harness = new HarnessStore(this.db)
+        this.accessDevices = new AccessDeviceStore(this.db)
     }
 
     runInTransaction<T>(work: () => T): T {
@@ -375,6 +394,11 @@ export class Store {
             28: () => this.migrateFromV28ToV29(),
             29: () => this.migrateFromV29ToV30(),
             30: () => this.migrateFromV30ToV31(),
+            31: () => this.migrateFromV31ToV32(),
+            32: () => this.migrateFromV32ToV33(),
+            33: () => this.migrateFromV33ToV34(),
+            34: () => this.migrateFromV34ToV35(),
+            35: () => createAccessDeviceSchema(this.db),
         })
 
         if (currentVersion === 0) {
@@ -412,6 +436,11 @@ export class Store {
             this.migrateFromV26ToV30()
             this.migrateFromV29ToV30()
             this.migrateFromV30ToV31()
+            this.migrateFromV31ToV32()
+            this.migrateFromV32ToV33()
+            this.migrateFromV33ToV34()
+            this.migrateFromV34ToV35()
+            createAccessDeviceSchema(this.db)
             this.setUserVersion(SCHEMA_VERSION)
             return
         }
@@ -450,6 +479,7 @@ export class Store {
                 metadata_version INTEGER DEFAULT 1,
                 agent_state TEXT,
                 agent_state_version INTEGER DEFAULT 1,
+                queue_control TEXT,
                 model TEXT,
                 model_reasoning_effort TEXT,
                 effort TEXT,
@@ -493,6 +523,8 @@ export class Store {
                 invoked_at INTEGER,
                 scheduled_at INTEGER,
                 delivery_state TEXT NOT NULL DEFAULT 'queued',
+                queue_held INTEGER NOT NULL DEFAULT 0,
+                queue_mode TEXT,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, seq);
@@ -518,6 +550,14 @@ export class Store {
             CREATE TABLE IF NOT EXISTS message_epochs (
                 session_id TEXT PRIMARY KEY,
                 epoch INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS queue_operations (
+                session_id TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                request TEXT NOT NULL,
+                PRIMARY KEY (session_id, operation_id),
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
 
@@ -670,6 +710,8 @@ export class Store {
                 WHERE ended_at IS NULL;
         `)
         createMessageContentSearchTable(this.db)
+        createHarnessSchema(this.db)
+        createAccessDeviceSchema(this.db)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1209,6 +1251,39 @@ export class Store {
     private migrateFromV30ToV31(): void {
         createMessageContentSearchTable(this.db)
         if (this.getMessageColumnNames().size > 0) rebuildMessageContentSearch(this.db)
+    }
+
+    /** v31→v32: durable queue controls without changing pending delivery facts. */
+    private migrateFromV31ToV32(): void {
+        this.db.transaction(() => {
+            const sessions = this.getSessionColumnNames()
+            if (sessions.size > 0 && !sessions.has('queue_control')) {
+                this.db.exec('ALTER TABLE sessions ADD COLUMN queue_control TEXT')
+            }
+            const messages = this.getMessageColumnNames()
+            if (messages.size > 0 && !messages.has('queue_held')) {
+                this.db.exec('ALTER TABLE messages ADD COLUMN queue_held INTEGER NOT NULL DEFAULT 0')
+            }
+            if (messages.size > 0 && !messages.has('queue_mode')) {
+                this.db.exec('ALTER TABLE messages ADD COLUMN queue_mode TEXT')
+            }
+        })()
+    }
+
+    private migrateFromV32ToV33(): void {
+        this.db.exec(`CREATE TABLE IF NOT EXISTS queue_operations (
+            session_id TEXT NOT NULL, operation_id TEXT NOT NULL, request TEXT NOT NULL,
+            PRIMARY KEY (session_id, operation_id),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        )`)
+    }
+
+    private migrateFromV34ToV35(): void {
+        this.db.transaction(() => createHarnessSchema(this.db))()
+    }
+
+    private migrateFromV33ToV34(): void {
+        this.db.transaction(() => createHarnessSchema(this.db))()
     }
 
     private getSessionColumnNames(): Set<string> {

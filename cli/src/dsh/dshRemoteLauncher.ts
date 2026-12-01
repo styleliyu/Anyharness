@@ -12,25 +12,32 @@ import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
 import { createDshBackend } from './utils/dshBackend'
 import type { DshSession } from './session'
+import { DshQueueControl } from './queueControl'
+import { DshRuntimeConfiguration, type DshConfigurationResult } from './runtimeConfiguration'
+import type { DshMode } from './types'
 
 export class DshRemoteLauncher extends RemoteLauncherBase {
     private backend: ReturnType<typeof createDshBackend> | null = null
     private permissionHandler: AcpPermissionHandler | null = null
     private abortController = new AbortController()
     private currentBackendModel: string | null = null
-    /** Server default captured at session creation, before any override. */
-    private initialBackendModel: string | null = null
+    private configuration: DshRuntimeConfiguration | null = null
+    private configurationWork: Promise<DshConfigurationResult> | null = null
+    private configurationStatus: 'applied' | 'partial' | 'unknown' = 'applied'
+    readonly queueControl: DshQueueControl
 
     constructor(
         private readonly session: DshSession,
         private readonly opts: {
             /** Spawn-time model override (opaque ACP config-option value). */
             model?: string
-            onModelRollback?: (model: string | null) => void
-            onConfigDiscovered?: (model: string | null) => void
+            effort?: string
+            onConfigDiscovered?: (model: string | null, effort: string | null) => void | Promise<void>
+            queueManaged?: boolean
         } = {}
     ) {
         super(process.env.DEBUG ? session.logPath : undefined)
+        this.queueControl = new DshQueueControl(session.queue, opts.queueManaged)
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
@@ -39,6 +46,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 
     async kill(): Promise<void> {
         if (!this.backend) return
+        this.shouldExit = true
         await this.handleAbort()
     }
 
@@ -50,6 +58,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async runMainLoop(): Promise<void> {
+        const rpc = this.session.client.rpcHandlerManager
         const backend = createDshBackend()
         this.backend = backend
         backend.onStderrError((error) => {
@@ -70,6 +79,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             markReady = resolve
             markFailed = reject
         })
+        // Startup can fail before a model-catalog caller is waiting. Preserve
+        // that rejection for callers without creating an unhandled rejection.
+        void ready.catch(() => {})
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ListDshModels, async () => {
             let acpSessionId: string
             try {
@@ -85,7 +97,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             return {
                 success: true,
                 availableModels: metadata.availableModels,
-                currentModelId: this.currentBackendModel ?? metadata.currentModelId
+                currentModelId: this.currentBackendModel ?? metadata.currentModelId,
+                currentEffort: this.configuration?.actual.effort,
+                effortOptions: this.configuration?.effortOptions
             }
         })
 
@@ -109,17 +123,13 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                         mcpServers: []
                     })
                 } catch (error) {
-                    logger.warn('[dsh-acp] resume failed, starting a new session', error)
+                    this.queueControl.markContextReset()
+                    logger.warn('[dsh-acp] resume failed; original session preserved', error)
                     this.session.sendSessionEvent({
                         type: 'message',
-                        message: 'DSH resume failed; starting a new session.'
+                        message: 'DSH resume failed. The original session and queued input were preserved; no new context was created.'
                     })
-                    acpSessionId = await backend.newSession({
-                        cwd: this.session.path,
-                        // The official DSH ACP composition rejects non-empty MCP
-                        // servers; its tools are configured by the DSH server.
-                        mcpServers: []
-                    })
+                    throw error
                 }
             } else {
                 acpSessionId = await backend.newSession({
@@ -135,100 +145,76 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             throw error
         }
 
-        const modelOption = backend.getConfigOptionByCategory(acpSessionId, 'model')
-        // Capture the server default BEFORE applying any override: an explicit
-        // "Default" reset later in the session (queued as model: null) switches
-        // back to this value; without it the reset would silently keep the
-        // last explicitly-applied model.
-        this.initialBackendModel = modelOption?.currentValue
-            ?? backend.getSessionModelsMetadata(acpSessionId)?.currentModelId
-            ?? null
-        if (this.opts.model && modelOption) {
-            this.currentBackendModel = await this.applyModelSwitch(backend, acpSessionId, this.opts.model)
+        try {
+            this.configuration = new DshRuntimeConfiguration(backend, acpSessionId)
+            const initial = await this.configure({ model: this.opts.model, effort: this.opts.effort })
+            if (initial.error) throw new Error(initial.error)
+            await this.opts.onConfigDiscovered?.(initial.applied.model ?? null, initial.applied.effort ?? null)
+            markReady(acpSessionId)
+        } catch (error) {
+            markFailed(error)
+            throw error
         }
-        if (!this.currentBackendModel) {
-            this.currentBackendModel = this.initialBackendModel
-        }
-        this.opts.onConfigDiscovered?.(this.currentBackendModel)
-        if (this.currentBackendModel) {
-            this.messageBuffer.addMessage(`[MODEL:${this.currentBackendModel}]`, 'system')
-        }
-        markReady(acpSessionId)
 
         this.permissionHandler = new AcpPermissionHandler(
             this.session.client,
             backend,
-            () => undefined
+            () => undefined,
+            { oneShotOnly: true }
         )
+        rpc.registerHandler(RPC_METHODS.QueueSnapshot, input => this.queueControl.sync(input))
+        rpc.registerHandler(RPC_METHODS.QueueControl, input => this.queueControl.apply(input, () => this.cancelActivePrompt()))
         this.setupAbortHandlers(this.session.client.rpcHandlerManager, {
             onAbort: () => this.handleAbort(),
             onSwitch: () => this.handleExitFromUi()
         })
 
         while (!this.shouldExit) {
-            const batch = await this.session.queue.waitForMessagesAndGetAsString(this.abortController.signal)
+            const batch = await this.session.queue.waitForMessagesAndGetAsString(this.abortController.signal, async mode => {
+                try {
+                    const result = await this.configure(mode)
+                    if (result.error) throw new Error(result.error)
+                } catch (error) {
+                    this.queueControl.markContextReset()
+                    throw error
+                }
+            })
             if (!batch) {
                 if (this.abortController.signal.aborted && !this.shouldExit) continue
                 break
             }
 
-            const requestedModel = batch.mode.model
-            if (requestedModel === null) {
-                // Explicit "Default": switch back to the server default captured
-                // at session creation. The web picker resets the session model
-                // to null and the next queued turn carries it here.
-                if (this.initialBackendModel && this.initialBackendModel !== this.currentBackendModel) {
-                    const applied = await this.applyModelSwitch(backend, acpSessionId, this.initialBackendModel)
-                    if (applied) {
-                        batch.mode.model = applied
-                    } else {
-                        batch.mode.model = this.currentBackendModel ?? undefined
-                        this.opts.onModelRollback?.(this.currentBackendModel)
-                    }
-                } else if (!this.initialBackendModel) {
-                    // Nothing captured to go back to — keep the running model and
-                    // report it back so the picker does not claim "Default".
-                    batch.mode.model = this.currentBackendModel ?? undefined
-                    this.opts.onModelRollback?.(this.currentBackendModel)
-                    this.session.sendSessionEvent({
-                        type: 'message',
-                        message: 'Cannot reset the DSH model: the agent did not report a default model.'
-                    })
-                } else {
-                    // Already running the default.
-                    batch.mode.model = this.currentBackendModel ?? undefined
-                }
-            } else if (requestedModel && requestedModel !== this.currentBackendModel) {
-                const applied = await this.applyModelSwitch(backend, acpSessionId, requestedModel)
-                if (applied) {
-                    batch.mode.model = applied
-                } else {
-                    batch.mode.model = this.currentBackendModel ?? undefined
-                    this.opts.onModelRollback?.(this.currentBackendModel)
-                }
-            }
-
-            this.session.onThinkingChange(true)
-            this.messageBuffer.addMessage(batch.message, 'user')
-            const prompt: PromptContent[] = [{ type: 'text', text: batch.message }]
             try {
-                await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                logger.warn('[dsh-acp] prompt failed', { message })
-                this.session.sendSessionEvent({ type: 'message', message: `DSH prompt failed: ${message}` })
-                this.messageBuffer.addMessage(`DSH prompt failed: ${message}`, 'status')
-            } finally {
-                this.session.onThinkingChange(false)
-                await this.permissionHandler?.cancelAll('Prompt finished')
-                if (this.session.queue.size() === 0 && !this.shouldExit) {
-                    this.session.sendSessionEvent({ type: 'ready' })
+                // A stop can arrive while a model switch is awaiting the server.
+                // That batch already crossed dequeue, but must not start a prompt.
+                if (this.queueControl.isTurnCancelled()) continue
+                this.session.onThinkingChange(true)
+                this.messageBuffer.addMessage(batch.message, 'user')
+                const prompt: PromptContent[] = [{ type: 'text', text: batch.message }]
+                try {
+                    await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error)
+                    logger.warn('[dsh-acp] prompt failed', { message })
+                    this.session.sendSessionEvent({ type: 'message', message: `DSH prompt failed: ${message}` })
+                    this.messageBuffer.addMessage(`DSH prompt failed: ${message}`, 'status')
+                } finally {
+                    this.session.onThinkingChange(false)
+                    await this.permissionHandler?.cancelAll('Prompt finished')
+                    if (this.session.queue.size() === 0 && !this.shouldExit) {
+                        this.session.sendSessionEvent({ type: 'ready' })
+                    }
                 }
+            } finally {
+                this.queueControl.finishTurn()
             }
         }
     }
 
     protected async cleanup(): Promise<void> {
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.QueueControl, () => { throw new Error('DSH runtime has ended') })
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.QueueSnapshot, () => { throw new Error('DSH runtime has ended') })
+        this.session.queue.onBatchDequeued = null
         this.clearAbortHandlers(this.session.client.rpcHandlerManager)
         await this.permissionHandler?.cancelAll('Session ended')
         this.permissionHandler = null
@@ -269,54 +255,64 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    /**
-     * Switch the DSH model through `session/set_config_option` — dsh does not
-     * implement `session/set_model` (verified against 0.2.0-rc.2: -32601).
-     * Model ids are opaque config-option values (JSON provider+model tuples)
-     * and are sent back verbatim; unknown ids fail loud with -32602.
-     * Returns the applied model, or null when the switch failed (caller keeps
-     * the previous model).
-     */
-    private async applyModelSwitch(
-        backend: ReturnType<typeof createDshBackend>,
-        acpSessionId: string,
-        model: string
-    ): Promise<string | null> {
-        const option = backend.getConfigOptionByCategory(acpSessionId, 'model')
-        if (!option) {
-            logger.warn('[dsh-acp] Cannot switch model: agent exposes no model config option')
-            this.session.sendSessionEvent({
-                type: 'message',
-                message: 'Cannot switch model: the DSH agent exposes no model config option.'
-            })
-            return null
-        }
-        try {
-            await backend.setConfigOption(acpSessionId, option.id, model)
-            this.currentBackendModel = model
-            this.messageBuffer.addMessage(`[MODEL:${model}]`, 'system')
-            return model
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            logger.warn('[dsh-acp] model switch failed', { message })
-            this.session.sendSessionEvent({
-                type: 'message',
-                message: `Failed to switch DSH model: ${message}`
-            })
-            return null
+    /** A setting change and a queued turn share the same native boundary. */
+    async configure(request: DshMode): Promise<DshConfigurationResult> {
+        if (!this.configuration) throw new Error('DSH configuration is not ready')
+        if (this.session.thinking) throw new Error('Wait for the active DSH turn to finish')
+        const previous = this.configurationWork
+        const work = (async () => {
+            if (previous) await previous.catch(() => undefined)
+            if (this.session.thinking) throw new Error('Wait for the active DSH turn to finish')
+            return this.applyConfiguration(request)
+        })()
+        this.configurationWork = work
+        try { return await work } finally {
+            if (this.configurationWork === work) this.configurationWork = null
         }
     }
 
-    private async handleAbort(): Promise<void> {
+    private async applyConfiguration(request: DshMode): Promise<DshConfigurationResult> {
+        this.session.client.updateMetadata(metadata => ({ ...metadata,
+            runtimeConfiguration: { status: 'applying', observedAt: Date.now() },
+        }))
+        try {
+            const result = await this.configuration!.apply(request)
+            this.configurationStatus = result.status
+            this.currentBackendModel = result.applied.model ?? null
+            const effortOptions = this.configuration!.effortOptions.map(option => ({ ...option }))
+            this.session.client.updateMetadata(metadata => ({ ...metadata,
+                dshSelectedModel: result.applied.model ?? undefined,
+                dshSelectedEffort: result.applied.effort ?? null,
+                dshEffortOptions: effortOptions,
+                runtimeConfiguration: { status: result.status, observedAt: Date.now(), error: result.error },
+            }))
+            return result
+        } catch (error) {
+            if (this.configuration!.configurationUnknown) {
+                this.configurationStatus = 'unknown'
+                this.queueControl.markContextReset()
+                this.shouldExit = true
+                this.abortController.abort()
+            }
+            const status = this.configurationStatus
+            this.session.client.updateMetadata(metadata => ({ ...metadata,
+                runtimeConfiguration: { status, observedAt: Date.now(), error: error instanceof Error ? error.message : String(error) },
+            }))
+            throw error
+        }
+    }
+
+    private async cancelActivePrompt(): Promise<void> {
         if (this.backend && this.session.sessionId) {
             await this.backend.cancelPrompt(this.session.sessionId)
         }
         await this.permissionHandler?.cancelAll('User aborted')
+    }
+
+    private async handleAbort(): Promise<void> {
+        await this.queueControl.stop(() => this.cancelActivePrompt())
         this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' })
-        this.session.queue.reset()
-        this.session.onThinkingChange(false)
-        this.abortController.abort()
-        this.abortController = new AbortController()
+        if (this.shouldExit) this.abortController.abort()
         this.messageBuffer.addMessage('Turn aborted', 'status')
     }
 

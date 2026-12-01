@@ -6,6 +6,10 @@ package app.hapi.companion.feature.chat.composer
  * scoped by hub); tests use an in-memory map.
  */
 interface ChatDrafts {
+    /** App chat and the overlay edit the same input while both are alive. */
+    fun live(sessionId: String): kotlinx.coroutines.flow.MutableStateFlow<SavedComposer?>? = null
+    suspend fun loadState(sessionId: String, slot: String): String? = load("$sessionId:$slot")
+    suspend fun saveState(sessionId: String, slot: String, value: String) = save("$sessionId:$slot", value)
     /** The saved draft, or null when none. */
     suspend fun load(sessionId: String): String?
 

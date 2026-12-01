@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
@@ -7,8 +8,13 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createRunnerLifecycle, createModeChangeHandler, setControlledByUser } from '@/agent/runnerLifecycle';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { PiTransport } from './piTransport';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { resolvePiLaunchSpec } from './launch';
 import { PiSession } from './session';
+import { applyPiRuntimeConfiguration } from './runtimeConfiguration';
+import { prepareManagedPiProfile, readManagedLaunch } from './managedProfile';
+import { startManagedMemberChannel } from './managedMembers';
+import { RuntimeQueueControl } from '@/modules/common/queueRuntimeControl';
+import { freezePiNativeSteers } from './nativeQueue';
 import { PiConversationHistory, PiHistoryRestoreError } from './conversationHistory';
 import { parsePiModels, parsePiCommands, PiRpcTimeoutError, sendPiRpcAndWait, wireTransportEvents } from './loop';
 import { convertPiCompactionUsage } from './piEventConverter';
@@ -87,6 +93,7 @@ export function buildPiCommandInventory(commands: readonly PiCommandSummary[]): 
     const slashCommands: SlashCommand[] = [];
 
     for (const command of commands) {
+        if (command.name.startsWith('_anyharness_')) continue;
         if (command.source === 'skill') {
             const name = getPiSkillName(command.name);
             if (name) skills.push({ name, description: command.description });
@@ -198,6 +205,9 @@ export async function runPi(opts: {
     workingDirectory?: string;
 } = {}): Promise<void> {
     const workingDirectory = opts.workingDirectory ?? getInvokedCwd();
+    const managedLaunch = readManagedLaunch();
+    let managedPolicyReady = false;
+    const managedProfile = managedLaunch ? await prepareManagedPiProfile(managedLaunch) : undefined;
     const startedBy = opts.startedBy ?? 'terminal';
     // Pi only runs as `pi --mode rpc` with piped stdio — there is no local
     // terminal/TUI input path (unlike Claude/Codex). Defaulting a terminal
@@ -215,6 +225,8 @@ export async function runPi(opts: {
             flavor: 'pi',
             startedBy,
             workingDirectory,
+            ...(managedLaunch ? { metadataOverrides: { harnessTask: { taskId: managedLaunch.taskId, memberId: managedLaunch.memberId,
+                runtimeId: managedLaunch.runtimeId, configSnapshotId: managedLaunch.snapshot.configSnapshotId, role: managedLaunch.role ?? 'main', ready: false } } } : {}),
         })
         : await bootstrapSession({
             flavor: 'pi',
@@ -239,20 +251,29 @@ export async function runPi(opts: {
         logPath: logger.getLogPath(),
         startedBy,
         startingMode,
-        model: opts.model,
+        model: managedLaunch ? undefined : opts.model,
         expectedNativeSessionId: opts.resumeSessionId,
     });
+    piSession.configurationBlocked = Boolean(managedLaunch);
+    if (managedLaunch) piSession.updateMetadata(meta => ({ ...meta, harnessTask: {
+        taskId: managedLaunch.taskId, memberId: managedLaunch.memberId, runtimeId: managedLaunch.runtimeId,
+        role: managedLaunch.role ?? 'main',
+        configSnapshotId: managedLaunch.snapshot.configSnapshotId, ready: false,
+    } }));
 
     const titleExtensionPath = await materializePiTitleExtension();
     const transportArgs = ['--mode', 'rpc', '--extension', titleExtensionPath];
     if (opts.resumeSessionId) {
         transportArgs.push('--session', opts.resumeSessionId);
     }
+    const launch = managedProfile ?? resolvePiLaunchSpec();
+    const managedMembers = managedLaunch ? await startManagedMemberChannel(managedLaunch,
+        request => bootstrap.api.harnessRuntime(apiSession.sessionId, request)) : undefined;
     const transport = new PiTransport({
-        command: getAgentLaunchCommand('pi'),
-        args: transportArgs,
+        command: launch.command,
+        args: [...launch.args, ...transportArgs],
         cwd: workingDirectory,
-        env: process.env,
+        env: managedProfile ? { ...managedProfile.env, ...(managedMembers?.env ?? {}) } : process.env,
     });
     const conversationHistory = new PiConversationHistory(
         piSession,
@@ -270,7 +291,32 @@ export async function runPi(opts: {
         });
         return historyInitialization;
     };
-    piSession.setNativeReadyPreparation(initializeHistory);
+    piSession.setNativeReadyPreparation(async () => {
+        await initializeHistory();
+        if (!managedLaunch) return;
+        try {
+            if (!(await initializeHistoryBaseline())) throw new Error('Managed Pi requires native entry identity tracking');
+            if (!managedPolicyReady) throw new Error('Managed permission extension did not become ready');
+            const desired = managedLaunch.snapshot.main;
+            const result = await piSession.runRuntimeMutation(() => applyPiRuntimeConfiguration({
+                model: { provider: desired.model.providerId, modelId: desired.model.modelId },
+                ...(desired.thinking.mode === 'value' ? { effort: PiThinkingLevelSchema.parse(desired.thinking.value) } : {}),
+            }, command => sendPiRpcAndWait(piSession, transport, command)));
+            piSession.configurationBlocked = result.status !== 'applied';
+            piSession.updateMetadata(meta => ({ ...meta,
+                piSelectedModel: result.applied.model, piAvailableThinkingLevels: result.availableThinkingLevels,
+                runtimeConfiguration: { status: result.status, error: result.error, observedAt: Date.now() },
+                ...(result.status === 'applied' ? { harnessDesiredConfiguration: result.applied } : {}),
+                harnessTask: { taskId: managedLaunch.taskId, memberId: managedLaunch.memberId, runtimeId: managedLaunch.runtimeId,
+                    role: managedLaunch.role ?? 'main',
+                    configSnapshotId: managedLaunch.snapshot.configSnapshotId, ready: result.status === 'applied' },
+            }));
+            piSession.pushKeepAlive();
+        } catch (error) {
+            failNativeStartup(new Error('Managed Pi startup configuration could not be confirmed'));
+            throw error;
+        }
+    });
 
     const publishConversationHistoryCapabilities = async () => {
         const conversationHistoryCapabilities = conversationHistory.getCapabilitiesForMetadata()?.conversationHistory;
@@ -298,6 +344,7 @@ export async function runPi(opts: {
         logTag: 'pi',
         stopKeepAlive: () => piSession.stopKeepAlive(),
         onAfterClose: () => {
+            void managedMembers?.close();
             piSession.stopKeepAlive();
             killedByCleanup = true;
             transport.kill();
@@ -333,6 +380,30 @@ export async function runPi(opts: {
 
     // Pending user-message localIds in FIFO order
     const pendingLocalIds: string[] = [];
+    let executionRegistrationInFlight = false;
+    let executionReadyLocalId: string | undefined;
+    let activeManagedExecution: string | undefined;
+    let activeManagedLocalId: string | undefined;
+    let executionSettlementInFlight = false;
+    let lastAssistantResult = '';
+    let assistantFailed = false;
+
+    const reportManagedSettlement = (failed = false): void => {
+        if (!managedLaunch || !activeManagedExecution) return;
+        const executionId = activeManagedExecution;
+        const localId = activeManagedLocalId;
+        activeManagedExecution = undefined;
+        activeManagedLocalId = undefined;
+        executionReadyLocalId = undefined;
+        executionSettlementInFlight = true;
+        managedMembers?.clear();
+        void bootstrap.api.harnessRuntime(apiSession.sessionId, { taskId: managedLaunch.taskId, memberId: managedLaunch.memberId,
+            runtimeId: managedLaunch.runtimeId, executionId, localId, action: 'settled', result: lastAssistantResult.slice(0, 16000),
+            outcome: failed || assistantFailed ? 'failed' : 'completed' }).catch(() => {
+                piSession.configurationBlocked = true;
+                piSession.sendSessionEvent({ type: 'message', message: '成员结束回执尚未确认，后续输入已保留' });
+            }).finally(() => { executionSettlementInFlight = false; pumpPromptQueue(); });
+    };
 
     let transportEvents: ReturnType<typeof wireTransportEvents> | null = null;
 
@@ -379,7 +450,7 @@ export async function runPi(opts: {
     // effort) before the RPC runs. get_state's thinkingLevel is the authoritative
     // source until set_thinking_level succeeds.
     let startupThinkingLevel: PiThinkingLevel | null = null;
-    if (opts.effort) {
+    if (opts.effort && !managedLaunch) {
         const result = PiThinkingLevelSchema.safeParse(opts.effort.trim().toLowerCase());
         if (result.success) {
             startupThinkingLevel = result.data;
@@ -389,6 +460,7 @@ export async function runPi(opts: {
     }
 
     const failNativeStartup = (error: Error) => {
+        queueControl?.markContextReset();
         // A wrapper socket can already be active while Pi rejects --session.
         // End this process immediately so the hub's Pi-ready wait fails and
         // an archived HAPI row is restored rather than shown as reopened.
@@ -401,6 +473,54 @@ export async function runPi(opts: {
     };
 
     const promptQueue = new PiPromptQueue();
+    const pendingNativeSteers = new Map<string, PiPreparedPrompt>();
+    let catalogRefreshRequested = false;
+    let catalogRefreshInFlight = false;
+    let catalogRefreshFailed = false;
+    const catalogRefreshReplies = new Map<string, (success: boolean) => void>();
+    const refreshManagedCatalog = async () => {
+        if (!managedLaunch) throw new Error('Managed catalog refresh unavailable');
+        await piSession.runRuntimeMutation(async () => {
+            const id = randomUUID();
+            let timer: ReturnType<typeof setTimeout>;
+            const reply = new Promise<void>((resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('Native catalog refresh unconfirmed')), 10_000);
+                catalogRefreshReplies.set(id, success => success ? resolve() : reject(new Error('Native catalog refresh failed')));
+            });
+            try {
+                transport.send({ id: `hapi-catalog:${id}`, type: 'prompt', message: `/_anyharness_refresh_models ${id}` });
+                await reply;
+                const models = parsePiModels(await sendPiRpcAndWait(piSession, transport, { type: 'get_available_models' }));
+                piSession.cachedPiModels = models;
+                piSession.updateMetadata(meta => ({ ...meta, piAvailableModels: models, piCatalogRefreshPending: false }));
+                piSession.catalogBlocked = false;
+                catalogRefreshFailed = false;
+            } finally {
+                clearTimeout(timer!); catalogRefreshReplies.delete(id);
+            }
+        });
+    };
+    const queueControl = managedLaunch ? new RuntimeQueueControl(promptQueue.asRuntimeQueue(), true,
+        { runtimeId: managedLaunch.runtimeId, stopTimeoutMs: 30_000, cancelWhenIdle: true }) : undefined;
+    if (queueControl) {
+        piSession.queueDispatchPaused = true;
+        promptQueue.onPauseChange = paused => {
+            piSession.queueDispatchPaused = paused;
+            if (paused) steerDispatcher?.deferPending();
+        };
+        apiSession.setQueueRuntime(queueControl.runtimeId);
+        piSession.queueRuntimeId = queueControl.runtimeId;
+        piSession.onMessagesConsumed = ids => queueControl.recordConsumed(ids);
+        apiSession.onReconnect(() => queueControl.pause());
+        apiSession.on('connection-lost', () => queueControl.pause());
+        piSession.updateMetadata(meta => ({ ...meta, capabilities: { ...meta.capabilities, queueControl: true } }));
+        conversationHistory.setUserEntryConsumedHandler(localId => {
+            if (!pendingNativeSteers.delete(localId)) return;
+            promptQueue.removeNative(localId, true);
+            piSession.emitMessagesConsumed([localId]);
+            pumpPromptQueue();
+        });
+    }
     const preparingLocalIds = new Set<string>();
     const cancelledWhilePreparing = new Set<string>();
     // LocalIds whose owner pressed Steer while image preparation was still in
@@ -415,6 +535,7 @@ export async function runPi(opts: {
     const steerPendingWhilePreparing = new Map<string, number>();
     let preparationChain = Promise.resolve();
     let promptCommandInFlight = false;
+    let snapshotApplicationInFlight = false;
     let abortInFlight = false;
     // Set while a queued Pi special command (e.g. /compact) is executing. Pi's
     // compact() aborts any active stream itself, so piIsStreaming/
@@ -466,6 +587,8 @@ export async function runPi(opts: {
             return;
         }
         setPromptCommandInFlight(false);
+        queueControl?.finishTurn();
+        reportManagedSettlement();
         activePromptLocalId = undefined;
         agentLifecycleStarted = false;
         pumpPromptQueue();
@@ -509,6 +632,16 @@ export async function runPi(opts: {
 
     const pumpPromptQueue = (): void => {
         if (cleanupInitiated) return;
+        if (catalogRefreshRequested && !catalogRefreshInFlight && !catalogRefreshFailed && !piSession.piIsStreaming
+            && !promptCommandInFlight && !abortInFlight && !piSpecialCommandInFlight && piSession.isReady && !piSession.isHistoryTransactionActive) {
+            catalogRefreshInFlight = true;
+            catalogRefreshRequested = false;
+            void refreshManagedCatalog().catch(() => {
+                catalogRefreshFailed = true;
+                piSession.sendSessionEvent({ type: 'message', message: '模型目录刷新未确认，请在电脑重新刷新；后续输入已暂停' });
+            }).finally(() => { catalogRefreshInFlight = false; pumpPromptQueue(); });
+            return;
+        }
         if (piSession.isHistoryTransactionActive) {
             if (!historyPumpDeferred) {
                 historyPumpDeferred = true;
@@ -521,6 +654,11 @@ export async function runPi(opts: {
         }
         if (
             !piSession.isReady
+            || piSession.configurationBlocked
+            || snapshotApplicationInFlight
+            || executionRegistrationInFlight || executionSettlementInFlight
+            || piSession.catalogBlocked
+            || pendingNativeSteers.size > 0
             || abortInFlight
             || piSpecialCommandInFlight
             // Earlier steers can fall back only after async preparation/runtime
@@ -537,6 +675,55 @@ export async function runPi(opts: {
             && next.command.type === 'compact'
             && piSession.piIsStreaming;
         if (!canInterrupt && (piSession.piIsStreaming || promptCommandInFlight)) return;
+        if (queueControl && next && !isPiSpecialQueued(next)) {
+            const snapshot = next.mode?.pi;
+            if (!snapshot) {
+                piSession.configurationBlocked = true;
+                piSession.sendSessionEvent({ type: 'message', message: '此条输入缺少配置快照，已保留且暂停派发' });
+                return;
+            }
+            if (snapshot.model.provider !== piSession.currentProvider || snapshot.model.modelId !== piSession.currentModel || snapshot.effort !== piSession.currentThinkingLevel) {
+                snapshotApplicationInFlight = true;
+                // Keep the row in the queue throughout configuration. Stop or
+                // cancellation can still hold/remove it before any prompt send.
+                void piSession.runRuntimeMutation(async () => {
+                    const result = await applyPiRuntimeConfiguration(snapshot, command => sendPiRpcAndWait(piSession, transport, command));
+                    piSession.configurationBlocked = result.status !== 'applied';
+                    piSession.updateMetadata(meta => ({ ...meta, piSelectedModel: result.applied.model,
+                        piAvailableThinkingLevels: result.availableThinkingLevels,
+                        runtimeConfiguration: { status: result.status, error: result.error, observedAt: Date.now() },
+                    }));
+                    piSession.pushKeepAlive();
+                }).catch(() => {
+                    piSession.configurationBlocked = true;
+                    failNativeStartup(new Error('Queued Pi configuration could not be confirmed; input retained'));
+                }).finally(() => { snapshotApplicationInFlight = false; pumpPromptQueue(); });
+                return;
+            }
+        }
+        if (managedLaunch && next && next.localId !== executionReadyLocalId) {
+            const executionId = next.mode?.executionId;
+            if (!executionId || !next.localId) {
+                piSession.configurationBlocked = true;
+                piSession.sendSessionEvent({ type: 'message', message: '输入缺少执行身份，已保留且暂停派发' });
+                return;
+            }
+            executionRegistrationInFlight = true;
+            void bootstrap.api.harnessRuntime(apiSession.sessionId, { taskId: managedLaunch.taskId, memberId: managedLaunch.memberId,
+                runtimeId: managedLaunch.runtimeId, executionId, action: isPiSpecialQueued(next) ? 'permit' : 'begin', localId: next.localId }).then(() => {
+                    executionReadyLocalId = next.localId;
+                }).catch((error: unknown) => {
+                    const code = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
+                    if (code === 'execution_busy' || code === 'control_unsettled') {
+                        const retry = setTimeout(() => pumpPromptQueue(), 1000); retry.unref?.();
+                    } else {
+                        piSession.configurationBlocked = true;
+                        queueControl?.markContextReset();
+                        piSession.sendSessionEvent({ type: 'message', message: '任务执行登记尚未确认，输入已保留' });
+                    }
+                }).finally(() => { executionRegistrationInFlight = false; if (executionReadyLocalId === next.localId) pumpPromptQueue(); });
+            return;
+        }
         const dequeued = promptQueue.dequeue();
         if (!dequeued) return;
         if (isPiSpecialQueued(dequeued)) {
@@ -576,12 +763,19 @@ export async function runPi(opts: {
                 })
                 .finally(() => {
                     piSpecialCommandInFlight = false;
+                    queueControl?.finishTurn();
                     activeCompact = null;
                     pumpPromptQueue();
                 });
             return;
         }
         setPromptCommandInFlight(true);
+        if (managedLaunch && !isPiSpecialQueued(dequeued)) {
+            activeManagedExecution = dequeued.mode?.executionId;
+            activeManagedLocalId = dequeued.localId;
+            lastAssistantResult = ''; assistantFailed = false;
+            if (activeManagedExecution) managedMembers?.activate(activeManagedExecution, dequeued.localId);
+        }
         activePromptLocalId = dequeued.localId;
         agentLifecycleStarted = false;
         const promptId = randomUUID();
@@ -594,6 +788,15 @@ export async function runPi(opts: {
     };
 
     transportEvents = wireTransportEvents(transport, piSession, pendingLocalIds, {
+        onExtensionStatus: (key, value) => {
+            if (key === 'anyharness-managed-policy' && value === '1') managedPolicyReady = true;
+            if (key === 'anyharness-model-refresh' && value) {
+                try {
+                    const response = JSON.parse(value) as { id?: unknown; success?: unknown };
+                    if (typeof response.id === 'string' && typeof response.success === 'boolean') catalogRefreshReplies.get(response.id)?.(response.success);
+                } catch { /* Malformed status never confirms a refresh. */ }
+            }
+        },
         onStartupFailure: failNativeStartup,
         conversationHistory,
         onReady: () => piSession.runWhenReady(pumpPromptQueue),
@@ -626,7 +829,9 @@ export async function runPi(opts: {
                 });
         },
         onAgentSettled: markPromptBoundarySettled,
+        onAssistantResult: (text, failed) => { if (text) lastAssistantResult = text; assistantFailed = failed; },
         onPromptRejected: (localId) => {
+            assistantFailed = true;
             const rejectedLocalId = localId ?? activePromptLocalId;
             if (rejectedLocalId) conversationHistory.rejectPendingEntry(rejectedLocalId);
             markPromptBoundarySettled();
@@ -648,6 +853,17 @@ export async function runPi(opts: {
     });
 
     steerDispatcher = new PiSteerDispatcher({
+        trackNativeConsumption: Boolean(queueControl),
+        onNativeSend: entry => {
+            if (!queueControl || !entry.localId) return;
+            pendingNativeSteers.set(entry.localId, entry);
+            promptQueue.reserveNative(entry);
+        },
+        onNativeRejected: entry => {
+            if (!queueControl || !entry.localId) return;
+            pendingNativeSteers.delete(entry.localId);
+            promptQueue.removeNative(entry.localId, false);
+        },
         session: piSession,
         transport,
         conversationHistory,
@@ -687,6 +903,7 @@ export async function runPi(opts: {
         if (!localId) {
             return { steered: false, error: 'localId is required' };
         }
+        if (piSession.configurationBlocked) return { steered: false, error: 'Review session configuration before steering' };
         if (preparingLocalIds.has(localId)) {
             const generation = piSession.currentStreamingGeneration;
             if (!piSession.isReady || generation === null) {
@@ -741,7 +958,9 @@ export async function runPi(opts: {
     // only handles model as a simple string. The hub sends model as
     // { provider, modelId } for Pi sessions.
 
-    apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.SetSessionConfig, async (rawPayload: unknown) => {
+    let configurationRequestsInFlight = 0;
+    let configurationConfirmed = true;
+    const setPiSessionConfiguration = async (rawPayload: unknown) => {
         piSession.assertNoHistoryTransaction('change session configuration');
         const parsed = SetSessionConfigPayloadSchema.safeParse(rawPayload);
         if (!parsed.success) {
@@ -761,13 +980,16 @@ export async function runPi(opts: {
             logger.debug(`[pi] SetSessionConfig model: ${JSON.stringify(modelValue)}`);
 
             if (modelValue === null) {
-                requestedModel = { modelId: null, provider: null };
+                throw new Error('Pi requires an explicit model; clearing a live model is unsupported');
             } else if (typeof modelValue === 'string') {
                 const trimmed = modelValue.trim();
                 if (!trimmed) throw new Error('Invalid model');
                 // Fallback: search cached models for provider
-                const cached = piSession.cachedPiModels.find(m => m.modelId === trimmed);
-                requestedModel = { modelId: trimmed, provider: cached?.provider ?? null };
+                const qualified = piSession.cachedPiModels.find(m => `${m.provider}/${m.modelId}` === trimmed);
+                const bare = piSession.cachedPiModels.filter(m => m.modelId === trimmed);
+                if (!qualified && bare.length > 1) throw new Error('Model ID is ambiguous; select its provider');
+                const cached = qualified ?? bare[0];
+                requestedModel = { modelId: cached?.modelId ?? trimmed, provider: cached?.provider ?? null };
             } else {
                 // { provider, modelId } form
                 requestedModel = { modelId: modelValue.modelId, provider: modelValue.provider };
@@ -787,66 +1009,121 @@ export async function runPi(opts: {
             }
         }
 
+        if (requestedModel && (!requestedModel.modelId || !requestedModel.provider)) {
+            throw new Error('Model cannot be applied yet: provider is not yet known');
+        }
+        if (managedLaunch && requestedModel && requestedModel.provider !== managedLaunch.snapshot.main.model.providerId) {
+            throw new Error('Changing the model connection requires a new managed runtime');
+        }
+        if (managedLaunch && (piSession.piIsStreaming || piSession.hasPromptInFlight)) {
+            throw new Error('Wait for the active turn to finish before changing task configuration');
+        }
+        // Close dispatch before waiting for the shared runtime lock. A queued
+        // prompt or steer must not run between the two native setters.
+        piSession.configurationBlocked = true;
+        configurationRequestsInFlight += 1;
+        piSession.updateMetadata(meta => ({ ...meta, runtimeConfiguration: { status: 'applying', observedAt: Date.now() } }));
         try {
-            return await piSession.runRuntimeMutation(async () => {
-                // Forward changes to Pi process — wait for Pi to confirm before
-                // committing to PiSession or reporting applied. The runtime mutation
-                // lock is shared with clone/fork/switch_session so a slow set_model
-                // can never finish against a temporary history branch.
-                if (requestedModel) {
-                    if (requestedModel.modelId && requestedModel.provider) {
-                        await sendPiRpcAndWait(piSession, transport, {
-                            type: 'set_model',
-                            provider: requestedModel.provider,
-                            modelId: requestedModel.modelId,
-                        });
-                        piSession.currentModel = requestedModel.modelId;
-                        piSession.currentProvider = requestedModel.provider;
-                    } else if (requestedModel.modelId && !requestedModel.provider) {
-                        // Provider is unknown until get_state/get_available_models resolve.
-                        // Committing now would persist piSelectedModel while Pi never received
-                        // set_model — contradicting the "await Pi confirmation" contract above.
-                        // Throw so the hub returns 409 and the web client can retry once the
-                        // provider is known.
-                        logger.debug('[pi] set_model suppressed: provider unknown until get_state');
-                        throw new Error('Model cannot be applied yet: provider is not yet known');
-                    } else if (requestedModel.modelId === null) {
-                        // Clearing the model needs no Pi RPC (nothing to confirm), so commit
-                        // immediately. This path is not reachable from the web Pi picker today.
-                        piSession.currentModel = null;
-                        piSession.currentProvider = null;
-                    }
-                }
-                if (requestedThinkingLevel !== undefined) {
-                    const level = requestedThinkingLevel ?? 'off';
-                    await sendPiRpcAndWait(piSession, transport, { type: 'set_thinking_level', level });
-                    piSession.currentThinkingLevel = requestedThinkingLevel;
-                }
+            const result = await piSession.runRuntimeMutation(async () => {
+                const result = await applyPiRuntimeConfiguration({
+                    ...(requestedModel ? { model: { provider: requestedModel.provider!, modelId: requestedModel.modelId! } } : {}),
+                    ...(requestedThinkingLevel !== undefined ? { effort: requestedThinkingLevel ?? 'off' } : {}),
+                }, command => sendPiRpcAndWait(piSession, transport, command));
+                piSession.currentModel = result.applied.model.modelId;
+                piSession.currentProvider = result.applied.model.provider;
+                piSession.currentThinkingLevel = result.applied.effort;
+                configurationConfirmed = result.status === 'applied';
+                piSession.updateMetadata(meta => ({
+                    ...meta, piSelectedModel: result.applied.model,
+                    // Missing capability stays unknown after a model change.
+                    piAvailableThinkingLevels: result.availableThinkingLevels,
+                    runtimeConfiguration: { status: result.status, observedAt: Date.now(), error: result.error },
+                    ...(managedLaunch && result.status === 'applied' ? { harnessDesiredConfiguration: result.applied } : {}),
+                    ...(managedLaunch && meta.harnessTask ? { harnessTask: { ...meta.harnessTask, ready: result.status === 'applied' } } : {}),
+                }));
                 piSession.pushKeepAlive();
-
-                // Return provider-qualified model so the hub persists piSelectedModel.
-                // A bare modelId string would make applySessionConfig clear the
-                // provider metadata (object check fails), defeating Fix #3.
-                const appliedModel = piSession.currentModel && piSession.currentProvider
-                    ? { provider: piSession.currentProvider, modelId: piSession.currentModel }
-                    : piSession.currentModel;
-
-                return {
-                    applied: {
-                        model: appliedModel,
-                        effort: piSession.currentThinkingLevel,
-                    },
-                };
+                return result;
             }, { poisonOnError: (error) => error instanceof PiRpcTimeoutError });
+            if (!await piSession.flushMetadata()) throw new Error('Configuration metadata acknowledgement pending');
+            return result;
         } catch (error) {
-            if (error instanceof PiRpcTimeoutError) {
-                failNativeStartup(new Error(`Pi configuration outcome is indeterminate: ${error.message}`));
-            }
+            configurationConfirmed = false;
+            piSession.updateMetadata(meta => ({ ...meta, runtimeConfiguration: { status: 'unknown', observedAt: Date.now() } }));
+            // A failed readback or timed-out setter leaves configuration unknown.
+            // Keep dispatch closed and stop this runtime rather than replay it.
+            failNativeStartup(new Error(`Pi configuration outcome is indeterminate: ${error instanceof Error ? error.message : String(error)}`));
             throw error;
+        } finally {
+            configurationRequestsInFlight -= 1;
+            piSession.configurationBlocked = configurationRequestsInFlight > 0 || !configurationConfirmed;
+            if (!piSession.configurationBlocked) pumpPromptQueue();
+        }
+    };
+    apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.SetSessionConfig, setPiSessionConfiguration);
+
+    const confirmationResults = new Map<string, { key: string; result: unknown }>();
+    apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.ConfirmPiConfiguration, async (raw: unknown) => {
+        const request = z.object({ operationId: z.string().uuid(), runtimeId: z.string().uuid(), observedAt: z.number(), action: z.enum(['observe', 'accept']) }).strict().parse(raw);
+        if (!managedLaunch || request.runtimeId !== managedLaunch.runtimeId) throw new Error('Runtime binding changed');
+        const key = JSON.stringify(request);
+        const previous = confirmationResults.get(request.operationId);
+        if (previous) {
+            if (previous.key !== key) throw new Error('Operation identity changed');
+            if (!await piSession.flushMetadata()) throw new Error('Configuration metadata acknowledgement pending');
+            return previous.result;
+        }
+        if (piSession.piIsStreaming || piSession.hasPromptInFlight || configurationRequestsInFlight) throw new Error('Configuration is busy');
+        piSession.configurationBlocked = true;
+        configurationRequestsInFlight += 1;
+        try {
+            const result = await piSession.runRuntimeMutation(async () => {
+                const before = apiSession.getMetadata();
+                if (!before) throw new Error('Configuration metadata missing');
+                if (before.runtimeConfiguration?.observedAt !== request.observedAt
+                    || (request.action === 'accept' && before.runtimeConfiguration?.status !== 'partial')) throw new Error('Configuration observation changed');
+                const expectedEffort = piSession.currentThinkingLevel;
+                const read = await applyPiRuntimeConfiguration({}, command => sendPiRpcAndWait(piSession, transport, command));
+                const same = before.piSelectedModel?.provider === read.applied.model.provider
+                    && before.piSelectedModel.modelId === read.applied.model.modelId && expectedEffort === read.applied.effort;
+                const confirmed = request.action === 'accept' && same;
+                configurationConfirmed = confirmed;
+                piSession.currentModel = read.applied.model.modelId;
+                piSession.currentProvider = read.applied.model.provider;
+                piSession.currentThinkingLevel = read.applied.effort;
+                const status = confirmed ? 'applied' as const : 'partial' as const;
+                piSession.updateMetadata(meta => ({ ...meta, piSelectedModel: read.applied.model,
+                    piAvailableThinkingLevels: read.availableThinkingLevels,
+                    runtimeConfiguration: { status, observedAt: Date.now() },
+                    ...(confirmed ? { harnessDesiredConfiguration: read.applied } : {}),
+                    ...(meta.harnessTask ? { harnessTask: { ...meta.harnessTask, ready: confirmed } } : {}) }));
+                piSession.pushKeepAlive();
+                return { ...read, status };
+            }, { poisonOnError: error => error instanceof PiRpcTimeoutError });
+            confirmationResults.set(request.operationId, { key, result });
+            if (!await piSession.flushMetadata()) throw new Error('Configuration metadata acknowledgement pending');
+            return result;
+        } finally {
+            configurationRequestsInFlight -= 1;
+            piSession.configurationBlocked = configurationRequestsInFlight > 0 || !configurationConfirmed;
+            if (!piSession.configurationBlocked) pumpPromptQueue();
         }
     });
 
     // --- Pi model discovery RPC ---
+    apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.RefreshPiModelCatalog, async (input: { connectionId?: string }) => {
+        if (!managedLaunch || input.connectionId !== managedLaunch.snapshot.main.model.connectionId) return { status: 'unsupported' };
+        catalogRefreshRequested = true;
+        catalogRefreshFailed = false;
+        piSession.catalogBlocked = true;
+        piSession.updateMetadata(meta => ({ ...meta, piCatalogRefreshPending: true }));
+        if (catalogRefreshInFlight || piSession.piIsStreaming || promptCommandInFlight || abortInFlight || piSpecialCommandInFlight
+            || !piSession.isReady || piSession.isHistoryTransactionActive) return { status: 'pending_until_readback' };
+        catalogRefreshInFlight = true;
+        catalogRefreshRequested = false;
+        try { await refreshManagedCatalog(); return { status: 'refreshed' }; }
+        catch { catalogRefreshFailed = true; return { status: 'failed' }; }
+        finally { catalogRefreshInFlight = false; pumpPromptQueue(); }
+    });
     apiSession.rpcHandlerManager.registerHandler<Record<string, never>, ListPiModelsResponse>(
         RPC_METHODS.ListPiModels,
         async () => {
@@ -979,6 +1256,11 @@ export async function runPi(opts: {
                     return;
                 }
                 try {
+                    if (managedLaunch) {
+                        const result = await setPiSessionConfiguration({ model: { provider: match.provider, modelId: match.modelId } });
+                        sendEvent(result.status === 'applied' ? `Model switched to ${command.modelId}` : 'Model configuration needs review; queued input retained');
+                        return;
+                    }
                     await piSession.runRuntimeMutation(async () => {
                         await sendPiRpcAndWait(piSession, transport, {
                             type: 'set_model',
@@ -1106,17 +1388,19 @@ export async function runPi(opts: {
 
     // Preparation reads image files asynchronously. A single promise chain keeps
     // attachment completion order identical to user-message arrival order.
-    apiSession.onUserMessage((message, localId) => {
+    apiSession.onUserMessage((message, localId, delivery) => {
         const deliveryMode = message.meta?.deliveryMode ?? 'queue';
         // Reserve message order and, for native steering, the exact turn before
         // attachment preparation or a runtime-lock wait can yield execution.
         const outboundSequence = nextOutboundSequence++;
+        if (queueControl) promptQueue.reserve(localId, outboundSequence, delivery?.queueMode, delivery?.queueHeld);
         const targetStreamingGeneration = deliveryMode === 'steer'
             ? piSession.currentStreamingGeneration
             : null;
         if (localId) preparingLocalIds.add(localId);
         preparationChain = preparationChain.then(async () => {
             if (localId && cancelledWhilePreparing.delete(localId)) {
+                promptQueue.cancelByLocalId(localId);
                 preparingLocalIds.delete(localId);
                 return;
             }
@@ -1132,6 +1416,7 @@ export async function runPi(opts: {
             // Discovery can take an RPC round-trip; a cancel acknowledged during
             // that window must still win over the command.
             if (localId && cancelledWhilePreparing.delete(localId)) {
+                promptQueue.cancelByLocalId(localId);
                 preparingLocalIds.delete(localId);
                 return;
             }
@@ -1170,12 +1455,13 @@ export async function runPi(opts: {
             );
             if (localId) {
                 preparingLocalIds.delete(localId);
-                if (cancelledWhilePreparing.delete(localId)) return;
+                if (cancelledWhilePreparing.delete(localId)) { promptQueue.cancelByLocalId(localId); return; }
             }
             for (const imageReadError of prepared.imageReadErrors) {
                 piSession.sendSessionEvent({ type: 'message', message: imageReadError });
             }
             if (!prepared.message.trim() && prepared.images.length === 0) {
+                if (localId) promptQueue.cancelByLocalId(localId);
                 // An image-only prompt can lose every image during asynchronous
                 // preparation. Never issue an empty Pi prompt; resolve the HAPI
                 // queue row so QueuedMessagesBar cannot remain stuck forever.
@@ -1188,6 +1474,18 @@ export async function runPi(opts: {
                 outboundSequence,
                 ...(localId ? { localId } : {}),
             };
+            if (queueControl) {
+                // Complete the reservation before attempting promotion. Its
+                // held flag may have changed while attachments were prepared.
+                promptQueue.enqueue(entry);
+                if (localId && (deliveryMode === 'steer' || steerPendingWhilePreparing.has(localId))) {
+                    const promoted = promptQueue.removeByLocalId(localId);
+                    if (promoted && !isPiSpecialQueued(promoted)) steerDispatcher?.enqueue({ ...promoted,
+                        targetStreamingGeneration: steerPendingWhilePreparing.get(localId) ?? targetStreamingGeneration });
+                }
+                pumpPromptQueue();
+                return;
+            }
             if (deliveryMode === 'steer') {
                 steerDispatcher?.enqueue({ ...entry, targetStreamingGeneration });
             } else if (localId && steerPendingWhilePreparing.has(localId)) {
@@ -1204,6 +1502,7 @@ export async function runPi(opts: {
         }).catch((error: unknown) => {
             const wasCancelled = localId ? cancelledWhilePreparing.delete(localId) : false;
             if (localId) preparingLocalIds.delete(localId);
+            if (localId) promptQueue.cancelByLocalId(localId);
             const detail = error instanceof Error ? error.message : String(error);
             piSession.sendSessionEvent({ type: 'message', message: `Failed to prepare Pi prompt: ${detail}` });
             if (localId && !wasCancelled) {
@@ -1227,6 +1526,7 @@ export async function runPi(opts: {
     apiSession.onCancelQueuedMessage((localId) => {
         if (preparingLocalIds.has(localId)) {
             cancelledWhilePreparing.add(localId);
+            promptQueue.cancelByLocalId(localId);
             return true;
         }
         return promptQueue.cancelByLocalId(localId) || steerDispatcher?.cancelByLocalId(localId) === true;
@@ -1236,7 +1536,7 @@ export async function runPi(opts: {
     // Only cancel the current turn, keep session alive for next prompt.
     // Pi's `abort` command cancels the active turn but the process stays in RPC mode.
     let abortPromise: Promise<{ success: true }> | null = null;
-    apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
+    const abortPi = async () => {
         if (abortPromise) return await abortPromise;
         // /compact owns the runtime-mutation lease for up to
         // PI_COMPACT_TIMEOUT_MS (120s), far beyond the 25s abort deadline —
@@ -1414,12 +1714,54 @@ export async function runPi(opts: {
             // the runtime mutex. The no-work fast path reaches only this hook.
             if (!streamingInvalidatedUnderLock) piSession.updateThinkingState(false);
             setPromptCommandInFlight(false);
+            queueControl?.finishTurn();
             abortInFlight = false;
             pumpPromptQueue();
             return result;
         }).finally(() => { abortPromise = null; });
         return await abortPromise;
+    };
+    apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
+        if (!queueControl) return abortPi();
+        await queueControl.stop(stopManagedPi);
+        return { success: true };
     });
+    if (queueControl) {
+        apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.QueueSnapshot, input => {
+            if ((input as { stage?: string })?.stage === 'prepare') managedMembers?.pause();
+            const snapshot = queueControl.sync(input);
+            if ((input as { stage?: string })?.stage === 'commit' && activeManagedExecution && !abortInFlight) managedMembers?.resume();
+            pumpPromptQueue();
+            return snapshot;
+        });
+        apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.QueueControl, input => queueControl.apply(input, stopManagedPi));
+    }
+
+    async function stopManagedPi(): Promise<void> {
+        managedMembers?.pause();
+        await abortPi();
+        activeManagedExecution = undefined;
+        activeManagedLocalId = undefined;
+        executionReadyLocalId = undefined;
+        managedMembers?.clear();
+        try {
+            await piSession.runRuntimeMutation(() => freezePiNativeSteers({
+                rpc: command => sendPiRpcAndWait(piSession, transport, command),
+                synchronizeHistory: () => conversationHistory.syncEntries(),
+                pending: () => [...pendingNativeSteers.values()],
+                retain: entry => {
+                    pendingNativeSteers.delete(entry.localId!);
+                    promptQueue.removeNative(entry.localId!, false);
+                    conversationHistory.rejectPendingEntry(entry.localId);
+                    promptQueue.enqueue({ ...entry, held: true });
+                },
+            }));
+        } catch (error) {
+            queueControl?.markContextReset();
+            failNativeStartup(new Error('Pi native queue could not be reconciled; retained input requires confirmation'));
+            throw error;
+        }
+    }
 
     // --- Switch handler ---
     // Unlike Claude/Codex (which use BaseLocalLauncher's restart loop), Pi runs
@@ -1441,7 +1783,7 @@ export async function runPi(opts: {
     // worse. markReady is idempotent, so a real get_state that lands first wins.
     const readyFallback = setTimeout(() => {
         if (piSession.isReady) return;
-        if (piSession.expectedNativeSessionId) {
+        if (piSession.expectedNativeSessionId || managedLaunch) {
             failNativeStartup(new Error(`Pi native resume did not become ready within ${PI_READY_FALLBACK_MS}ms`));
         } else {
             logger.debug('[pi] get_state ready signal not seen within grace — establishing history baseline before draining buffered messages');

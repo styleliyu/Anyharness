@@ -148,7 +148,7 @@ class TokenAuthenticator(
                 return null
             }
             rejectedAccessToken = null
-            credentialStore.set(credentials.copy(jwt = auth.token, jwtObtainedAtMs = nowMs()))
+            credentialStore.set(credentials.copy(accessToken = auth.deviceAccessToken ?: credentials.accessToken, jwt = auth.token, jwtObtainedAtMs = nowMs()))
             cachedJwt = auth.token
             return auth.token
         }

@@ -33,6 +33,31 @@ import okio.Buffer
 /** Request/response shapes of [HapiApi] against MockWebServer. */
 class HapiApiTest {
 
+    @Test fun `queue control preserves operation and runtime while 202 remains unconfirmed`() = runBlocking {
+        server.enqueue(ok("""{"queueControl":{"revision":8,"policy":"held","phase":"unknown","runtimeId":"runtime-1","turnId":"turn-1","operationId":"op-1","action":"stop"}}""").setResponseCode(202))
+        val response = session.api.controlQueue("s1", app.hapi.protocol.wire.QueueControlRequest("stop", "op-1", 7, "runtime-1", "turn-1"))
+        assertEquals(false, response.queueControl.settled)
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/queue-control", request.path)
+        assertEquals("POST", request.method)
+        val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals("op-1", body["operationId"]?.jsonPrimitive?.content)
+        assertEquals("runtime-1", body["expectedRuntimeId"]?.jsonPrimitive?.content)
+        assertEquals("7", body["expectedRevision"]?.jsonPrimitive?.content)
+        assertEquals("turn-1", body["expectedTurnId"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun `DSH machine catalog includes directory and session catalog uses its session`() = runBlocking {
+        val body = """{"success":true,"availableModels":[{"modelId":"real-model","name":"Real model"}],"currentModelId":"real-model"}"""
+        server.enqueue(ok(body)); server.enqueue(ok(body))
+        assertEquals("real-model", session.api.getMachineDshModels("m1", "D:/My repo").availableModels?.single()?.modelId)
+        val request = server.takeRequest()
+        assertEquals("/api/machines/m1/dsh-models", request.requestUrl?.encodedPath)
+        assertEquals("D:/My repo", request.requestUrl?.queryParameter("cwd"))
+        assertEquals("real-model", session.api.getDshModels("s1").currentModelId)
+        assertEquals("/api/sessions/s1/dsh-models", server.takeRequest().path)
+    }
+
     private lateinit var server: MockWebServer
     private lateinit var session: HubSession
     private val jwt = fakeJwt(expSeconds = 4_000_000_000)

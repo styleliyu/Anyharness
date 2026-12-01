@@ -9,6 +9,7 @@ import type { VisibilityTracker } from '../../visibility/visibilityTracker'
 import type { WebAppEnv } from '../middleware/auth'
 import { compressSseResponse } from '../sseCompression'
 import { requireSession } from './guards'
+import type { Store } from '../../store'
 
 function parseOptionalId(value: string | undefined): string | null {
     if (!value) {
@@ -36,7 +37,8 @@ const visibilitySchema = z.object({
 export function createEventsRoutes(
     getSseManager: () => SSEManager | null,
     getSyncEngine: () => SyncEngine | null,
-    getVisibilityTracker: () => VisibilityTracker | null
+    getVisibilityTracker: () => VisibilityTracker | null,
+    store?: Store
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -85,6 +87,14 @@ export function createEventsRoutes(
         }
 
         const response = streamSSE(c, async (stream) => {
+            const deviceId = c.get('deviceId')
+            const unsubscribeRevocation = store?.accessDevices.onRevoked((owner, id) => {
+                if (owner === namespace && id === deviceId) stream.abort()
+            })
+            stream.onAbort(() => unsubscribeRevocation?.())
+            if (deviceId && store && !store.accessDevices.valid(namespace, deviceId, c.get('deviceVersion') ?? -1)) {
+                unsubscribeRevocation?.(); stream.abort(); return
+            }
             // Reconnects supply the last SSE id they saw; when the manager
             // still has everything after it, the missed events are replayed
             // here and the client skips its REST resync (`resume: 'ok'`).
@@ -138,6 +148,7 @@ export function createEventsRoutes(
                     stream.onAbort(done)
                 })
             } finally {
+                unsubscribeRevocation?.()
                 manager.unsubscribe(subscriptionId)
             }
         })

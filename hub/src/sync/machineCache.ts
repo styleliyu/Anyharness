@@ -154,7 +154,7 @@ export class MachineCache {
             ))
             return {
                 ...data,
-                workspaceRoots: workspaceRoots.length > 0 ? workspaceRoots : undefined
+                workspaceRoots: workspaceRoots.length > 0 || data.workspaceAccess === 'scoped' ? workspaceRoots : undefined
             }
         })()
 

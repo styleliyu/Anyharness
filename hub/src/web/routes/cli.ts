@@ -7,6 +7,8 @@ import {
     CursorMigrateToAcpRequestSchema,
     PROTOCOL_VERSION
 } from '@hapi/protocol'
+import { HarnessRuntimeRequestSchema } from '@hapi/protocol'
+import { HarnessStoreError } from '../../store/harnessStore'
 import { getConfiguration } from '../../configuration'
 import { readSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { constantTimeEquals } from '../../utils/crypto'
@@ -90,6 +92,18 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
 
         c.set('namespace', parsedToken.namespace)
         return await next()
+    })
+
+    app.post('/sessions/:id/harness-runtime', async c => {
+        const engine = getSyncEngine()
+        if (!engine) return c.json({ error: 'Not ready' }, 503)
+        const body = HarnessRuntimeRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!body.success) return c.json({ error: 'Invalid runtime request' }, 400)
+        try { return c.json(await engine.harnessRuntime(c.req.param('id'), c.get('namespace'), body.data)) }
+        catch (error) {
+            if (error instanceof HarnessStoreError) return c.json({ error: error.code }, error.code === 'not_found' ? 404 : 409)
+            return c.json({ error: 'Runtime request unconfirmed' }, 409)
+        }
     })
 
     app.post('/sessions', async (c) => {
@@ -294,6 +308,7 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
         // emit channel for scheduled rows.
         const messages = engine.getDeliverableMessagesAfter(resolved.sessionId, {
             afterSeq: parsed.data.afterSeq,
+            ...(c.req.query('runtimeId') ? { runtimeId: c.req.query('runtimeId') } : {}),
             limit,
             now: Date.now()
         })

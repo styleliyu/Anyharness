@@ -94,6 +94,7 @@ export function buildMachineMetadata(options?: {
         happyHomeDir: configuration.happyHomeDir,
         happyLibDir: runtimePath(),
         workspaceRoots: options?.workspaceRoots,
+        ...(options?.asRunner ? { workspaceAccess: process.env.HAPI_WORKSPACE_ACCESS === 'scoped' ? 'scoped' as const : 'unrestricted' as const } : {}),
     }
     if (!options?.asRunner) {
         return base

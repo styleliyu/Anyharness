@@ -35,6 +35,7 @@ data class MachineMetadata(
     val happyHomeDir: String? = null,
     val happyLibDir: String? = null,
     val workspaceRoots: List<String>? = null,
+    val workspaceAccess: String? = null,
     /** Machine-scoped RPC capability ids this runner registers. */
     val capabilities: List<String>? = null,
     @Serializable(with = LenientEpochMs::class)
