@@ -22,11 +22,13 @@ function isSubpath(root, target) {
 }
 class Controller {
     constructor(home, backend, resources = path.join(__dirname, '..', '.runtime', 'distribution')) {
-        this.resources = resources; this.home = home; this.backend = backend; this.config = loadConfig(home);
+        const pruned = [];
+        this.resources = resources; this.home = home; this.backend = backend; this.config = loadConfig(home, pruned);
         this.managerToken = require('node:crypto').randomBytes(32).toString('hex');
         this.hub = null; this.runner = null; this.origin = ''; this.publicUrl = ''; this.token = ensureToken(home);
         this.phase = 'stopped'; this.error = ''; this.logs = []; this.jwt = ''; this.busy = false; this.reloadingRunner = false; this.startedAt = null;
         this.endpointProbe = null;
+        if (pruned.length) this.log(`已自动忽略不存在的历史路径：${pruned.join('、')}`);
         this.port = readJson(path.join(home, 'connection.json'), {}).port;
         if (this.port !== undefined && (!Number.isInteger(this.port) || this.port < 1024 || this.port > 65535)) throw new Error('持久连接端口无效');
     }

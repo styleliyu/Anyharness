@@ -25,26 +25,58 @@ function writeJson(file, value) {
     fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
     fs.renameSync(temporary, file);
 }
-function validateConfig(input) {
+function validateConfig(input, options = {}) {
+    const pruneMissing = options.pruneMissing === true;
+    const pruned = options.pruned;
     if (!input || typeof input !== 'object' || !Array.isArray(input.projects)) throw new Error('项目配置无效');
-    const projects = [...new Set(input.projects.map(p => {
-        if (typeof p !== 'string' || !path.isAbsolute(p) || !fs.statSync(p).isDirectory()) throw new Error('请选择存在的项目目录');
-        return fs.realpathSync(p);
-    }))];
+    const resolveDirs = (list, errorMessage) => {
+        const result = [];
+        for (const p of list) {
+            if (typeof p !== 'string' || !path.isAbsolute(p)) {
+                if (pruneMissing) { pruned?.push(String(p)); continue; }
+                throw new Error(errorMessage);
+            }
+            try {
+                if (!fs.statSync(p).isDirectory()) throw new Error(errorMessage);
+                result.push(fs.realpathSync(p));
+            } catch {
+                if (pruneMissing) { pruned?.push(p); continue; }
+                throw new Error(errorMessage);
+            }
+        }
+        return [...new Set(result)];
+    };
+    const projects = resolveDirs(input.projects, '请选择存在的项目目录');
     const agents = {};
-    const workspaceRoots = [...new Set((input.workspaceRoots ?? projects).map(p => {
-        if (typeof p !== 'string' || !path.isAbsolute(p) || !fs.statSync(p).isDirectory()) throw new Error('请选择存在的开放目录');
-        return fs.realpathSync(p);
-    }))];
+    const workspaceRoots = resolveDirs(input.workspaceRoots ?? projects, '请选择存在的开放目录');
     for (const [id, value] of Object.entries(input.agents ?? {})) {
-        if (!AGENTS[id] || !value || typeof value !== 'object') throw new Error('Agent 配置无效');
-        const executable = String(value.executable ?? '').trim();
-        if (executable && (!path.isAbsolute(executable) || !fs.statSync(executable).isFile())) throw new Error(`${AGENTS[id].label} 程序不存在`);
+        if (!AGENTS[id] || !value || typeof value !== 'object') {
+            if (pruneMissing) { pruned?.push(`agent:${id}`); continue; }
+            throw new Error('Agent 配置无效');
+        }
+        let executable = String(value.executable ?? '').trim();
+        if (executable) {
+            let validExec = false;
+            try { validExec = path.isAbsolute(executable) && fs.statSync(executable).isFile(); } catch { validExec = false; }
+            if (!validExec) {
+                if (pruneMissing) { pruned?.push(`${id}:${executable}`); executable = ''; }
+                else throw new Error(`${AGENTS[id].label} 程序不存在`);
+            }
+        }
         const args = value.args ?? [];
         if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw new Error('参数应为字符串数组');
-        const entrypoint = value.entrypoint;
-        if (entrypoint !== undefined && (id !== 'pi' || typeof entrypoint !== 'string' || !path.isAbsolute(entrypoint) || !fs.statSync(entrypoint).isFile())) throw new Error('Pi CLI 入口必须是存在的绝对文件路径');
-        agents[id] = { executable, args, ...(entrypoint ? { launchKind: 'node-entry', entrypoint } : {}) };
+        let entrypoint = value.entrypoint;
+        if (entrypoint !== undefined) {
+            let validEntry = false;
+            try { validEntry = id === 'pi' && typeof entrypoint === 'string' && path.isAbsolute(entrypoint) && fs.statSync(entrypoint).isFile(); } catch { validEntry = false; }
+            if (!validEntry) {
+                if (pruneMissing) { pruned?.push(`${id}:${entrypoint}`); entrypoint = undefined; }
+                else throw new Error('Pi CLI 入口必须是存在的绝对文件路径');
+            }
+        }
+        if (executable || args.length || entrypoint) {
+            agents[id] = { executable, args, ...(entrypoint ? { launchKind: 'node-entry', entrypoint } : {}) };
+        }
     }
     const publicUrl = String(input.publicUrl ?? '').trim().replace(/\/$/, '');
     if (publicUrl) {
@@ -53,10 +85,16 @@ function validateConfig(input) {
     }
     return { projects, workspaceRoots, projectMigrationComplete: input.projectMigrationComplete === true, agents, relay: input.relay !== false, relayForceTcp: input.relayForceTcp !== false, publicUrl, startOnLogin: input.startOnLogin === true };
 }
-function loadConfig(home) {
+function loadConfig(home, pruned = null) {
     const file = path.join(home, 'desktop.json');
     const value = readJson(file, null);
-    return value ? validateConfig(value) : { projects: [], workspaceRoots: [], projectMigrationComplete: false, agents: {}, relay: true, relayForceTcp: true, publicUrl: '', startOnLogin: false };
+    if (!value) return { projects: [], workspaceRoots: [], projectMigrationComplete: false, agents: {}, relay: true, relayForceTcp: true, publicUrl: '', startOnLogin: false };
+    const removed = Array.isArray(pruned) ? pruned : [];
+    const config = validateConfig(value, { pruneMissing: true, pruned: removed });
+    if (removed.length) {
+        try { writeJson(file, config); } catch { /* non-fatal if home is read-only */ }
+    }
+    return config;
 }
 function ensureToken(home) {
     const file = path.join(home, 'hub', 'settings.json');

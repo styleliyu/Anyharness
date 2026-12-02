@@ -305,4 +305,28 @@ describe('persistent desktop configuration', () => {
             expect(js).not.toContain(forbidden);
         }
     });
+
+    test('prunes deleted historical workspaceRoots and missing agent binaries on startup instead of crashing', () => {
+        const home = temporary();
+        const existingDir = temporary();
+        const deletedDir = path.join(home, 'deleted-project');
+        const deletedBin = path.join(home, 'missing-agent.exe');
+        writeJson(path.join(home, 'desktop.json'), {
+            projects: [],
+            workspaceRoots: [existingDir, deletedDir],
+            projectMigrationComplete: true,
+            agents: { agy: { executable: deletedBin, args: [] } },
+            relay: true,
+            relayForceTcp: true,
+            publicUrl: '',
+            startOnLogin: false
+        });
+
+        const controller = new Controller(home, 'hapi.exe');
+        expect(controller.config.workspaceRoots).toEqual([fs.realpathSync(existingDir)]);
+        expect(controller.config.agents.agy).toBeUndefined();
+        expect(controller.snapshot().logs.some(line => line.includes(deletedDir))).toBe(true);
+        // Persisted desktop.json is cleaned automatically
+        expect(loadConfig(home).workspaceRoots).toEqual([fs.realpathSync(existingDir)]);
+    });
 });
