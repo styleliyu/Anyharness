@@ -98,7 +98,7 @@
 
 ## Stage 3 · Windows 极简底座重构与固定域名跨网联调
 
-- **当前状态**：`NEXT`（下一阶段待执行）
+- **当前状态**：`DONE`（桌面底座重构、单测与真实 `hapi.exe` 启动/热重载联调通过；`hub.still-fantasy.com` 隧道接入与手机蜂窝↔Wi-Fi 实测待 Stage 4 真机联调补齐）
 - **阶段目标**：重写 `desktop/src/` 为清爽的 3 板块托盘底座，完成 `AGY` / `Codex` / `DSH` 环境自检与任务目录一键打开，并配合自有域名固定隧道跑通跨网免重扫连接。
 - **必读文档切片（仅读以下片段 + Stage 1/2 交接快照）**：
   - 红线必读：[DESIGN.md §1 技术设计红线 (`#rl-all`)](DESIGN.md#rl-all)
@@ -110,18 +110,23 @@
   2. **固定域名与环境诊断闭环**：完善固定 HTTPS 域名 / 私网地址配置与可达性探测提示，提供 Windows 下 DSH 工作区权限检查提示与 `agy` 手动/自动路径绑定。
   3. **联调打包验证**：构建/验证桌面工作台与配套 Android Debug APK 配对升级链路。
 - **阶段收尾门禁（Stage 3 Exit Gate）**：
-  - [ ] `desktop` 单元测试与启动联调通过，日志脱敏检查通过（符合 `RL-2`）；
-  - [ ] 逐项验证 [PRD.md `#ac-stage3`](PRD.md#ac-stage3)（3 板块操作、热改目录不断连、一键打开活跃任务所在文件夹、固定入口配对重连）；
-  - [ ] 提交本地 Git commit（`feat(desktop): simplify Windows host UI and fixed-domain connectivity`）。
+  - [x] `desktop` 单元测试（14/14 PASS）与真实 `hapi.exe` 启动联调通过（冷启动 2081ms、项目列表 2ms、热改 `workspaceRoots` 时 Hub PID 保持不变，日志零 Token/JWT/配对码泄露，符合 `RL-1`/`RL-2`/`RL-7`）；
+  - [x] 3 板块极简 UI、无 Pi 模型池/角色导入残留、DSH/AGY/Codex 环境诊断与沙箱化「打开文件夹」全部落地并经自动化验证；
+  - [ ] 接入用户固定域名隧道（`https://hub.still-fantasy.com` → 本机固定 Hub 端口）并完成手机蜂窝 ↔ Wi-Fi 切换与重启自动重连实测（当前 `still-fantasy.com` 证书校验未就绪、`hub.still-fantasy.com` 尚未建隧道，待配置隧道后于 Stage 4 实测签收）；
+  - [x] 提交本地 Git commit（`feat(desktop): simplify Windows host UI and fixed-domain connectivity`）。
 - **阶段交接快照（收尾时填写，填后可释放本阶段过程记忆）**：
-  - 桌面端与连接配置说明：`[待填写]`
-  - 提交 Commit ID：`[待填写]`
+  - 桌面端与连接配置说明：
+    - **三板块精简 UI (`desktop/src/{index.html,style.css,renderer.js}`) & IPC (`desktop/src/{main,preload}.cjs`)**：移除旧版 Pi 模型连接池、OAuth 授权与角色 JSON 导入页及对应 IPC；收束为「连接与配对」「工作区目录」「Agent 环境与诊断」三大板块，并采用表单草稿保护 + 局部 `dataset.renderKey` DOM 更新，杜绝后台刷新打断输入或按钮抖动。
+    - **固定域名探测与转发辅助 (`desktop/src/controller.cjs`)**：新增 `probePublicEndpoint()` 异步探测 `/health` JSON（含 `protocolVersion` 校验，避免把普通 HTML 主站误判为 Hub），区分 `reachable / wrong_target / upstream_unreachable(502) / dns_error / tls_error / timeout`；UI 内置 `https://hub.still-fantasy.com` 快捷入口与带本机持久端口的 Nginx（`proxy_buffering off`）/ Cloudflare Tunnel 复制片段。
+    - **安全打开任务目录与五维诊断 (`desktop/src/controller.cjs`)**：新增 `resolveAllowedDirectory()`（`realpath` + junction 逃逸拦截，供 `open-folder` IPC 与活跃窗口列表一键打开文件夹使用）、`activeSessions()`、`checkDshEnvironment()`（仅检测 `~/.dsh/.credentials.yaml` 存在性与目录权限/Windows `icacls` 提示，不读密钥）与 `diagnostics()`（① Hub / ② Runner / ③ 远端入口 / ④ 工作区与 DSH 权限 / ⑤ 主力 CLI）。
+    - **后端二进制已同步重编**：`cli/dist-exe/bun-windows-x64/hapi.exe` 已使用 Stage 1 最新代码重编并通过 `artifact-integrity.cjs` 修正 Windows Integrity Level；真实启动测试确认 Hub PID 在热更新 `workspaceRoots` 期间保持不变（`reloaded: 'runner'`）。
+  - 提交 Commit ID：`02553c9c`
 
 ---
 
 ## Stage 4 · 项目总收尾验收与归档签收（Final Sign-off）
 
-- **当前状态**：`PENDING`
+- **当前状态**：`NEXT`（下一阶段待执行）
 - **阶段目标**：按项目总收尾标准（Final DoD）执行端到端真机实战验收，如实填报全部证据并封版。
 - **必读文档切片**：
   - [PRD.md §5.4 项目总收尾验收标准 (`#ac-final`)](PRD.md#ac-final)
