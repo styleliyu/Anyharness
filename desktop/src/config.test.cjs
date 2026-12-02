@@ -198,4 +198,111 @@ describe('persistent desktop configuration', () => {
         expect(byId.dsh).toMatchObject({ found: true, primary: true, executable: dshPath });
         expect(byId.pi.primary).toBe(false);
     });
+
+    test('enforces RL-1 workspaceRoots realpath sandbox on open-folder including junction escape', () => {
+        const home = temporary();
+        const allowedRoot = temporary();
+        const nested = path.join(allowedRoot, 'sub', 'repo');
+        const outside = temporary();
+        fs.mkdirSync(nested, { recursive: true });
+
+        const controller = new Controller(home, 'hapi.exe');
+        controller.save({ projects: [], workspaceRoots: [allowedRoot], agents: {}, relay: false });
+
+        expect(controller.resolveAllowedDirectory(allowedRoot)).toBe(fs.realpathSync(allowedRoot));
+        expect(controller.resolveAllowedDirectory(nested)).toBe(fs.realpathSync(nested));
+        expect(() => controller.resolveAllowedDirectory(outside)).toThrow(/工作区范围/);
+        expect(() => controller.resolveAllowedDirectory(path.join(allowedRoot, '..', path.basename(outside)))).toThrow(/工作区范围/);
+
+        // Symlink / junction escape test inside allowed root pointing outside
+        const linkPath = path.join(allowedRoot, 'escape-link');
+        fs.symlinkSync(outside, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+        expect(() => controller.resolveAllowedDirectory(linkPath)).toThrow(/工作区范围/);
+    });
+
+    test('probes fixed HTTPS domain /health with layered NFR-5.1 attribution and never mistakes HTML site for Hub', async () => {
+        const home = temporary();
+        const controller = new Controller(home, 'hapi.exe');
+        controller.port = 45678;
+        controller.phase = 'running';
+        controller.publicUrl = 'https://hub.still-fantasy.com';
+        controller.config.publicUrl = 'https://hub.still-fantasy.com';
+
+        const okResult = await controller.probePublicEndpoint('https://hub.still-fantasy.com', async (url) => {
+            expect(url).toBe('https://hub.still-fantasy.com/health');
+            return {
+                ok: true,
+                status: 200,
+                headers: { get: () => 'application/json; charset=utf-8' },
+                json: async () => ({ status: 'ok', protocolVersion: 1 })
+            };
+        });
+        expect(okResult).toMatchObject({ ok: true, state: 'reachable', protocolVersion: 1 });
+        expect(controller.snapshot().linkState).toBe('ready');
+
+        // Plain HTML homepage (e.g., main site) must be classified as wrong_target
+        const htmlResult = await controller.probePublicEndpoint('https://still-fantasy.com', async () => ({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'text/html; charset=utf-8' },
+            json: async () => { throw new Error('not json'); }
+        }));
+        expect(htmlResult).toMatchObject({ ok: false, state: 'wrong_target' });
+        expect(htmlResult.hint).toContain('hub.still-fantasy.com');
+
+        // 502 from reverse proxy -> upstream_unreachable mentioning local port
+        const badGateway = await controller.probePublicEndpoint('https://hub.still-fantasy.com', async () => ({
+            ok: false,
+            status: 502,
+            headers: { get: () => 'text/plain' }
+        }));
+        expect(badGateway).toMatchObject({ ok: false, state: 'upstream_unreachable', status: 502 });
+        expect(badGateway.hint).toContain('127.0.0.1:45678');
+        expect(controller.snapshot().linkState).toBe('unreachable');
+
+        // DNS failure
+        const dnsErr = await controller.probePublicEndpoint('https://hub.still-fantasy.com', async () => {
+            const err = new Error('getaddrinfo ENOTFOUND');
+            err.cause = { code: 'ENOTFOUND' };
+            throw err;
+        });
+        expect(dnsErr).toMatchObject({ ok: false, state: 'dns_error' });
+
+        // Rejects non-HTTPS
+        const invalid = await controller.probePublicEndpoint('http://still-fantasy.com');
+        expect(invalid).toMatchObject({ ok: false, state: 'invalid_url' });
+    });
+
+    test('redacts pairing codes in logs (RL-2) and provides 5-category diagnostics without reading credentials', async () => {
+        const home = temporary();
+        const fakeUserHome = temporary();
+        const root = temporary();
+        const credDir = path.join(fakeUserHome, '.dsh');
+        fs.mkdirSync(credDir, { recursive: true });
+        fs.writeFileSync(path.join(credDir, '.credentials.yaml'), 'api_key: super-secret-dsh-key-9999\n');
+
+        const controller = new Controller(home, 'hapi.exe');
+        controller.save({ projects: [], workspaceRoots: [root], agents: {}, relay: false });
+        controller.log('hapicompanion://bind?hub=https://hub.still-fantasy.com&code=one-time-pair-code-xyz');
+        const snap = JSON.stringify(controller.snapshot());
+        expect(snap).not.toContain('one-time-pair-code-xyz');
+
+        const dshCheck = controller.checkDshEnvironment({ home: fakeUserHome, platform: 'win32' });
+        expect(dshCheck.credentialsFound).toBe(true);
+        expect(dshCheck.ok).toBe(true);
+        expect(JSON.stringify(dshCheck)).not.toContain('super-secret-dsh-key-9999');
+
+        const diag = await controller.diagnostics();
+        expect(diag.items.map(i => i.id)).toEqual(['hub', 'runner', 'remote', 'workspace', 'agents']);
+    });
+
+    test('desktop UI stays streamlined to 3 panels with zero Pi model pool or role import remnants', () => {
+        const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+        const js = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+        const navMatches = [...html.matchAll(/data-page="([^"]+)"/g)].map(m => m[1]);
+        expect(navMatches).toEqual(['connect', 'workspaces', 'agents']);
+        for (const forbidden of ['model-import', 'role-import', 'model-services', 'prepared-pi', 'auth-sessions']) {
+            expect(js).not.toContain(forbidden);
+        }
+    });
 });

@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { discoverAgents } = require('./discovery.cjs');
@@ -13,12 +14,19 @@ async function freePort() {
     await new Promise(resolve => server.close(resolve));
     return port;
 }
+function isSubpath(root, target) {
+    const a = process.platform === 'win32' ? root.toLowerCase() : root;
+    const b = process.platform === 'win32' ? target.toLowerCase() : target;
+    const relative = path.relative(a, b);
+    return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+}
 class Controller {
     constructor(home, backend, resources = path.join(__dirname, '..', '.runtime', 'distribution')) {
         this.resources = resources; this.home = home; this.backend = backend; this.config = loadConfig(home);
         this.managerToken = require('node:crypto').randomBytes(32).toString('hex');
         this.hub = null; this.runner = null; this.origin = ''; this.publicUrl = ''; this.token = ensureToken(home);
         this.phase = 'stopped'; this.error = ''; this.logs = []; this.jwt = ''; this.busy = false; this.reloadingRunner = false; this.startedAt = null;
+        this.endpointProbe = null;
         this.port = readJson(path.join(home, 'connection.json'), {}).port;
         if (this.port !== undefined && (!Number.isInteger(this.port) || this.port < 1024 || this.port > 65535)) throw new Error('持久连接端口无效');
     }
@@ -29,6 +37,7 @@ class Controller {
             .replaceAll(this.managerToken, '[管理凭据已隐藏]')
             .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[JWT]')
             .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [已隐藏]')
+            .replace(/([?&](?:code|token|accessToken)=)[^&\s]+/gi, '$1[已隐藏]')
             .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[API_KEY]');
         this.logs.push(clean); if (this.logs.length > 160) this.logs.shift();
     }
@@ -89,17 +98,15 @@ class Controller {
         if (this.busy || this.phase === 'running') return;
         this.busy = true;
         try {
-            await this.stopProcesses(); this.error = ''; this.phase = 'starting'; this.publicUrl = ''; this.startedAt = Date.now();
+            await this.stopProcesses(); this.error = ''; this.phase = 'starting'; this.publicUrl = ''; this.endpointProbe = null; this.startedAt = Date.now();
             const port = this.port ?? await freePort(); this.port = port;
             writeJson(path.join(this.home, 'connection.json'), { port });
             this.origin = `http://127.0.0.1:${port}`;
-            if (!this.config.agents.pi?.executable) {
-                const bundled = this.preparedPi();
-                if (bundled) this.config.agents.pi = bundled;
-            }
             const discovered = this.discover();
             for (const agent of discovered) {
-                if (agent.found) this.config.agents[agent.id] = { ...this.config.agents[agent.id], executable: agent.executable, args: this.config.agents[agent.id]?.args ?? [] };
+                if (agent.found && !this.config.agents[agent.id]?.executable) {
+                    this.config.agents[agent.id] = { ...this.config.agents[agent.id], executable: agent.executable, args: this.config.agents[agent.id]?.args ?? [] };
+                }
             }
             writeJson(path.join(this.home, 'desktop.json'), this.config);
             this.environment = buildEnvironment(this.home, this.config, this.token, port);
@@ -111,7 +118,7 @@ class Controller {
             if (!this.config.projectMigrationComplete) {
                 const migration = this.config.projects.length ? await this.importProjects(this.config.projects) : { items: [] };
                 if (migration.items.some(item => item.status === 'failed')) {
-                    this.log('部分旧项目未能导入，已保留原配置，请在项目页查看并重试。');
+                    this.log('部分旧项目未能导入，已保留原配置，请在工作区页查看并重试。');
                 } else {
                     this.config = { ...this.config, projects: [], projectMigrationComplete: true };
                     writeJson(path.join(this.home, 'desktop.json'), this.config);
@@ -119,6 +126,9 @@ class Controller {
             }
             if (this.config.publicUrl) this.publicUrl = this.config.publicUrl;
             this.phase = 'running';
+            if (this.publicUrl) {
+                void this.probePublicEndpoint(this.publicUrl).catch(() => {});
+            }
         } catch (error) {
             await this.stopProcesses(); this.error = error.message; this.phase = 'error'; throw error;
         } finally { this.busy = false; }
@@ -160,7 +170,7 @@ class Controller {
         }
     }
     async stopProcesses() {
-        this.phase = 'stopping'; this.publicUrl = '';
+        this.phase = 'stopping'; this.publicUrl = ''; this.endpointProbe = null;
         await this.stopRunnerProcess();
         const hub = this.hub;
         this.hub = null;
@@ -256,15 +266,14 @@ class Controller {
         return JSON.stringify(canonical(actual ?? [])) === JSON.stringify(canonical(expected));
     }
     async readiness() {
-        const result = { hub: false, runner: false, paired: null, projects: null, unshared: null, model: null };
+        const result = { hub: false, runner: false, paired: null, projects: null, unshared: null, activeSessions: 0, pendingApprovals: 0, remote: this.endpointProbe };
         if (!this.hub || !this.origin) return result;
         result.hub = await fetch(this.origin + '/health', { signal: AbortSignal.timeout(1000) })
             .then(response => response.ok).catch(() => false);
         if (!result.hub || !this.jwt) return result;
-        const [machines, devices, projects, defaults, models] = await Promise.allSettled([
+        const [machines, devices, projects, sessions] = await Promise.allSettled([
             this.api('/api/machines'), this.api('/api/access-devices'), this.projects(),
-            this.machineId ? this.api(this.machineConfigurationRoute()) : null,
-            this.machineId ? this.api(`/api/machines/${this.machineId}/model-connections`) : null
+            this.api('/api/sessions?limit=50')
         ]);
         result.runner = machines.status === 'fulfilled' && machines.value.machines.some(machine =>
             machine.id === this.machineId && machine.active && this.sameRoots(machine.metadata?.workspaceRoots, this.config.workspaceRoots));
@@ -273,14 +282,271 @@ class Controller {
             result.projects = projects.value.items.length;
             result.unshared = this.previewProjects(projects.value.items.map(project => project.path)).filter(item => !item.shared).length;
         }
-        const model = defaults.status === 'fulfilled' && defaults.value?.overrides.main?.model?.value;
-        if (model) {
-            const connection = models.status === 'fulfilled' && models.value?.items.find(item => item.connectionId === model.connectionId);
-            const entry = connection && connection.models.find(item => item.modelId === model.modelId && item.providerId === model.providerId);
-            result.model = { name: entry?.name ?? model.modelId, connection: connection?.displayName,
-                ready: Boolean(entry && connection.credentialStatus === 'configured' && connection.catalogStatus === 'available') };
+        if (sessions.status === 'fulfilled' && Array.isArray(sessions.value?.sessions)) {
+            const list = sessions.value.sessions;
+            result.activeSessions = list.filter(s => s.active).length;
+            result.pendingApprovals = list.reduce((sum, s) => sum + Object.keys(s.agentState?.requests ?? {}).length, 0);
         }
         return result;
+    }
+    resolveAllowedDirectory(targetPath) {
+        if (typeof targetPath !== 'string' || !targetPath.trim() || !path.isAbsolute(targetPath)) {
+            throw new Error('目录路径无效');
+        }
+        let canonical;
+        try {
+            if (!fs.statSync(targetPath).isDirectory()) throw new Error('目标不是目录');
+            canonical = fs.realpathSync(targetPath);
+        } catch {
+            throw new Error('目标目录不存在或无法访问');
+        }
+        const allowed = this.config.workspaceRoots.some(root => {
+            try {
+                return isSubpath(fs.realpathSync(root), canonical);
+            } catch {
+                return false;
+            }
+        });
+        if (!allowed) throw new Error('该目录不在已开放的工作区范围内，已拒绝打开（安全沙箱保护）');
+        return canonical;
+    }
+    async activeSessions() {
+        if (this.phase !== 'running' || !this.jwt) return { items: [], offline: true };
+        const payload = await this.api('/api/sessions?limit=50');
+        const sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
+        const items = sessions.map(session => {
+            const meta = session.metadata ?? {};
+            const basePath = meta.worktree?.basePath || meta.path || '';
+            const actualPath = meta.path || basePath;
+            const pendingCount = Object.keys(session.agentState?.requests ?? {}).length;
+            let inWorkspace = false;
+            if (actualPath) {
+                try { this.resolveAllowedDirectory(actualPath); inWorkspace = true; } catch { inWorkspace = false; }
+            }
+            const rawTitle = (meta.name || meta.summary?.text || (basePath ? path.basename(basePath) : '') || session.id.slice(0, 8)).trim();
+            return {
+                id: session.id,
+                title: rawTitle.length > 64 ? `${rawTitle.slice(0, 63)}…` : rawTitle,
+                flavor: meta.flavor || 'unknown',
+                path: actualPath,
+                basePath,
+                active: Boolean(session.active),
+                thinking: Boolean(session.thinking),
+                pendingCount,
+                updatedAt: session.updatedAt ?? 0,
+                inWorkspace
+            };
+        }).sort((a, b) => {
+            if (b.pendingCount !== a.pendingCount) return b.pendingCount - a.pendingCount;
+            if (a.active !== b.active) return a.active ? -1 : 1;
+            if (a.thinking !== b.thinking) return a.thinking ? -1 : 1;
+            return b.updatedAt - a.updatedAt;
+        });
+        return { items, offline: false };
+    }
+    async probePublicEndpoint(targetUrl = this.publicUrl || this.config.publicUrl, fetchImpl = fetch) {
+        const raw = String(targetUrl ?? '').trim().replace(/\/$/, '');
+        const localHint = this.port ? `http://127.0.0.1:${this.port}` : '本机 Hub 端口';
+        const finalize = result => {
+            if (raw && (raw === this.publicUrl || raw === this.config.publicUrl)) {
+                this.endpointProbe = result;
+            }
+            return result;
+        };
+        if (!raw) {
+            return finalize({
+                ok: false, state: 'not_configured', category: 'remote', url: '', status: null, latencyMs: null, protocolVersion: null,
+                message: '尚未配置固定 HTTPS 域名，且内置中继未就绪',
+                hint: `可填写自有固定域名（如 https://hub.still-fantasy.com）转发至 ${localHint}，或开启内置 HTTPS 中继。`,
+                checkedAt: Date.now()
+            });
+        }
+        let parsed;
+        try {
+            parsed = new URL(raw);
+            if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
+                throw new Error('invalid');
+            }
+        } catch {
+            return finalize({
+                ok: false, state: 'invalid_url', category: 'remote', url: raw, status: null, latencyMs: null, protocolVersion: null,
+                message: '固定地址格式无效，必须是无路径的 HTTPS 域名（如 https://hub.still-fantasy.com）',
+                hint: '请移除末尾路径与查询参数，仅保留协议与主机名。',
+                checkedAt: Date.now()
+            });
+        }
+        const origin = parsed.origin;
+        const started = Date.now();
+        try {
+            const response = await fetchImpl(`${origin}/health`, {
+                method: 'GET',
+                headers: { Accept: 'application/json' },
+                signal: AbortSignal.timeout(5000)
+            });
+            const latencyMs = Date.now() - started;
+            const contentType = response.headers?.get?.('content-type') || '';
+            if (response.ok && contentType.includes('application/json')) {
+                const payload = await response.json().catch(() => null);
+                if (payload && payload.status === 'ok' && payload.protocolVersion !== undefined) {
+                    return finalize({
+                        ok: true, state: 'reachable', category: 'remote', url: origin, status: response.status, latencyMs,
+                        protocolVersion: payload.protocolVersion,
+                        message: `远端入口可达（${latencyMs} ms · 协议 v${payload.protocolVersion}）`,
+                        hint: '手机在 Wi-Fi 与蜂窝网络下均可直接通过该地址连接并自动重连。',
+                        checkedAt: Date.now()
+                    });
+                }
+            }
+            if ([502, 503, 504].includes(response.status)) {
+                return finalize({
+                    ok: false, state: 'upstream_unreachable', category: 'remote', url: origin, status: response.status, latencyMs, protocolVersion: null,
+                    message: `域名网关可达，但未连上本机 Hub（HTTP ${response.status}）`,
+                    hint: `请确认隧道（Cloudflare Tunnel / frpc / 反向代理）正在运行，且目标指向 ${localHint}。`,
+                    checkedAt: Date.now()
+                });
+            }
+            if (response.ok) {
+                return finalize({
+                    ok: false, state: 'wrong_target', category: 'remote', url: origin, status: response.status, latencyMs, protocolVersion: null,
+                    message: '该域名返回了非 AnyHarness 页面（/health 未命中 Hub）',
+                    hint: `若主站已部署其他网页，建议单独用子域名（如 https://hub.${parsed.hostname.replace(/^hub\./i, '')}）反向代理至 ${localHint}。`,
+                    checkedAt: Date.now()
+                });
+            }
+            return finalize({
+                ok: false, state: 'unreachable', category: 'remote', url: origin, status: response.status, latencyMs, protocolVersion: null,
+                message: `远端入口响应异常（HTTP ${response.status}）`,
+                hint: `请检查反向代理是否将 /health、/api/*、/cli/* 与 SSE 流透传至 ${localHint}。`,
+                checkedAt: Date.now()
+            });
+        } catch (error) {
+            const latencyMs = Date.now() - started;
+            const code = error?.cause?.code || error?.code || error?.name || '';
+            const msg = String(error?.message || '');
+            let state = 'unreachable';
+            let message = `无法连接到 ${origin}`;
+            let hint = `请确认域名 DNS、HTTPS 证书及隧道转发（目标 ${localHint}）已就绪。`;
+            if (code === 'TimeoutError' || code === 'AbortError' || /timeout|aborted/i.test(msg)) {
+                state = 'timeout';
+                message = `连接 ${origin} 超时（>5s）`;
+                hint = '请检查外网防火墙、服务器端口 443 或隧道是否在线。';
+            } else if (/ENOTFOUND|EAI_AGAIN/i.test(code + ' ' + msg)) {
+                state = 'dns_error';
+                message = `域名 ${parsed.hostname} 尚未解析（DNS 未找到记录）`;
+                hint = '请在域名 DNS 控制台添加 A / CNAME 记录指向隧道或代理服务器。';
+            } else if (/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code + ' ' + msg)) {
+                state = 'tls_error';
+                message = `${origin} 的 HTTPS 证书校验失败`;
+                hint = 'Android 端要求有效受信任 HTTPS 证书（如 Let’s Encrypt / Cloudflare Edge 证书）。';
+            } else if (/ECONNREFUSED/i.test(code + ' ' + msg)) {
+                state = 'upstream_unreachable';
+                message = `${origin} 拒绝连接（443 端口未监听）`;
+                hint = `请确认服务器 443 反向代理或隧道已启动并指向 ${localHint}。`;
+            }
+            return finalize({
+                ok: false, state, category: 'remote', url: origin, status: null, latencyMs, protocolVersion: null,
+                message, hint, checkedAt: Date.now()
+            });
+        }
+    }
+    checkDshEnvironment(options = {}) {
+        const platform = options.platform ?? process.platform;
+        const userHome = options.home ?? os.homedir();
+        const dshHome = path.join(this.home, 'dsh');
+        const credentialsPath = path.join(userHome, '.dsh', '.credentials.yaml');
+        const credentialsFound = fs.existsSync(credentialsPath);
+        let dshHomeWritable = false;
+        try {
+            fs.mkdirSync(dshHome, { recursive: true });
+            fs.accessSync(dshHome, fs.constants.R_OK | fs.constants.W_OK);
+            dshHomeWritable = true;
+        } catch {
+            dshHomeWritable = false;
+        }
+        const rootIssues = [];
+        for (const root of this.config.workspaceRoots) {
+            try {
+                fs.accessSync(root, fs.constants.R_OK | fs.constants.W_OK);
+                if (platform === 'win32' && /^[a-z]:\\(windows|program files|program files \(x86\))(\\|$)/i.test(root)) {
+                    rootIssues.push({ path: root, reason: '系统受保护目录，DSH 可能因缺少完全控制（Full Control）权限而拒绝写入' });
+                }
+            } catch {
+                rootIssues.push({ path: root, reason: '当前用户对该工作区缺少读写权限' });
+            }
+        }
+        const issues = [];
+        if (!credentialsFound) issues.push('未检测到 ~/.dsh/.credentials.yaml（若首次使用 DSH，请在终端完成一次 dsh 登录）');
+        if (!dshHomeWritable) issues.push(`本机 DSH 运行目录不可写：${dshHome}`);
+        for (const item of rootIssues) issues.push(`${item.path}：${item.reason}`);
+        return {
+            ok: dshHomeWritable && rootIssues.length === 0,
+            credentialsFound,
+            dshHomeWritable,
+            rootIssues,
+            issues,
+            aclHint: platform === 'win32'
+                ? '若 DSH 启动或写文件时提示 Windows 目录权限不足，请为工作区授予当前用户完全控制权限：icacls "<目录路径>" /grant "%USERNAME%":(OI)(CI)F'
+                : '请确认当前用户对工作区目录具备读写执行权限。'
+        };
+    }
+    async diagnostics() {
+        const agents = this.discover();
+        const primary = agents.filter(agent => agent.primary);
+        const ready = await this.readiness();
+        const dsh = this.checkDshEnvironment();
+        const remote = this.endpointProbe ?? {
+            ok: false,
+            state: this.publicUrl ? 'unchecked' : 'not_configured',
+            category: 'remote',
+            url: this.publicUrl || this.config.publicUrl || '',
+            message: this.publicUrl ? '尚未探测远端可达性，点击「检测可达性」核验' : '尚未配置固定 HTTPS 域名或中继地址',
+            hint: this.port ? `本机 Hub 端口：127.0.0.1:${this.port}` : '启动服务后将分配固定本机端口'
+        };
+        const items = [
+            {
+                id: 'hub',
+                label: '① 本机 Hub 服务',
+                ok: ready.hub,
+                level: ready.hub ? 'ok' : 'error',
+                message: ready.hub ? `运行正常（${this.origin}${this.hub?.pid ? ` · PID ${this.hub.pid}` : ''}）` : '本机 Hub 未运行',
+                hint: ready.hub ? '修改工作区目录或 Agent 路径时 Hub 保持常驻不掉线。' : '请在「连接与配对」点击「启动服务」。'
+            },
+            {
+                id: 'runner',
+                label: '② 本机 Runner 执行器',
+                ok: ready.runner,
+                level: ready.runner ? 'ok' : this.reloadingRunner ? 'warn' : 'error',
+                message: this.reloadingRunner ? '正在热重载工作区与 CLI 环境…' : ready.runner ? `已连接，已授权 ${this.config.workspaceRoots.length} 个开放目录` : 'Runner 尚未就绪或目录未同步',
+                hint: ready.runner ? '会话进程独立托管，退出前端或手机断网不会终止任务。' : '请检查下方日志确认 Runner 启动状态。'
+            },
+            {
+                id: 'remote',
+                label: '③ 远端固定域名 / 隧道',
+                ok: Boolean(remote.ok),
+                level: remote.ok ? 'ok' : remote.state === 'unchecked' ? 'warn' : 'error',
+                message: remote.message,
+                hint: remote.hint
+            },
+            {
+                id: 'workspace',
+                label: '④ 工作区与 DSH 权限',
+                ok: this.config.workspaceRoots.length > 0 && dsh.ok,
+                level: this.config.workspaceRoots.length === 0 ? 'warn' : dsh.ok ? 'ok' : 'error',
+                message: this.config.workspaceRoots.length === 0
+                    ? '尚未添加开放工作区目录（手机将无法浏览或创建窗口）'
+                    : dsh.ok ? `已开放 ${this.config.workspaceRoots.length} 个目录，读写权限正常` : dsh.issues[0],
+                hint: dsh.aclHint
+            },
+            {
+                id: 'agents',
+                label: '⑤ 主力 CLI（AGY / Codex / DSH）',
+                ok: primary.some(a => a.found),
+                level: primary.every(a => a.found) ? 'ok' : primary.some(a => a.found) ? 'warn' : 'error',
+                message: primary.map(a => `${a.label}: ${a.found ? '已就绪' : '未发现'}`).join(' · '),
+                hint: primary.some(a => !a.found) ? '缺失的 CLI 可点击「选择程序」手动绑定（如 agy.exe / agy.cmd）。' : '三大主力 CLI 均已就绪。'
+            }
+        ];
+        return { items, dsh, agents };
     }
     previewProjects(paths) {
         if (!Array.isArray(paths)) throw new Error('项目路径列表无效');
@@ -289,8 +555,7 @@ class Controller {
                 if (!path.isAbsolute(input) || !fs.statSync(input).isDirectory()) throw new Error();
                 const directory = fs.realpathSync(input);
                 const shared = this.config.workspaceRoots.some(root => {
-                    const relative = path.relative(root, directory);
-                    return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+                    try { return isSubpath(fs.realpathSync(root), directory); } catch { return false; }
                 });
                 return [directory, { path: directory, shared }];
             } catch {
@@ -310,42 +575,6 @@ class Controller {
         const entrypoint = manifest.bin?.pi && path.join(packageRoot, manifest.bin.pi);
         return manifest.version === '1.4.0' && node && entrypoint && fs.existsSync(entrypoint) ? { executable: node, entrypoint, args: [] } : null;
     }
-    async modelServices() {
-        if (this.phase !== 'running' || !this.machineId) return { items: [], providers: [] };
-        const [connections, defaults] = await Promise.all([
-            this.api(`/api/machines/${this.machineId}/model-connections`), this.api(this.machineConfigurationRoute())
-        ]);
-        let providers = [], error = null;
-        try { providers = (await this.api(`/api/machines/${this.machineId}/model-providers`)).items; }
-        catch (failure) { error = failure.message; }
-        return { ...connections, defaults, providers, error };
-    }
-    async modelAction(action, input) {
-        const id = input.connectionId ? encodeURIComponent(input.connectionId) : null;
-        if (action === 'set-default' && id) {
-            const { items } = await this.api(`/api/machines/${this.machineId}/model-connections`);
-            const connection = items.find(item => item.connectionId === input.connectionId);
-            if (!connection || connection.credentialStatus !== 'configured' || connection.catalogStatus !== 'available'
-                || !connection.models.some(item => item.modelId === input.modelId && item.providerId === connection.providerId)) {
-                throw new Error('模型服务尚未就绪，请刷新目录后重选');
-            }
-            return this.api(this.machineConfigurationRoute(), { operationId: input.operationId, expectedRevision: input.expectedRevision,
-                changes: { main: { model: { mode: 'value', value: {
-                    connectionId: connection.connectionId, providerId: connection.providerId, modelId: input.modelId
-                } } } } }, 'PATCH');
-        }
-        if (action === 'create') return this.api('/api/model-connections', { ...input, machineId: this.machineId });
-        if (['credential', 'refresh', 'logout', 'auth-sessions'].includes(action) && id) {
-            const { connectionId, ...body } = input;
-            return this.api(`/api/model-connections/${id}/${action}`, body);
-        }
-        if (['auth-status', 'auth-respond', 'auth-cancel'].includes(action) && typeof input.authSessionId === 'string') {
-            const { authSessionId, ...body } = input;
-            const route = `/api/auth-sessions/${encodeURIComponent(authSessionId)}`;
-            return action === 'auth-status' ? this.api(route) : this.api(`${route}/${action === 'auth-respond' ? 'respond' : 'cancel'}`, body);
-        }
-        throw new Error('不支持的模型服务操作');
-    }
     async importProjects(paths, operationId = require('node:crypto').randomUUID()) {
         if (!this.machineId || !this.jwt) throw new Error('请先启动连接服务');
         if (!Array.isArray(paths) || !paths.length || paths.length > 100 || paths.some(value => typeof value !== 'string')) throw new Error('项目路径列表无效');
@@ -362,8 +591,37 @@ class Controller {
             expectedRevision: project.revision, path: candidate.path, operationId
         });
     }
-    snapshot() { return { config: this.config, phase: this.phase, error: this.error, origin: this.origin,
-        publicUrl: this.phase === 'running' ? this.publicUrl : '', linkState: this.phase !== 'running' ? 'not_started' : this.publicUrl ? (this.config.publicUrl ? 'manual_unchecked' : 'ready') : this.startedAt && Date.now() - this.startedAt > 90000 ? 'unavailable' : this.config.relay ? 'waiting' : 'not_configured', startedAt: this.startedAt, home: this.home, reloadingRunner: this.reloadingRunner, hubAlive: Boolean(this.hub && this.hub.exitCode === null), logs: this.logs.slice(-60) }; }
+    snapshot() {
+        const activeUrl = this.phase === 'running' ? this.publicUrl : '';
+        const probeMatches = Boolean(activeUrl && this.endpointProbe && this.endpointProbe.url === activeUrl);
+        let linkState = 'not_started';
+        if (this.phase === 'running') {
+            if (activeUrl) {
+                if (probeMatches) linkState = this.endpointProbe.ok ? 'ready' : 'unreachable';
+                else linkState = this.config.publicUrl ? 'manual_unchecked' : 'ready';
+            } else if (this.startedAt && Date.now() - this.startedAt > 90000) {
+                linkState = 'unavailable';
+            } else {
+                linkState = this.config.relay ? 'waiting' : 'not_configured';
+            }
+        }
+        return {
+            config: this.config,
+            phase: this.phase,
+            error: this.error,
+            origin: this.origin,
+            port: this.port ?? null,
+            hubPid: this.hub && this.hub.exitCode === null ? this.hub.pid : null,
+            publicUrl: activeUrl,
+            linkState,
+            endpointProbe: this.endpointProbe,
+            startedAt: this.startedAt,
+            home: this.home,
+            reloadingRunner: this.reloadingRunner,
+            hubAlive: Boolean(this.hub && this.hub.exitCode === null),
+            logs: this.logs.slice(-80)
+        };
+    }
     async rotatePairing() {
         if (this.busy || this.phase !== 'stopped') throw new Error('请先停止连接服务，再更换旧共享凭据');
         // Rotate both pairing access and existing JWT signing material.

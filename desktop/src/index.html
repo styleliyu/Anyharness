@@ -1,4 +1,51 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AnyHarness 工作台</title><link rel="stylesheet" href="style.css"></head>
-<body><aside><div class="brand">◈ AnyHarness</div><p class="subtitle">你的电脑，随处接续。</p><nav id="nav"><button data-page="overview" class="selected">工作台</button><button data-page="projects">项目</button><button data-page="agents">Agent 环境</button><button data-page="models">模型与服务</button><button data-page="pairing">手机连接</button><button data-page="settings">服务与设置</button></nav><div class="sidebar-bottom">本机持久保存<br>手机与电脑共享任务</div></aside>
-<main><header><div><div id="eyebrow">WORKBENCH</div><h1 id="title">工作台</h1></div><span id="status" class="badge">读取中</span></header><p id="notice" role="status"></p><div id="content"></div></main><script src="renderer.js"></script></body></html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>AnyHarness 底座</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <aside>
+        <div class="brand-wrap">
+            <div class="brand">◈ AnyHarness</div>
+            <p class="subtitle">Windows 极简底座 · 随处接续</p>
+        </div>
+        <nav id="nav">
+            <button data-page="connect" class="selected">
+                <span class="nav-dot"></span>
+                <span>连接与配对</span>
+            </button>
+            <button data-page="workspaces">
+                <span class="nav-dot"></span>
+                <span>工作区目录</span>
+            </button>
+            <button data-page="agents">
+                <span class="nav-dot"></span>
+                <span>Agent 环境与诊断</span>
+            </button>
+        </nav>
+        <div class="sidebar-bottom">
+            <div id="sidebar-port" class="sidebar-meta">端口：启动后固定</div>
+            <div class="sidebar-hint">关闭窗口缩至托盘<br>手机断网任务不断</div>
+        </div>
+    </aside>
+    <main>
+        <header>
+            <div>
+                <div id="eyebrow">ANYHARNESS HOST</div>
+                <h1 id="title">连接与配对</h1>
+            </div>
+            <div class="header-actions">
+                <span id="status" class="badge">读取中</span>
+                <button id="toggle-service" class="primary">启动服务</button>
+            </div>
+        </header>
+        <div id="notice" role="status"></div>
+        <div id="content"></div>
+    </main>
+    <script src="renderer.js"></script>
+</body>
+</html>
