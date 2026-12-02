@@ -19,6 +19,7 @@
 
 **提交与演进铁律**：
 - 每完成 `EXECUTION.md` 中的一个独立阶段并通过该阶段的 `Stage Exit Gate` 验收后，在本地形成清晰的阶段提交，并在 `EXECUTION.md` 写入交接快照，作为下一阶段无状态接续的基线。
+- 后续新版本（`v0.5.0+`）文档编写严格沿用同一渐进式披露原则：以版本 `EXECUTION.md` 作为第一实现权威，配合带稳定锚点的 `PRD.md` 与 `DESIGN.md`（含刚性红线），按阶段切片读取并保留阶段交接快照。
 - 历史版本目录（`versions/v0.2.0/`、`versions/v0.3.0/`、`history/`）保持原状只读归档，不回改历史结论。
 
 ---
@@ -27,7 +28,7 @@
 
 | 版本 | 核心命题与边界 | 状态 | 权威入口 |
 |---|---|---|---|
-| **v0.4.0（当前主线）** | **回归原生多 CLI 基础闭环与双端 UI 重构**：剥离 Pi 强绑定，直连 `Antigravity` / `Codex` / `DSH`；重做手机主界面与近透明灰黑玻璃五态灵动岛；解决同工作区多 Agent 识别、隔离与交棒；精简 Windows 底座并支持固定域名隧道与热更新目录；确立 NFR、技术红线与渐进式执行体系。 | **设计定稿 · 待进入 Stage 1**（Stage 0 本地仓库快照已完成） | [EXECUTION（第一标准）](versions/v0.4.0/EXECUTION.md) · [PRD](versions/v0.4.0/PRD.md) · [DESIGN](versions/v0.4.0/DESIGN.md) |
+| **v0.4.0（当前主线）** | **回归原生多 CLI 基础闭环与双端 UI 重构**：剥离 Pi 强绑定，直连 `Antigravity` / `Codex` / `DSH`；重做手机主界面与近透明灰黑玻璃五态灵动岛；解决同工作区多 Agent 识别、隔离与交棒；精简 Windows 底座并支持固定域名隧道与热更新目录；确立 NFR、技术红线与渐进式执行体系。 | **基础打透已完成**（Stage 0~3 全部落地，v0.4.0 双端安装包与固定域名隧道实测运行正常；待进入 Stage 4 正式收尾签收） | [EXECUTION（第一标准）](versions/v0.4.0/EXECUTION.md) · [PRD](versions/v0.4.0/PRD.md) · [DESIGN](versions/v0.4.0/DESIGN.md) |
 | **v0.3.0** | 围绕受管 Pi 的首次开工、首发回执恢复、项目内任务续接与胶囊轮询同步。 | 已封存归档（见 `archive/v0.3.0-pi` 分支） | [PRD](versions/v0.3.0/PRD.md) · [DESIGN](versions/v0.3.0/DESIGN.md) · [EXECUTION](versions/v0.3.0/EXECUTION.md) |
 | **v0.2.0** | 电脑模型/角色管理、受管 Pi 主子协作与初版悬浮胶囊探索。 | 已封存归档 | [PRD](versions/v0.2.0/PRD.md) · [DESIGN](versions/v0.2.0/DESIGN.md) · [EXECUTION](versions/v0.2.0/EXECUTION.md) |
 | **首版交付（2026-11-06）** | 早期队列控制、DSH 本机联调与桌面打包验证。 | 已封存归档 | [PRD](history/2026-11-06-initial-delivery/PRD.md) · [DESIGN](history/2026-11-06-initial-delivery/DESIGN.md) · [EXECUTION](history/2026-11-06-initial-delivery/EXECUTION.md) |
