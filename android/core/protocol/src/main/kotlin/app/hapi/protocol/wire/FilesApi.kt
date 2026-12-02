@@ -33,6 +33,8 @@ data class FileReadResponse(
     @Serializable(with = LenientEpochMs::class)
     val modified: Long? = null,
     val error: String? = null,
+    val code: String? = null,
+    val maxBytes: Long? = null,
 )
 
 /** `GET /api/sessions/:id/files?query=&limit=` (ripgrep-backed search). */

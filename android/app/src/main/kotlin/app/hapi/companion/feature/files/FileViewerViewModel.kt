@@ -1,9 +1,14 @@
 package app.hapi.companion.feature.files
 
+import app.hapi.data.api.ApiError
 import app.hapi.protocol.git.DiffFile
 import app.hapi.protocol.git.UnifiedDiffParser
 import app.hapi.protocol.wire.FileReadResponse
+import app.hapi.protocol.wire.objOrNull
 import java.util.Base64
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -69,6 +74,8 @@ data class FileViewerUiState(
     val modifiedAt: Long? = null,
     /** Requested line from a chat citation; shown as a hint chip (no per-line highlight — see screen note). */
     val focusLine: Int? = null,
+    /** Decoded file bytes (≤10 MiB) available for on-demand save via ACTION_CREATE_DOCUMENT (FR-5.2, RL-6). */
+    val rawBytes: ByteArray? = null,
 )
 
 /**
@@ -169,8 +176,24 @@ class FileViewerViewModel(
                 decodeContent(gateway.readFile(sessionId, path))
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ApiError) {
+                val (message, size) = formatReadApiError(e)
+                stateFlow.update {
+                    it.copy(
+                        content = FileContentUiState.Failed(message),
+                        sizeBytes = size ?: it.sizeBytes,
+                        rawBytes = null,
+                    )
+                }
+                autoSelectMode()
+                return@launch
             } catch (e: Exception) {
-                stateFlow.update { it.copy(content = FileContentUiState.Failed(e.message ?: strings.readFileFailed)) }
+                stateFlow.update {
+                    it.copy(
+                        content = FileContentUiState.Failed(e.message ?: strings.readFileFailed),
+                        rawBytes = null,
+                    )
+                }
                 return@launch
             }
             stateFlow.update {
@@ -178,45 +201,81 @@ class FileViewerViewModel(
                     content = content.state,
                     sizeBytes = content.size,
                     modifiedAt = content.modified,
+                    rawBytes = content.rawBytes,
                 )
             }
             autoSelectMode()
         }
     }
 
-    private class DecodedContent(val state: FileContentUiState, val size: Long?, val modified: Long?)
+    private fun formatReadApiError(error: ApiError): Pair<String, Long?> {
+        val parsedSize = error.body?.let { body ->
+            runCatching { Json.parseToJsonElement(body).objOrNull?.get("size")?.jsonPrimitive?.longOrNull }.getOrNull()
+        }
+        return when {
+            error.status == 413 || error.code == "file_too_large" -> {
+                val sizeLabel = parsedSize?.let { String.format(java.util.Locale.US, "%.1f MiB", it / (1024.0 * 1024.0)) }
+                val message = if (sizeLabel != null) {
+                    "文件大小约 $sizeLabel，超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
+                } else {
+                    "文件超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
+                }
+                message to parsedSize
+            }
+            error.status == 403 || error.code == "outside_workspace" ->
+                "该文件路径超出电脑授权的工作区范围，已拦截访问。" to null
+            else -> (error.message ?: strings.readFileFailed) to parsedSize
+        }
+    }
+
+    private class DecodedContent(
+        val state: FileContentUiState,
+        val size: Long?,
+        val modified: Long?,
+        val rawBytes: ByteArray? = null,
+    )
 
     private fun decodeContent(response: FileReadResponse): DecodedContent {
         if (!response.success) {
+            val message = when {
+                response.code == "file_too_large" || response.error?.contains("too large", ignoreCase = true) == true -> {
+                    val sizeLabel = response.size?.let { String.format(java.util.Locale.US, "%.1f MiB", it / (1024.0 * 1024.0)) }
+                    if (sizeLabel != null) "文件大小约 $sizeLabel，超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
+                    else "文件超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
+                }
+                response.code == "outside_workspace" -> "该文件路径超出电脑授权的工作区范围，已拦截访问。"
+                else -> response.error ?: strings.readFileFailed
+            }
             return DecodedContent(
-                FileContentUiState.Failed(response.error ?: strings.readFileFailed),
+                FileContentUiState.Failed(message),
                 response.size,
                 response.modified,
+                rawBytes = null,
             )
         }
         val base64 = response.content
         if (base64.isNullOrEmpty()) {
-            return DecodedContent(FileContentUiState.Empty, response.size, response.modified)
+            return DecodedContent(FileContentUiState.Empty, response.size, response.modified, rawBytes = ByteArray(0))
         }
 
         val bytes = try {
             Base64.getMimeDecoder().decode(base64)
         } catch (_: IllegalArgumentException) {
             // Undecodable payload — treat like the web's failed decode: binary.
-            return DecodedContent(FileContentUiState.Binary, response.size, response.modified)
+            return DecodedContent(FileContentUiState.Binary, response.size, response.modified, rawBytes = null)
         }
 
         val mime = imageMimeType(path)
         if (mime != null) {
-            return DecodedContent(FileContentUiState.Image(bytes, mime), response.size, response.modified)
+            return DecodedContent(FileContentUiState.Image(bytes, mime), response.size ?: bytes.size.toLong(), response.modified, rawBytes = bytes)
         }
 
         val text = String(bytes, Charsets.UTF_8)
         if (isBinaryContent(text)) {
-            return DecodedContent(FileContentUiState.Binary, response.size, response.modified)
+            return DecodedContent(FileContentUiState.Binary, response.size ?: bytes.size.toLong(), response.modified, rawBytes = bytes)
         }
         if (text.isEmpty()) {
-            return DecodedContent(FileContentUiState.Empty, response.size, response.modified)
+            return DecodedContent(FileContentUiState.Empty, response.size ?: 0L, response.modified, rawBytes = bytes)
         }
         return DecodedContent(
             FileContentUiState.Text(
@@ -224,8 +283,9 @@ class FileViewerViewModel(
                 language = fileExtension(path),
                 isMarkdown = isMarkdownFile(path),
             ),
-            response.size,
+            response.size ?: bytes.size.toLong(),
             response.modified,
+            rawBytes = bytes,
         )
     }
 

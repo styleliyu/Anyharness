@@ -19,10 +19,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import app.hapi.companion.HapiApp
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.chat.ChatViewModel
 import app.hapi.companion.feature.chat.SessionConfigSheetContent
+import app.hapi.companion.feature.home.AnyHarnessColors
+import app.hapi.companion.feature.home.agentDisplayName
+import app.hapi.companion.feature.home.sessionDirectoryName
+import app.hapi.companion.feature.home.sessionDisplayStatus
+import app.hapi.companion.feature.home.sessionShortTitle
 import app.hapi.protocol.wire.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -46,116 +54,290 @@ internal suspend fun createDirectoryTask(context: android.content.Context, hub: 
 
 @Composable
 internal fun NewTaskDialog(choice: NewTaskChoice, prefs: HarnessPrefs, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+    val primaryOrder = listOf("agy", "codex", "dsh")
+    val ordered = primaryOrder.filter { it in choice.agents } + choice.agents.filterNot { it in primaryOrder }
+    val dirKey = "${choice.machine}::${choice.path.replace('\\', '/').trimEnd('/').lowercase()}"
     AlertDialog(onDismissRequest = onDismiss, title = { Text(stringResource(R.string.harness_new_here)) }, text = {
         app.hapi.companion.ui.components.OverlayDialogWindow()
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text(choice.path, fontSize = 12.sp)
-            if (choice.agents.isEmpty()) Text(stringResource(R.string.harness_no_agents))
-            choice.agents.forEach { agent -> TextButton(onClick = { onCreate(agent) }) {
-                Text("$agent · ${prefs.model(agent) ?: stringResource(R.string.harness_default_config)}", maxLines = 2)
-            } }
+            if (ordered.isEmpty()) Text(stringResource(R.string.harness_no_agents))
+            ordered.forEach { agent ->
+                TextButton(onClick = {
+                    prefs.saveLastAgent(agent, dirKey)
+                    onCreate(agent)
+                }) {
+                    Text("${agentDisplayName(agent)} · ${prefs.model(agent) ?: stringResource(R.string.harness_default_config)}", maxLines = 2)
+                }
+            }
         }
     }, confirmButton = {}, dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.harness_cancel)) } })
 }
 
 @Composable
-internal fun TaskSelector(hub: HubGraph, sessions: List<SessionSummary>, machines: List<Machine>, prefs: HarnessPrefs,
-    onSelect: (String) -> Unit, onBack: () -> Unit, selectedSessionId: String? = null,
-    initialDirectory: Pair<String, String>? = null, onNew: (String, String) -> Unit) {
+internal fun TaskSelector(
+    hub: HubGraph,
+    sessions: List<SessionSummary>,
+    machines: List<Machine>,
+    prefs: HarnessPrefs,
+    onSelect: (String) -> Unit,
+    onBack: () -> Unit,
+    onCollapse: (() -> Unit)? = null,
+    selectedSessionId: String? = null,
+    initialDirectory: Pair<String, String>? = null,
+    onNew: (String, String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val appGraph = (context.applicationContext as HapiApp).appGraph
     var recent by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var browseByDirectory by remember { mutableStateOf(false) }
     var directory by remember { mutableStateOf(initialDirectory) }
     val readState by hub.lastSeenStore.state.collectAsState()
     var archive by remember { mutableStateOf<SessionSummary?>(null) }
     var search by remember { mutableStateOf("") }
-    var details by remember { mutableStateOf<String?>(null) }
-    var newPath by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var refreshing by remember { mutableStateOf(false) }
-    fun archiveTask(row: SessionSummary) { scope.launch {
-        try { hub.sessionStore.archiveSession(row.id) }
-        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message }
-    } }
-    archive?.let { row -> AlertDialog(onDismissRequest = { archive = null },
-        title = { Text(stringResource(R.string.harness_archive)) },
-        text = { app.hapi.companion.ui.components.OverlayDialogWindow(); Text(stringResource(R.string.harness_archive_running)) },
-        confirmButton = { TextButton(onClick = { archive = null; archiveTask(row) }) { Text(stringResource(R.string.harness_archive)) } },
-        dismissButton = { TextButton(onClick = { archive = null }) { Text(stringResource(R.string.harness_cancel)) } }) }
+    fun archiveTask(row: SessionSummary) {
+        scope.launch {
+            try { hub.sessionStore.archiveSession(row.id) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message }
+        }
+    }
+    archive?.let { row ->
+        AlertDialog(
+            onDismissRequest = { archive = null },
+            title = { Text(stringResource(R.string.harness_archive)) },
+            text = { app.hapi.companion.ui.components.OverlayDialogWindow(); Text(stringResource(R.string.harness_archive_running)) },
+            confirmButton = { TextButton(onClick = { archive = null; archiveTask(row) }) { Text(stringResource(R.string.harness_archive)) } },
+            dismissButton = { TextButton(onClick = { archive = null }) { Text(stringResource(R.string.harness_cancel)) } },
+        )
+    }
     LaunchedEffect(hub) {
         try { hub.sessionStore.refresh(); hub.machineStore.refresh(); recent = appGraph.newSessionPrefs.readPrefs().recentPaths }
         catch (failure: Exception) { error = failure.message }
     }
+
+    val allSortedSessions = remember(sessions, search) {
+        val q = search.trim()
+        sessions
+            .filter { it.metadata?.lifecycleState != "archived" }
+            .filter {
+                q.isEmpty() ||
+                    sessionShortTitle(it).contains(q, true) ||
+                    sessionDirectoryName(it)?.contains(q, true) == true ||
+                    agentDisplayName(it.metadata?.flavor).contains(q, true)
+            }
+            .sortedWith(
+                compareBy<SessionSummary> { sessionDisplayStatus(it).priority }
+                    .thenByDescending { it.pinned == true }
+                    .thenByDescending { it.updatedAt },
+            )
+    }
+
     val directories = buildList {
         sessions.forEach { row -> row.metadata?.let { add((it.machineId ?: "") to it.path) } }
         machines.forEach { machine ->
             (machine.metadata?.workspaceRoots.orEmpty() + recent[machine.id].orEmpty() + prefs.list("dirs:${hub.hubUrl}:${machine.id}")).forEach { add(machine.id to it) }
         }
     }.distinct()
-    Column(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
-        Row {
-            TextButton(onClick = { if (directory != null) directory = null else onBack() }) { Text(stringResource(R.string.harness_directories)) }
-            directory?.let { selected -> TextButton(onClick = { onNew(selected.first, selected.second) }) { Text(stringResource(R.string.harness_new_task)) } }
+
+    Column(Modifier.fillMaxSize()) {
+        // Header matching five-states-v2.png panel 5: `← 切换任务     +   ⌄`
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "←",
+                color = Color(0xFFE2E8F0),
+                fontSize = 18.sp,
+                modifier = Modifier.clickable(onClick = { if (browseByDirectory && directory != null) directory = null else onBack() }).padding(end = 10.dp, top = 2.dp, bottom = 2.dp),
+            )
+            Text(
+                text = if (browseByDirectory) "工作目录" else "切换任务",
+                color = Color(0xFFF5F8FC),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = { browseByDirectory = !browseByDirectory },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(if (browseByDirectory) "全部任务" else "按目录", color = AnyHarnessColors.IceBlue, fontSize = 12.sp)
+            }
+            (directory ?: initialDirectory)?.let { (mId, path) ->
+                if (mId.isNotBlank() && path.isNotBlank()) {
+                    Text(
+                        text = "＋",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 18.sp,
+                        modifier = Modifier.clickable { onNew(mId, path) }.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            onCollapse?.let { collapse ->
+                Text(
+                    text = "⌄",
+                    color = Color(0xFFD6DEE8),
+                    fontSize = 18.sp,
+                    modifier = Modifier.clickable(onClick = collapse).padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                )
+            }
         }
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.harness_search)) })
-        details?.let { Text(it, Modifier.clickable { details = null }.padding(6.dp), fontSize = 12.sp) }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        LazyColumn(Modifier.weight(1f, fill = false)) {
-            val selected = directory
-            if (selected == null) {
-                items(directories.filter { it.second.contains(search, true) }) { item ->
-                    Row(Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { directory = item; search = "" }, modifier = Modifier.weight(1f)) { Text(item.second.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')) }
-                        TextButton(onClick = { details = "${machines.firstOrNull { it.id == item.first }?.metadata?.host ?: item.first}\n${item.second}" }) { Text("ⓘ") }
+
+        val subtitle = initialDirectory?.let { (mId, path) ->
+            val dirName = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+            val host = machines.firstOrNull { it.id == mId }?.metadata?.displayName
+                ?: machines.firstOrNull { it.id == mId }?.metadata?.host ?: "工作电脑"
+            "$dirName · $host"
+        } ?: "跨目录活跃与最近窗口"
+        Text(subtitle, color = Color(0xFF94A3B8), fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+
+        error?.let { Text(it, color = AnyHarnessColors.CoralRed, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp)) }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!browseByDirectory) {
+                if (allSortedSessions.isEmpty()) {
+                    item { Text("暂无可切换的任务窗口", color = Color(0xFF94A3B8), fontSize = 13.sp, modifier = Modifier.padding(12.dp)) }
+                }
+                items(allSortedSessions, key = { it.id }) { row ->
+                    val isSelected = row.id == selectedSessionId
+                    val statusInfo = sessionDisplayStatus(row)
+                    val unread = app.hapi.data.store.LastSeenStore.isUnread(row, readState)
+                    val dir = sessionDirectoryName(row)
+                    var menu by remember(row.id) { mutableStateOf(false) }
+
+                    Surface(
+                        onClick = { onSelect(row.id) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isSelected) AnyHarnessColors.GlassSelectedCard else Color.Transparent,
+                        border = if (isSelected) BorderStroke(1.dp, AnyHarnessColors.IceBlue.copy(alpha = 0.35f)) else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (unread) Text("● ", color = AnyHarnessColors.IceBlue, fontSize = 9.sp)
+                                    if (row.pinned == true) Text("★ ", color = AnyHarnessColors.Amber, fontSize = 11.sp)
+                                    Text(
+                                        text = sessionShortTitle(row),
+                                        color = Color(0xFFF5F8FC),
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = agentDisplayName(row.metadata?.flavor),
+                                        color = Color(0xFFCBD5E1),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(" · ", color = Color(0x66FFFFFF), fontSize = 12.sp)
+                                    Text(
+                                        text = statusInfo.label,
+                                        color = statusInfo.color,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    dir?.let {
+                                        Text(
+                                            " · $it",
+                                            color = Color(0xFF8B95A5),
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            if (isSelected) {
+                                Text("✓", color = AnyHarnessColors.IceBlue, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 4.dp))
+                            }
+                            Box {
+                                IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.MoreVert, stringResource(R.string.harness_settings), tint = Color(0xFF94A3B8))
+                                }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (row.pinned == true) stringResource(R.string.harness_unpin) else stringResource(R.string.harness_pin)) },
+                                        onClick = {
+                                            menu = false
+                                            scope.launch {
+                                                runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                                    .onFailure { error = it.message }
+                                            }
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.harness_archive)) },
+                                        onClick = { menu = false; if (row.active) archive = row else archiveTask(row) },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-                item {
-                    OutlinedTextField(newPath, { newPath = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.harness_add_directory)) })
-                    machines.filter { it.active }.forEach { machine -> TextButton(enabled = !refreshing && newPath.isNotBlank(), onClick = {
-                        scope.launch {
-                            refreshing = true
-                            try {
-                                val result = hub.session.api.listMachineDirectory(machine.id, newPath)
-                                if (!result.success) error(result.error ?: "Directory unavailable")
-                                val key = "dirs:${hub.hubUrl}:${machine.id}"
-                                prefs.saveList(key, (prefs.list(key) + newPath).distinct())
-                                directory = machine.id to newPath; newPath = ""
-                            } catch (failure: Exception) { error = failure.message }
-                            finally { refreshing = false }
-                        }
-                    }) { Text(stringResource(R.string.harness_add_to, machine.metadata?.displayName ?: machine.metadata?.host ?: machine.id)) } }
-                }
             } else {
-                val rows = sessions.filter { it.metadata?.machineId.orEmpty() == selected.first && it.metadata?.path == selected.second && it.metadata?.lifecycleState != "archived" }
-                    .filter { (it.metadata?.name ?: it.metadata?.summary?.text ?: it.id).contains(search, true) }
-                    .sortedWith(compareByDescending<SessionSummary> { it.pinned == true }.thenByDescending { it.lastUserMessageAt ?: it.createdAt ?: 0 })
-                if (rows.isEmpty()) item { Text(stringResource(R.string.harness_empty_directory), Modifier.padding(12.dp)) }
-                items(rows, key = { it.id }) { row ->
-                    val unread = app.hapi.data.store.LastSeenStore.isUnread(row, readState)
-                    var menu by remember(row.id) { mutableStateOf(false) }
-                    Row(Modifier.fillMaxWidth().background(if (row.id == selectedSessionId) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).clickable { onSelect(row.id) }.padding(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (unread) Text("●", color = Color(0xFF4B9FFF), fontSize = 9.sp, modifier = Modifier.padding(end = 6.dp))
-                                Text(row.metadata?.name ?: row.metadata?.summary?.text ?: row.id.take(8), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val selected = directory
+                if (selected == null) {
+                    items(directories) { item ->
+                        Surface(
+                            onClick = { directory = item },
+                            shape = RoundedCornerShape(12.dp),
+                            color = AnyHarnessColors.GlassCard,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    item.second.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'),
+                                    color = Color(0xFFF3F6FA),
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("›", color = Color(0x88FFFFFF), fontSize = 16.sp)
                             }
-                            val stage = when { "input" in row.pendingRequestKinds -> R.string.watch_input
-                                row.pendingRequestsCount > 0 -> R.string.watch_approval
-                                row.thinking -> R.string.watch_running; !row.active -> R.string.watch_stopped; else -> R.string.watch_idle }
-                            val time = (row.lastUserMessageAt ?: row.createdAt)?.let { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it)) }
-                            Text(stringResource(stage) + (time?.let { " · $it" } ?: ""), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.harness_settings)) }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text(if (row.pinned == true) stringResource(R.string.harness_unpin) else stringResource(R.string.harness_pin)) }, onClick = { menu = false; scope.launch {
-                                try { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
-                                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                catch (failure: Exception) { error = failure.message }
-                            } })
-                            DropdownMenuItem(text = { Text(stringResource(R.string.harness_archive)) }, onClick = { menu = false; if (row.active) archive = row else archiveTask(row) })
+                    }
+                } else {
+                    val rows = allSortedSessions.filter {
+                        it.metadata?.machineId.orEmpty() == selected.first && it.metadata?.path == selected.second
+                    }
+                    if (rows.isEmpty()) item { Text(stringResource(R.string.harness_empty_directory), color = Color(0xFF94A3B8), modifier = Modifier.padding(12.dp)) }
+                    items(rows, key = { it.id }) { row ->
+                        val isSelected = row.id == selectedSessionId
+                        val statusInfo = sessionDisplayStatus(row)
+                        Surface(
+                            onClick = { onSelect(row.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) AnyHarnessColors.GlassSelectedCard else Color.Transparent,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(sessionShortTitle(row), color = Color(0xFFF3F6FA), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${agentDisplayName(row.metadata?.flavor)} · ${statusInfo.label}", color = statusInfo.color, fontSize = 12.sp)
+                                }
+                                if (isSelected) Text("✓", color = AnyHarnessColors.IceBlue, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

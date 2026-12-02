@@ -22,7 +22,6 @@ import app.hapi.companion.di.HubGraph
 import app.hapi.companion.di.localizedForAppLanguage
 import app.hapi.companion.fcm.PushNotifications
 import app.hapi.companion.feature.home.taskStatusLabel
-import app.hapi.data.api.ApiError
 import app.hapi.data.sse.ConnectionState
 import app.hapi.data.sse.EngineEvent
 import app.hapi.data.sse.SseSubscriptionKey
@@ -34,8 +33,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
@@ -74,7 +71,13 @@ class TaskWatchService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val target = WatchTarget(hub, session, intent.getBooleanExtra(EXTRA_OVERLAY, false), intent.getStringExtra(EXTRA_TASK))
+        val target = WatchTarget(
+            hubUrl = hub,
+            sessionId = session,
+            overlay = intent.getBooleanExtra(EXTRA_OVERLAY, false),
+            taskId = intent.getStringExtra(EXTRA_TASK),
+            expandImmediately = intent.getBooleanExtra(EXTRA_EXPAND, false),
+        )
         HarnessPrefs(this).saveTarget(target)
         generation++
         val ticket = generation
@@ -112,6 +115,11 @@ class TaskWatchService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Pure SSE monitor (RL-3 / NFR-3.1: zero periodic HTTP polling).
+     * Subscribes to both the focused session SSE stream and the owned HubGraph's
+     * global SSE pipe so background approvals surface immediately in the pill.
+     */
     private suspend fun monitor(target: WatchTarget, render: (TaskWatchState) -> Unit) = coroutineScope {
         val owned = HubGraph(target.hubUrl, graph.credentialStore, graph.authEvents, applicationContext)
         val engine = owned.sseEngine
@@ -122,48 +130,16 @@ class TaskWatchService : Service() {
             if (!currentTarget.overlay || !Settings.canDrawOverlays(this@TaskWatchService) || capsuleSession == currentTarget.sessionId) return
             ownedCapsule?.close()
             capsuleSession = currentTarget.sessionId
-            ownedCapsule = TaskCapsule(strings, owned, currentTarget,
-                onOpen = { open(currentTarget) }, onStop = { HarnessPrefs(this@TaskWatchService).clearTarget(); stopSelf() },
-                onSelect = { next -> start(this@TaskWatchService, target.hubUrl, next, true) },
-                onError = { Toast.makeText(strings, R.string.watch_overlay_unavailable, Toast.LENGTH_LONG).show() })
+            ownedCapsule = TaskCapsule(
+                context = strings,
+                hub = owned,
+                target = currentTarget,
+                onOpen = { open(currentTarget) },
+                onStop = { HarnessPrefs(this@TaskWatchService).clearTarget(); stopSelf() },
+                onSelect = { next, expand -> start(this@TaskWatchService, target.hubUrl, next, true, expandImmediately = expand) },
+                onError = { Toast.makeText(strings, R.string.watch_overlay_unavailable, Toast.LENGTH_LONG).show() },
+            )
             capsule = ownedCapsule
-        }
-        var taskId = target.taskId
-        try {
-            if (taskId == null) taskId = try { owned.session.api.findHarnessTask(target.sessionId).task.taskId }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { null }
-            val watchedId = taskId
-            if (watchedId != null) {
-                var last = TaskWatchState()
-                while (isActive) {
-                    try {
-                        val task = owned.session.api.getHarnessTask(watchedId).task
-                        last = taskWatchState(task)
-                        last.mainSessionId?.let { id ->
-                            val currentTarget = target.copy(sessionId = id, taskId = watchedId)
-                            if (TaskWatchRuntime.target.value != currentTarget) {
-                                TaskWatchRuntime.mutableTarget.value = currentTarget
-                                HarnessPrefs(this@TaskWatchService).saveTarget(currentTarget)
-                            }
-                            updateCapsule(currentTarget)
-                        }
-                        render(last)
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) {
-                        render(last.copy(aggregate = null,
-                            stage = if (failure is ApiError && failure.status == 404) WatchStage.Unavailable else WatchStage.Disconnected,
-                            startedAt = null, queueControl = null, requestId = null, requestSessionId = null, pending = 0))
-                    }
-                    delay(4000)
-                }
-                return@coroutineScope
-            }
-        } finally {
-            if (taskId != null) {
-                ownedCapsule?.close()
-                owned.close()
-            }
         }
         updateCapsule(target)
         val key = SseSubscriptionKey.Session(target.sessionId)
@@ -226,9 +202,22 @@ class TaskWatchService : Service() {
                     }
                 }
             }
-            combine(store.sessionDetail(target.sessionId), engine.connectionState(key), fresh, synced, ended) {
-                    session, connection, isFresh, lastSync, reason ->
-                taskWatchState(session, connection.phase == ConnectionState.Phase.Connected, isFresh, lastSync, reason)
+            combine(
+                store.sessionDetail(target.sessionId),
+                store.sessions,
+                engine.connectionState(key),
+                fresh,
+                synced,
+                ended,
+            ) { values ->
+                val session = values[0] as app.hapi.protocol.wire.Session?
+                @Suppress("UNCHECKED_CAST")
+                val allSessions = values[1] as List<app.hapi.protocol.wire.SessionSummary>
+                val connection = values[2] as ConnectionState
+                val isFresh = values[3] as Boolean
+                val lastSync = values[4] as Long?
+                val reason = values[5] as String?
+                taskWatchState(session, connection.phase == ConnectionState.Phase.Connected, isFresh, lastSync, reason, allSessions)
             }.collect(render)
         } finally {
             refreshJob?.cancel()
@@ -328,14 +317,29 @@ class TaskWatchService : Service() {
         const val EXTRA_TASK = "app.hapi.companion.watch.TASK"
         private const val EXTRA_SESSION = "session"
         private const val EXTRA_OVERLAY = "overlay"
+        private const val EXTRA_EXPAND = "expand"
         private const val ACTION_STOP = "app.hapi.companion.watch.STOP"
         private const val ACTION_SHOW = "app.hapi.companion.watch.SHOW"
         private const val CHANNEL = "task_watch"
         private const val ID = 0x5741
 
-        fun start(context: Context, hubUrl: String, sessionId: String, overlay: Boolean, taskId: String? = null) {
-            ContextCompat.startForegroundService(context, Intent(context, TaskWatchService::class.java)
-                .putExtra(EXTRA_HUB, hubUrl).putExtra(EXTRA_SESSION, sessionId).putExtra(EXTRA_OVERLAY, overlay).putExtra(EXTRA_TASK, taskId))
+        fun start(
+            context: Context,
+            hubUrl: String,
+            sessionId: String,
+            overlay: Boolean,
+            taskId: String? = null,
+            expandImmediately: Boolean = false,
+        ) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, TaskWatchService::class.java)
+                    .putExtra(EXTRA_HUB, hubUrl)
+                    .putExtra(EXTRA_SESSION, sessionId)
+                    .putExtra(EXTRA_OVERLAY, overlay)
+                    .putExtra(EXTRA_TASK, taskId)
+                    .putExtra(EXTRA_EXPAND, expandImmediately),
+            )
         }
 
         fun stop(context: Context) { HarnessPrefs(context).clearTarget(); context.stopService(Intent(context, TaskWatchService::class.java)) }

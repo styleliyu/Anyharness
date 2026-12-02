@@ -1,0 +1,363 @@
+package app.hapi.companion.feature.home
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.taskwatch.HarnessPrefs
+import app.hapi.companion.feature.taskwatch.NewTaskChoice
+import app.hapi.companion.feature.taskwatch.createDirectoryTask
+import app.hapi.protocol.wire.SendMessageRequest
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.launch
+
+private val PRIMARY_AGENT_ORDER = listOf("agy", "codex", "dsh")
+
+internal data class DirectoryCandidate(
+    val machineId: String,
+    val path: String,
+    val displayName: String,
+    val machineLabel: String,
+)
+
+/**
+ * Single-hand batch-default native multi-CLI window creation sheet (FR-1, FR-2.3, RL-9).
+ * Automatically pre-selects the last-used Agent for the directory/batch without
+ * concurrent-write warning banners or forced Worktree creation.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun QuickNewWindowSheet(
+    hub: HubGraph,
+    initialMachineId: String? = null,
+    initialDirectory: String? = null,
+    initialDisplayName: String? = null,
+    onDismiss: () -> Unit,
+    onCreated: (sessionId: String) -> Unit,
+    onOpenAdvancedForm: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val prefs = remember(context) { HarnessPrefs(context) }
+    val scope = rememberCoroutineScope()
+    val machines by hub.machineStore.machines.collectAsState()
+    val projectState by hub.projectStore.state.collectAsState()
+    val sessions by hub.sessionStore.sessions.collectAsState()
+
+    val candidates = remember(machines, projectState.snapshot.projects, sessions, initialMachineId, initialDirectory, initialDisplayName) {
+        buildList {
+            if (!initialMachineId.isNullOrBlank() && !initialDirectory.isNullOrBlank()) {
+                val m = machines.find { it.id == initialMachineId }
+                add(
+                    DirectoryCandidate(
+                        machineId = initialMachineId,
+                        path = initialDirectory,
+                        displayName = initialDisplayName?.takeIf { it.isNotBlank() }
+                            ?: initialDirectory.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'),
+                        machineLabel = m?.metadata?.displayName ?: m?.metadata?.host ?: initialMachineId,
+                    ),
+                )
+            }
+            projectState.snapshot.projects.forEach { proj ->
+                val m = machines.find { it.id == proj.machineId }
+                add(
+                    DirectoryCandidate(
+                        machineId = proj.machineId,
+                        path = proj.path,
+                        displayName = proj.displayName,
+                        machineLabel = m?.metadata?.displayName ?: m?.metadata?.host ?: proj.machineId,
+                    ),
+                )
+            }
+            machines.filter { it.active }.forEach { m ->
+                val label = m.metadata?.displayName ?: m.metadata?.host ?: m.id
+                m.metadata?.workspaceRoots.orEmpty().forEach { root ->
+                    add(
+                        DirectoryCandidate(
+                            machineId = m.id,
+                            path = root,
+                            displayName = root.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { root },
+                            machineLabel = label,
+                        ),
+                    )
+                }
+            }
+        }.distinctBy { "${it.machineId}::${it.path.replace('\\', '/').trimEnd('/').lowercase()}" }
+    }
+
+    var selectedCandidate by remember(candidates) { mutableStateOf(candidates.firstOrNull()) }
+    var availableAgents by remember { mutableStateOf<List<String>>(emptyList()) }
+    var loadingAgents by remember { mutableStateOf(false) }
+    var selectedAgent by remember { mutableStateOf<String?>(null) }
+    var promptText by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var pendingLocalId by remember { mutableStateOf<String?>(null) }
+
+    val targetMachineId = selectedCandidate?.machineId
+    val targetDirectory = selectedCandidate?.path
+    val directoryKey = remember(targetMachineId, targetDirectory) {
+        if (targetMachineId != null && targetDirectory != null) "$targetMachineId::${targetDirectory.replace('\\', '/').trimEnd('/').lowercase()}" else null
+    }
+
+    LaunchedEffect(targetMachineId, directoryKey) {
+        val machineId = targetMachineId ?: return@LaunchedEffect
+        loadingAgents = true
+        error = null
+        try {
+            val response = hub.session.api.getMachineAgentAvailability(machineId)
+            val available = response.agents.filter { it.available }.map { it.agent }
+            val ordered = PRIMARY_AGENT_ORDER.filter { it in available } + available.filterNot { it in PRIMARY_AGENT_ORDER }
+            availableAgents = ordered
+
+            // Batch default: directory preference → most recent window in directory → global preference → first available.
+            val dirRecentFlavor = targetDirectory?.let { dir ->
+                sessions.filter {
+                    it.metadata?.machineId == machineId &&
+                        sessionDirectoryPath(it)?.let { path -> isPathWithinDirectory(path, dir) } == true &&
+                        !it.metadata?.flavor.isNullOrBlank()
+                }.maxByOrNull { it.updatedAt }?.metadata?.flavor
+            }
+            val preferred = listOfNotNull(
+                prefs.lastAgent(directoryKey),
+                dirRecentFlavor,
+                prefs.lastAgent(null),
+            ).firstOrNull { it in ordered }
+            selectedAgent = preferred ?: ordered.firstOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.message ?: "无法检测电脑可用 Agent，请确认电脑在线"
+        } finally {
+            loadingAgents = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!creating) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("新建对话窗口", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                if (onOpenAdvancedForm != null) {
+                    TextButton(enabled = !creating, onClick = { onDismiss(); onOpenAdvancedForm() }) {
+                        Text("高级选项")
+                    }
+                }
+            }
+
+            // Directory selector row (when multiple directories exist)
+            if (candidates.isEmpty()) {
+                Text(
+                    "电脑尚未开放工作目录，请先在「工作目录」导入或在 Windows 底座开放目录。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                Text("工作目录", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    candidates.forEach { item ->
+                        val picked = selectedCandidate == item
+                        FilterChip(
+                            selected = picked,
+                            onClick = { if (!creating) selectedCandidate = item },
+                            label = {
+                                Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            },
+                        )
+                    }
+                }
+                selectedCandidate?.let { current ->
+                    Text(
+                        "${current.machineLabel} · ${current.path}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis,
+                    )
+                }
+            }
+
+            // Native CLI agent selector
+            Text("选择电脑 Agent（默认沿用当前批次）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (loadingAgents) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text("正在读取电脑可用 CLI…", style = MaterialTheme.typography.bodySmall)
+                }
+            } else if (availableAgents.isEmpty() && targetMachineId != null) {
+                Text(
+                    "该电脑暂未检测到可用的原生 CLI（AGY / Codex / DSH），请在电脑工作台检查环境。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                val primaryAvailable = availableAgents.filter { it in PRIMARY_AGENT_ORDER }
+                val secondaryAvailable = availableAgents.filterNot { it in PRIMARY_AGENT_ORDER }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    (primaryAvailable + secondaryAvailable).forEach { agent ->
+                        val chosen = selectedAgent == agent
+                        val tint = agentBadgeColor(agent)
+                        FilterChip(
+                            selected = chosen,
+                            onClick = { if (!creating) selectedAgent = agent },
+                            label = {
+                                Text(
+                                    agentDisplayName(agent),
+                                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = tint.copy(alpha = 0.22f),
+                                selectedLabelColor = tint,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = chosen,
+                                selectedBorderColor = tint.copy(alpha = 0.55f),
+                            ),
+                        )
+                    }
+                }
+                // Honest capability hint per RL-5 (never promise interactive approvals for headless AGY).
+                if (selectedAgent == "agy") {
+                    Surface(
+                        color = AnyHarnessColors.AgyTint.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AnyHarnessColors.AgyTint.copy(alpha = 0.25f)),
+                    ) {
+                        Text(
+                            "AGY 当前按无头模式执行，不提供交互式弹窗审批；需要人工逐条确认命令时可切换 Codex 或 DSH。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = promptText,
+                onValueChange = { if (!creating) promptText = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("首条指令（可选，留空直接进入空窗口）") },
+                placeholder = { Text("例如：检查登录续期逻辑并补上边界测试") },
+                minLines = 2,
+                maxLines = 4,
+            )
+
+            error?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(enabled = !creating, onClick = onDismiss) { Text("取消") }
+                Button(
+                    enabled = !creating && selectedCandidate != null && selectedAgent != null,
+                    onClick = {
+                        val target = selectedCandidate ?: return@Button
+                        val agent = selectedAgent ?: return@Button
+                        creating = true
+                        error = null
+                        scope.launch {
+                            try {
+                                prefs.saveLastAgent(agent, directoryKey)
+                                val choice = NewTaskChoice(target.machineId, target.path, availableAgents)
+                                val sessionId = createDirectoryTask(context, hub, prefs, choice, agent)
+                                val trimmedPrompt = promptText.trim()
+                                if (trimmedPrompt.isNotEmpty()) {
+                                    val localId = pendingLocalId ?: UUID.randomUUID().toString().also { pendingLocalId = it }
+                                    hub.session.api.sendMessage(
+                                        sessionId,
+                                        SendMessageRequest(text = trimmedPrompt, localId = localId),
+                                    )
+                                }
+                                pendingLocalId = null
+                                onDismiss()
+                                onCreated(sessionId)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                error = failure.message ?: "无法创建窗口，请稍后重试"
+                            } finally {
+                                creating = false
+                            }
+                        }
+                    },
+                ) {
+                    if (creating) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.size(8.dp))
+                    }
+                    Text(
+                        if (creating) "启动中…" else "用 ${agentDisplayName(selectedAgent)} 开新窗",
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}

@@ -59,6 +59,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.feature.sessions.HomeConnectionStatus
 
@@ -81,6 +89,9 @@ internal fun HomeTopBar(
     onOpenSettings: (() -> Unit)?,
     onSignOut: () -> Unit,
     projectMode: Boolean = false,
+    hostLabel: String? = null,
+    hostOnline: Boolean? = null,
+    onLaunchIsland: (() -> Unit)? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -106,11 +117,46 @@ internal fun HomeTopBar(
                     // The subtitle shares the bar, so a reconnect never
                     // shifts the list (iOS 26 navigation-subtitle parity).
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            if (projectMode) "AnyHarness" else stringResource(R.string.sessions_section_sessions),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (hostLabel != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when (hostOnline) {
+                                                true -> AnyHarnessColors.Emerald
+                                                false -> AnyHarnessColors.OfflineGray
+                                                null -> AnyHarnessColors.IceBlue
+                                            },
+                                        ),
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(hostLabel)
+                                        when (hostOnline) {
+                                            true -> append(" (在线)")
+                                            false -> append(" (离线)")
+                                            null -> Unit
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Text(
+                                if (projectMode) "AnyHarness" else stringResource(R.string.sessions_section_sessions),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         connectionStatus?.let { status ->
                             Text(
                                 stringResource(
@@ -131,26 +177,42 @@ internal fun HomeTopBar(
             },
             navigationIcon = {
                 if (!searching) {
-                    // Match the two action widths so a truncated title stays centered.
-                    Box(Modifier.width(96.dp)) {
+                    Box(Modifier.width(if (onLaunchIsland != null) 48.dp else 96.dp)) {
                         HubMenu(activeHubUrl, pairedHubs, onSwitchHub, onPairAnotherHub, onOpenSettings, onSignOut)
                     }
                 }
             },
             actions = {
-                if (!searching && !projectMode) {
-                    IconButton(onClick = onOpenSearch, modifier = Modifier.size(48.dp)) {
+                if (!searching) {
+                    if (onLaunchIsland != null) {
+                        Surface(
+                            color = AnyHarnessColors.IceBlueTint,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.padding(end = 2.dp),
+                        ) {
+                            TextButton(onClick = onLaunchIsland) {
+                                Text("灵动岛", color = AnyHarnessColors.IceBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    IconButton(onClick = onOpenSearch, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Default.Search, stringResource(R.string.sessions_search_open))
                     }
-                    val filterState = stringResource(
-                        if (hasActiveFilters) R.string.sessions_filters_active else R.string.sessions_filter_all,
-                    )
-                    IconButton(
-                        onClick = onOpenFilters,
-                        modifier = Modifier.size(48.dp).semantics { stateDescription = filterState },
-                    ) {
-                        BadgedBox(badge = { if (hasActiveFilters) Badge() }) {
-                            Icon(painterResource(R.drawable.ic_filter_list), stringResource(R.string.sessions_filters))
+                    if (!projectMode && onLaunchIsland == null) {
+                        val filterState = stringResource(
+                            if (hasActiveFilters) R.string.sessions_filters_active else R.string.sessions_filter_all,
+                        )
+                        IconButton(
+                            onClick = onOpenFilters,
+                            modifier = Modifier.size(48.dp).semantics { stateDescription = filterState },
+                        ) {
+                            BadgedBox(badge = { if (hasActiveFilters) Badge() }) {
+                                Icon(painterResource(R.drawable.ic_filter_list), stringResource(R.string.sessions_filters))
+                            }
+                        }
+                    } else if (onOpenSettings != null) {
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Default.Settings, stringResource(R.string.home_settings))
                         }
                     }
                 }

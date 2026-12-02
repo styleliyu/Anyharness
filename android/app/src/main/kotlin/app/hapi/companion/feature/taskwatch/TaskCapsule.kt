@@ -31,7 +31,7 @@ internal class TaskCapsule(
     private val target: WatchTarget,
     private val onOpen: () -> Unit,
     private val onStop: () -> Unit,
-    private val onSelect: (String) -> Unit,
+    private val onSelect: (String, Boolean) -> Unit,
     private val onError: () -> Unit,
 ) {
     private class Owner : LifecycleOwner, SavedStateRegistryOwner {
@@ -51,7 +51,7 @@ internal class TaskCapsule(
     private var hidden = false
     private var permissionError = false
     private var panelBack: () -> Boolean = { false }
-    private var expanded by mutableStateOf(false)
+    private var expanded by mutableStateOf(target.expandImmediately)
     private var state by mutableStateOf(TaskWatchState())
     private var status by mutableStateOf("")
     private var sync by mutableStateOf("")
@@ -66,9 +66,7 @@ internal class TaskCapsule(
         window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
         window.setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        window.setBackgroundDrawable(GradientDrawable().apply {
-            setColor(Color.argb(210, 18, 19, 22)); cornerRadius = 24 * context.resources.displayMetrics.density
-        })
+        updateWindowBackground(expanded)
         dialog.setCancelable(false)
         dialog.setOnKeyListener { _, code, event ->
             if (code == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -85,9 +83,18 @@ internal class TaskCapsule(
         view.setContent {
             CompositionLocalProvider(LocalOverlaySurface provides true) {
             HapiTheme(darkTheme = true, dynamicColor = false) {
-                CapsulePanel(hub, model, state, status, sync, expanded,
-                    onExpand = { updateExpanded(it) }, onOpen = onOpen, onHide = { hidden = true; dialog.hide(); visibility(); scope.launch { model.persistComposerDraft() } },
-                    onStop = onStop, onSelect = onSelect,
+                CapsulePanel(
+                    hub = hub,
+                    model = model,
+                    watch = state,
+                    status = status,
+                    sync = sync,
+                    expanded = expanded,
+                    onExpand = { updateExpanded(it) },
+                    onOpen = onOpen,
+                    onHide = { hidden = true; dialog.hide(); visibility(); scope.launch { model.persistComposerDraft() } },
+                    onStop = onStop,
+                    onSelect = onSelect,
                     onBackHandler = { panelBack = it },
                     onDrag = { dx, dy ->
                         val attrs = window.attributes
@@ -95,7 +102,8 @@ internal class TaskCapsule(
                         attrs.x = (attrs.x + dx).coerceIn(-bounds.widthPixels / 3, bounds.widthPixels / 3)
                         attrs.y = (attrs.y + dy).coerceIn(0, (bounds.heightPixels - window.decorView.height - dp(24)).coerceAtLeast(0))
                         window.attributes = attrs
-                    })
+                    },
+                )
             }
             }
         }
@@ -105,16 +113,26 @@ internal class TaskCapsule(
         if (Build.VERSION.SDK_INT >= 33) window.onBackInvokedDispatcher.registerOnBackInvokedCallback(
             android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
         model.start()
-        updateExpanded(false)
+        updateExpanded(target.expandImmediately)
         visibility()
+    }
+
+    private fun updateWindowBackground(isExpanded: Boolean) {
+        val alpha = if (Build.VERSION.SDK_INT >= 31) 214 else 235
+        window.setBackgroundDrawable(GradientDrawable().apply {
+            setColor(Color.argb(alpha, 20, 23, 28))
+            cornerRadius = (if (isExpanded) 24 else 28) * context.resources.displayMetrics.density
+        })
     }
 
     private fun updateExpanded(value: Boolean) {
         expanded = value
+        updateWindowBackground(value)
         val width = context.resources.displayMetrics.widthPixels
-        window.setLayout(if (value) width - dp(20) else minOf(width - dp(32), dp(270)), WindowManager.LayoutParams.WRAP_CONTENT)
+        val pillMax = if (state.otherPendingCount > 0) dp(320) else dp(276)
+        window.setLayout(if (value) width - dp(20) else minOf(width - dp(24), pillMax), WindowManager.LayoutParams.WRAP_CONTENT)
         val attrs = window.attributes
-        attrs.y = attrs.y.coerceIn(0, (context.resources.displayMetrics.heightPixels * if (value) .3f else .85f).toInt())
+        attrs.y = attrs.y.coerceIn(0, (context.resources.displayMetrics.heightPixels * if (value) .28f else .85f).toInt())
         window.attributes = attrs
         if (value) window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
         else window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -124,7 +142,9 @@ internal class TaskCapsule(
     }
 
     fun render(state: TaskWatchState, status: String, syncLabel: String) {
+        val badgeChanged = (this.state.otherPendingCount > 0) != (state.otherPendingCount > 0)
         this.state = state; this.status = status; this.sync = syncLabel
+        if (!expanded && badgeChanged) updateExpanded(false)
         visibility()
     }
 

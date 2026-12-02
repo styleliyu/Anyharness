@@ -69,8 +69,11 @@ import androidx.core.content.ContextCompat
 import app.hapi.companion.R
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.home.AgentFlavorBadge
+import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.home.taskStatusLabel
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
+import app.hapi.protocol.git.GitStatusFiles
 import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
@@ -152,12 +155,27 @@ internal fun ChatScreen(
     var watchDialogOpen by remember { mutableStateOf(false) }
     var projectTasksOpen by remember { mutableStateOf(false) }
     var resultsOpen by remember { mutableStateOf(false) }
+    var showChangesTab by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
+    var gitChanges by remember(viewModel.sessionId) { mutableStateOf<GitStatusFiles?>(null) }
+    var gitChangesLoading by remember(viewModel.sessionId) { mutableStateOf(false) }
+    var gitChangesError by remember(viewModel.sessionId) { mutableStateOf<String?>(null) }
+    var gitRefreshTick by remember(viewModel.sessionId) { mutableStateOf(0) }
     val queueControl by viewModel.queueControl.collectAsState()
     val queueBusy by viewModel.queueBusy.collectAsState()
     val editingQueue by viewModel.editingQueue.collectAsState()
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
     val appGraph = LocalAppGraph.current
     val activeHubGraph by appGraph.activeHubGraph.collectAsState()
+    val effectiveHub = hub ?: activeHubGraph
+    LaunchedEffect(effectiveHub, viewModel.sessionId, showChangesTab, gitRefreshTick) {
+        val currentHub = effectiveHub ?: return@LaunchedEffect
+        if (!showChangesTab && gitChanges != null && gitRefreshTick == 0) return@LaunchedEffect
+        gitChangesLoading = true
+        val (status, err) = fetchSessionGitChanges(currentHub, viewModel.sessionId)
+        gitChanges = status
+        gitChangesError = err
+        gitChangesLoading = false
+    }
     if (watchDialogOpen) activeHubGraph?.let { active ->
         TaskWatchDialog(active.hubUrl, viewModel.sessionId, task?.taskId) { watchDialogOpen = false }
     }
@@ -332,7 +350,7 @@ internal fun ChatScreen(
                 },
                 title = {
                     val header = task?.let { state.header.copy(title = it.title, subtitle = taskStatusLabel(it.status)) } ?: state.header
-                    ChatTitle(header, reconnecting, viewModel::retry)
+                    ChatTitle(header, state.flavor, reconnecting, viewModel::retry)
                 },
                 actions = {
                     TextButton(onClick = { watchDialogOpen = true }) { Text(stringResource(R.string.watch_title)) }
@@ -465,27 +483,66 @@ internal fun ChatScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    when {
-                        state.isInitialLoading -> InitialLoading()
-                        state.loadFailed -> LoadFailed(onRetry = viewModel::retry)
-                        state.blocks.isEmpty() && !state.hasMore -> EmptyChat()
-                        else -> ChatTranscript(
-                            state = state, paging = historyPaging, jumpToken = jumpToken,
-                            jumpingLatest = jumpingLatest,
-                            onViewport = viewModel::readingViewportChanged,
-                            onLayout = viewModel::historyLaidOut,
-                            foreground = foreground, onTailDisplayed = viewModel::markDisplayed,
-                            onRetryHistory = viewModel::loadOlder,
-                            onJumpToLatest = viewModel::jumpToLatest,
-                            listState = transcriptList, readingState = readingState,
-                            messageAggregates = state.messageAggregates,
-                            onShowMessageInfo = { messageInfoBlock = it },
+                if (effectiveHub != null) {
+                    val changeCount = (gitChanges?.totalStaged ?: 0) + (gitChanges?.totalUnstaged ?: 0)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChatModePill(
+                            label = "对话",
+                            selected = !showChangesTab,
+                            onClick = { showChangesTab = false },
+                        )
+                        ChatModePill(
+                            label = if (changeCount > 0) "改动 ($changeCount)" else "改动",
+                            selected = showChangesTab,
+                            onClick = {
+                                showChangesTab = true
+                                gitRefreshTick++
+                            },
                         )
                     }
-                    if (!state.loadFailed) state.warning?.let { warning ->
-                        Box(Modifier.align(Alignment.TopCenter).padding(8.dp)) {
-                            DegradedBanner(warning, viewModel::retry)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    if (showChangesTab && effectiveHub != null) {
+                        ChatChangesPane(
+                            hub = effectiveHub,
+                            sessionId = viewModel.sessionId,
+                            status = gitChanges,
+                            loading = gitChangesLoading,
+                            error = gitChangesError,
+                            onRefresh = { gitRefreshTick++ },
+                            onOpenAllFiles = onOpenFiles,
+                            onOpenFile = onOpenFile,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        when {
+                            state.isInitialLoading -> InitialLoading()
+                            state.loadFailed -> LoadFailed(onRetry = viewModel::retry)
+                            state.blocks.isEmpty() && !state.hasMore -> EmptyChat()
+                            else -> ChatTranscript(
+                                state = state, paging = historyPaging, jumpToken = jumpToken,
+                                jumpingLatest = jumpingLatest,
+                                onViewport = viewModel::readingViewportChanged,
+                                onLayout = viewModel::historyLaidOut,
+                                foreground = foreground, onTailDisplayed = viewModel::markDisplayed,
+                                onRetryHistory = viewModel::loadOlder,
+                                onJumpToLatest = viewModel::jumpToLatest,
+                                listState = transcriptList, readingState = readingState,
+                                messageAggregates = state.messageAggregates,
+                                onShowMessageInfo = { messageInfoBlock = it },
+                            )
+                        }
+                        if (!state.loadFailed) state.warning?.let { warning ->
+                            Box(Modifier.align(Alignment.TopCenter).padding(8.dp)) {
+                                DegradedBanner(warning, viewModel::retry)
+                            }
                         }
                     }
                 }
@@ -748,17 +805,42 @@ private fun InactiveSessionBar(onReopen: () -> Unit) {
 }
 
 @Composable
-private fun ChatTitle(header: ChatHeaderUi, reconnecting: Boolean, retry: () -> Unit) {
+private fun ChatModePill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+        color = if (selected) AnyHarnessColors.IceBlueTint else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = if (selected) AnyHarnessColors.IceBlue.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        ),
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = if (selected) AnyHarnessColors.IceBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boolean, retry: () -> Unit) {
     Column(Modifier.heightIn(min = 48.dp).then(if (reconnecting) Modifier.clickable(onClick = retry) else Modifier),
         verticalArrangement = Arrangement.Center) {
         Text(header.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         // Always reserve the subtitle slot; reconnect phases never resize the transcript.
-        Text(
-            if (reconnecting) stringResource(R.string.chat_reconnecting_retry) else header.subtitle.orEmpty(),
-            style = app.hapi.companion.ui.theme.HapiTypography.caption,
-            color = if (reconnecting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!flavor.isNullOrBlank() && !reconnecting) {
+                AgentFlavorBadge(flavor)
+            }
+            Text(
+                if (reconnecting) stringResource(R.string.chat_reconnecting_retry) else header.subtitle.orEmpty(),
+                style = app.hapi.companion.ui.theme.HapiTypography.caption,
+                color = if (reconnecting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

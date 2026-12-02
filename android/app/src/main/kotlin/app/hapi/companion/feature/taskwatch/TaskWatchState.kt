@@ -2,13 +2,20 @@ package app.hapi.companion.feature.taskwatch
 
 import app.hapi.protocol.chat.isAskUserQuestionToolName
 import app.hapi.protocol.chat.isRequestUserInputToolName
-import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.HarnessTask
 import app.hapi.protocol.wire.HarnessTaskStatus
+import app.hapi.protocol.wire.Session
+import app.hapi.protocol.wire.SessionSummary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class WatchTarget(val hubUrl: String, val sessionId: String, val overlay: Boolean, val taskId: String? = null)
+data class WatchTarget(
+    val hubUrl: String,
+    val sessionId: String,
+    val overlay: Boolean,
+    val taskId: String? = null,
+    val expandImmediately: Boolean = false,
+)
 
 /** Process-only: monitoring never starts without a fresh user gesture. */
 object TaskWatchRuntime {
@@ -19,9 +26,13 @@ object TaskWatchRuntime {
 enum class WatchStage { Syncing, Disconnected, Running, Approval, Input, Idle, Stopped, Error, Unavailable }
 
 data class TaskWatchState(
-    val title: String = "HAPI",
+    val title: String = "AnyHarness",
+    val flavor: String? = null,
+    val directoryName: String? = null,
     val stage: WatchStage = WatchStage.Syncing,
     val pending: Int = 0,
+    val otherPendingCount: Int = 0,
+    val otherPendingSessionId: String? = null,
     val startedAt: Long? = null,
     val syncedAt: Long? = null,
     val requestId: String? = null,
@@ -45,20 +56,34 @@ internal fun taskWatchState(task: HarnessTask): TaskWatchState {
         "unavailable" -> WatchStage.Unavailable
         else -> WatchStage.Syncing
     }
-    return TaskWatchState(title = task.title, stage = stage, pending = status?.requests?.size ?: 0,
-        startedAt = status?.startedAt?.takeIf { stage == WatchStage.Running }, syncedAt = status?.observedAt,
-        requestId = request?.requestId, question = request?.kind == "input", requestSessionId = request?.sessionId,
-        mainSessionId = task.sessionId, aggregate = status,
-        queueControl = task.session?.queueControl?.takeIf { request == null || request.sessionId == task.sessionId })
+    return TaskWatchState(
+        title = task.title,
+        flavor = task.session?.metadata?.flavor,
+        directoryName = task.session?.metadata?.path?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() },
+        stage = stage,
+        pending = status?.requests?.size ?: 0,
+        startedAt = status?.startedAt?.takeIf { stage == WatchStage.Running },
+        syncedAt = status?.observedAt,
+        requestId = request?.requestId,
+        question = request?.kind == "input",
+        requestSessionId = request?.sessionId,
+        mainSessionId = task.sessionId,
+        aggregate = status,
+        queueControl = task.session?.queueControl?.takeIf { request == null || request.sessionId == task.sessionId },
+    )
 }
 
-/** Connection freshness outranks cached activity; idle is never evidence of success. */
+/**
+ * Pure SSE watch projection for the focused session plus global background
+ * pending-approval radar across all sessions (FR-4.2, RL-3).
+ */
 internal fun taskWatchState(
     session: Session?,
     connected: Boolean,
     fresh: Boolean,
     syncedAt: Long?,
     endedReason: String? = null,
+    allSessions: List<SessionSummary> = emptyList(),
 ): TaskWatchState {
     val requests = session?.agentState?.requests.orEmpty().values
     val questions = requests.count { isAskUserQuestionToolName(it.tool) || isRequestUserInputToolName(it.tool) }
@@ -75,17 +100,31 @@ internal fun taskWatchState(
         session.thinking -> WatchStage.Running
         else -> WatchStage.Idle
     }
+    val dirName = (session?.metadata?.worktree?.basePath ?: session?.metadata?.path)
+        ?.trimEnd('/', '\\')
+        ?.substringAfterLast('/')
+        ?.substringAfterLast('\\')
+        ?.takeIf { it.isNotBlank() }
+    val otherPending = allSessions
+        .filter { it.id != session?.id && it.active && it.pendingRequestsCount > 0 && it.metadata?.lifecycleState != "archived" }
+        .sortedBy { it.pendingRequests.firstOrNull()?.since ?: it.updatedAt }
+    val otherPendingCount = otherPending.sumOf { it.pendingRequestsCount }
     return TaskWatchState(
         queueControl = session?.queueControl,
         requestId = first?.key,
         question = first?.value?.tool?.let { isAskUserQuestionToolName(it) || isRequestUserInputToolName(it) } == true,
         title = session?.metadata?.name?.takeIf { it.isNotBlank() }
             ?: session?.metadata?.summary?.text?.takeIf { it.isNotBlank() }
-            ?: session?.metadata?.path?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')
-                ?.takeIf { it.isNotBlank() } ?: "HAPI",
+            ?: dirName
+            ?: "AnyHarness",
+        flavor = session?.metadata?.flavor,
+        directoryName = dirName,
         stage = stage,
         pending = requests.size,
+        otherPendingCount = otherPendingCount,
+        otherPendingSessionId = otherPending.firstOrNull()?.id,
         startedAt = session?.activeTurnStartedAt?.takeIf { stage == WatchStage.Running && it > 0 },
         syncedAt = syncedAt,
+        mainSessionId = session?.id,
     )
 }

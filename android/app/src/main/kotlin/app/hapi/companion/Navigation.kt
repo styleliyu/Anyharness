@@ -478,17 +478,8 @@ fun HapiNavigation() {
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
             val appContext = LocalContext.current.applicationContext
-            val task by produceState<HarnessTask?>(null, hubGraph, sessionId) {
-                while (true) {
-                    try {
-                        val taskId = value?.taskId
-                        value = (if (taskId == null) hubGraph.session.api.findHarnessTask(sessionId)
-                            else hubGraph.session.api.getHarnessTask(taskId)).task
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { value = value?.copy(status = null) }
-                    delay(if (value == null) 15000 else 4000)
-                }
-            }
+            // Pure SSE-backed native session chat (RL-3: zero periodic HarnessTask HTTP polling).
+            val task: HarnessTask? = null
 
             // Feed the FCM suppress-when-open rule: while this chat is on
             // screen, its session's pushes stay silent (SSE already shows

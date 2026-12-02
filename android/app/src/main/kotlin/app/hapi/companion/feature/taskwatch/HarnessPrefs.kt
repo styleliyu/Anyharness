@@ -13,6 +13,19 @@ internal class HarnessPrefs(context: Context) {
     fun saveList(key: String, values: List<String>) { prefs.edit().putString(key, JSONArray(values).toString()).apply() }
     fun model(agent: String): String? = prefs.getString("model:$agent", null)
     fun saveModel(agent: String, value: String?) { prefs.edit().putString("model:$agent", value ?: "auto").apply() }
+    /** Remembers the batch default native Agent per directory with a global fallback (FR-2.3). */
+    fun lastAgent(directoryKey: String? = null): String? {
+        if (!directoryKey.isNullOrBlank()) {
+            prefs.getString("batch_agent:$directoryKey", null)?.let { return it }
+        }
+        return prefs.getString("batch_agent:global", null)
+    }
+    fun saveLastAgent(agent: String, directoryKey: String? = null) {
+        prefs.edit().apply {
+            putString("batch_agent:global", agent)
+            if (!directoryKey.isNullOrBlank()) putString("batch_agent:$directoryKey", agent)
+        }.apply()
+    }
     fun saveTarget(target: WatchTarget) {
         prefs.edit().putString("hub", target.hubUrl).putString("session", target.sessionId).putString("task", target.taskId).apply()
     }
