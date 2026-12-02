@@ -46,9 +46,11 @@ import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.NewTaskChoice
 import app.hapi.companion.feature.taskwatch.createDirectoryTask
+import app.hapi.data.api.ApiError
 import app.hapi.protocol.wire.SendMessageRequest
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val PRIMARY_AGENT_ORDER = listOf("agy", "codex", "dsh")
@@ -132,6 +134,7 @@ internal fun QuickNewWindowSheet(
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var pendingLocalId by remember { mutableStateOf<String?>(null) }
+    var createdSessionId by remember { mutableStateOf<String?>(null) }
 
     val targetMachineId = selectedCandidate?.machineId
     val targetDirectory = selectedCandidate?.path
@@ -325,16 +328,31 @@ internal fun QuickNewWindowSheet(
                             try {
                                 prefs.saveLastAgent(agent, directoryKey)
                                 val choice = NewTaskChoice(target.machineId, target.path, availableAgents)
-                                val sessionId = createDirectoryTask(context, hub, prefs, choice, agent)
+                                val sessionId = createdSessionId ?: createDirectoryTask(context, hub, prefs, choice, agent).also {
+                                    createdSessionId = it
+                                }
                                 val trimmedPrompt = promptText.trim()
                                 if (trimmedPrompt.isNotEmpty()) {
                                     val localId = pendingLocalId ?: UUID.randomUUID().toString().also { pendingLocalId = it }
-                                    hub.session.api.sendMessage(
-                                        sessionId,
-                                        SendMessageRequest(text = trimmedPrompt, localId = localId),
-                                    )
+                                    val request = SendMessageRequest(text = trimmedPrompt, localId = localId)
+                                    // Newly spawned DSH sessions take ~1-3s for ACP config + queue sync;
+                                    // retry only explicit 409 startup-not-ready rejections with the same localId.
+                                    var attempt = 0
+                                    while (true) {
+                                        try {
+                                            hub.session.api.sendMessage(sessionId, request)
+                                            break
+                                        } catch (apiErr: ApiError) {
+                                            val startupNotReady = apiErr.status == 409 &&
+                                                apiErr.code in setOf("configuration_unconfirmed", "control_unsettled")
+                                            if (!startupNotReady || attempt >= 12) throw apiErr
+                                            attempt++
+                                            delay(500)
+                                        }
+                                    }
                                 }
                                 pendingLocalId = null
+                                createdSessionId = null
                                 onDismiss()
                                 onCreated(sessionId)
                             } catch (cancelled: CancellationException) {
