@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, isKnownFlavor, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { type SessionReadStateRequest, isKnownFlavor, isLiveLifecycleState, isSteeringSupportedForSession, MACHINE_CAPABILITIES, type LocalAgentSessionFlavor, type LocalResumeTarget, type Metadata, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -20,6 +20,7 @@ import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import { SessionConfigurationError } from './sessionConfigurationError'
+import { LocalSessionSynchronizer, type LocalSessionSyncResult } from './localSessionSync'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import type {
     MessageContentSearchMatch,
@@ -200,6 +201,8 @@ function extractClaudeUserMessageTextFromAgentOutput(content: unknown): string |
 }
 
 export class SyncEngine {
+    private readonly localSessionSynchronizer = new LocalSessionSynchronizer()
+    private readonly localSessionLastSyncAt = new Map<string, number>()
     private readonly archiveRequests = new Map<string, Promise<void>>()
     private readonly eventPublisher: EventPublisher
     private readonly sessionCache: SessionCache
@@ -1167,6 +1170,14 @@ export class SyncEngine {
 
     handleMachineAlive(payload: { machineId: string; time: number; health?: unknown }): void {
         this.machineCache.handleMachineAlive(payload)
+        const machine = this.machineCache.getMachine(payload.machineId)
+        if (!machine || !machine.active) return
+        const key = `${machine.namespace}:${machine.id}`
+        const lastSync = this.localSessionLastSyncAt.get(key) ?? 0
+        if (Date.now() - lastSync >= 30_000) {
+            this.localSessionLastSyncAt.set(key, Date.now())
+            void this.syncLocalAgentSessionsForMachine(machine.id, machine.namespace).catch(() => {})
+        }
     }
 
     /**
@@ -3967,6 +3978,8 @@ export class SyncEngine {
             return { type: 'success', sessionId: access.sessionId }
         }
 
+        await this.hydrateLocalSessionMessagesIfNeeded(access.sessionId, namespace)
+
         // tiann/hapi#824 — invisible, automatic, per-session ACP migration on
         // first open. If this is a legacy stream-json Cursor session and we
         // can safely migrate it right now (no other agent acp transport
@@ -5264,6 +5277,55 @@ export class SyncEngine {
 
     async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
         return await this.rpcGateway.listOpencodeSessionsForMachine(machineId, cwd, sessionIds)
+    }
+
+    async listLocalAgentSessionsForMachine(
+        machineId: string,
+        options?: { flavors?: LocalAgentSessionFlavor[]; limit?: number }
+    ) {
+        return await this.rpcGateway.listLocalAgentSessionsForMachine(machineId, options)
+    }
+
+    async loadLocalAgentSessionMessagesForMachine(
+        machineId: string,
+        flavor: LocalAgentSessionFlavor,
+        nativeSessionId: string
+    ) {
+        return await this.rpcGateway.loadLocalAgentSessionMessagesForMachine(machineId, flavor, nativeSessionId)
+    }
+
+    private localSessionSyncHost() {
+        return {
+            store: this.store,
+            getMachineByNamespace: (machineId: string, namespace: string) => this.getMachineByNamespace(machineId, namespace),
+            getSessionsByNamespace: (namespace: string) => this.getSessionsByNamespace(namespace),
+            getSessionByNamespace: (sessionId: string, namespace: string) => this.getSessionByNamespace(sessionId, namespace),
+            getOrCreateSession: (tag: string, metadata: unknown, agentState: unknown, namespace: string) =>
+                this.getOrCreateSession(tag, metadata, agentState, namespace),
+            updateSessionMetadata: (sessionId: string, metadata: Metadata, expectedVersion: number, namespace: string) => {
+                const res = this.store.sessions.updateSessionMetadata(sessionId, metadata, expectedVersion, namespace, { touchUpdatedAt: false })
+                return res.result === 'success'
+            },
+            refreshSessionInCache: (sessionId: string) => {
+                this.sessionCache.refreshSession(sessionId)
+            },
+            listLocalAgentSessionsForMachine: (machineId: string, options?: { flavors?: LocalAgentSessionFlavor[]; limit?: number }) =>
+                this.listLocalAgentSessionsForMachine(machineId, options),
+            loadLocalAgentSessionMessagesForMachine: (machineId: string, flavor: LocalAgentSessionFlavor, nativeSessionId: string) =>
+                this.loadLocalAgentSessionMessagesForMachine(machineId, flavor, nativeSessionId)
+        }
+    }
+
+    async syncLocalAgentSessionsForMachine(
+        machineId: string,
+        namespace: string,
+        options?: { flavors?: LocalAgentSessionFlavor[]; limit?: number }
+    ): Promise<LocalSessionSyncResult> {
+        return await this.localSessionSynchronizer.syncMachine(this.localSessionSyncHost(), machineId, namespace, options)
+    }
+
+    async hydrateLocalSessionMessagesIfNeeded(sessionId: string, namespace: string): Promise<void> {
+        await this.localSessionSynchronizer.hydrateMessagesIfNeeded(this.localSessionSyncHost(), sessionId, namespace)
     }
 
     async archiveCodexSessionForMachine(machineId: string, sessionId: string): Promise<RpcArchiveCodexSessionResponse> {

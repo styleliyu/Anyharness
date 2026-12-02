@@ -29,6 +29,25 @@ export function getAgentLaunchCommand(
     if (flavor === 'claude') return env.HAPI_CLAUDE_PATH?.trim() || DEFAULT_COMMANDS.claude
     if (flavor === 'copilot') return env.COPILOT_CLI_PATH?.trim() || DEFAULT_COMMANDS.copilot
     if (flavor === 'dsh') return env.HAPI_DSH_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.dsh
+    if (flavor === 'agy' && process.platform === 'win32') {
+        const direct = resolveExecutable(DEFAULT_COMMANDS.agy, { pathValue: env.PATH, pathExt: env.PATHEXT })
+        if (direct) return direct
+        const fallbackDirs = [
+            env.USERPROFILE ? win32.join(env.USERPROFILE, '.gemini', 'bin') : null,
+            env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Programs', 'Antigravity', 'bin') : null,
+            env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Programs', 'Antigravity', 'resources', 'app', 'bin') : null,
+            env.APPDATA ? win32.join(env.APPDATA, 'npm') : null,
+            env.USERPROFILE ? win32.join(env.USERPROFILE, '.gemini', 'antigravity', 'bin') : null,
+        ].filter((dir): dir is string => Boolean(dir))
+        if (fallbackDirs.length > 0) {
+            const fallback = resolveExecutable(DEFAULT_COMMANDS.agy, {
+                platform: 'win32',
+                pathValue: fallbackDirs.join(';'),
+                pathExt: env.PATHEXT,
+            })
+            if (fallback) return fallback
+        }
+    }
     return DEFAULT_COMMANDS[flavor]
 }
 

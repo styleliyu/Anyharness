@@ -287,18 +287,44 @@ internal fun ChatTranscript(
                 }
             }
         }
+        val hasPendingApproval = remember(rows) {
+            rows.any { row ->
+                when (val block = row.block) {
+                    is app.hapi.protocol.chat.ToolCallBlock -> block.tool.permission?.status == "pending"
+                    is app.hapi.protocol.chat.ToolGroupBlock -> block.tools.any { it.tool.permission?.status == "pending" }
+                    else -> false
+                }
+            }
+        }
         if (!followsTail || state.requiresLatestReset || jumpingLatest) {
             Surface(
-                shape = androidx.compose.foundation.shape.CircleShape,
-                tonalElevation = 4.dp,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                color = if (hasPendingApproval) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = if (hasPendingApproval) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                border = if (hasPendingApproval) null else androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                shadowElevation = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 10.dp),
             ) {
                 TextButton(
-                    onClick = onJumpToLatest, enabled = !jumpingLatest,
+                    onClick = onJumpToLatest,
+                    enabled = !jumpingLatest,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier.testTag("chat-latest"),
                 ) {
-                    if (jumpingLatest) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                    Text(stringResource(R.string.chat_back_to_latest))
+                    if (jumpingLatest) {
+                        CircularProgressIndicator(
+                            Modifier.size(13.dp).padding(end = 4.dp),
+                            strokeWidth = 2.dp,
+                            color = if (hasPendingApproval) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = if (hasPendingApproval) "✳ 直达待审批" else "↓ ${stringResource(R.string.chat_back_to_latest)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasPendingApproval) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
         }

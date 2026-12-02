@@ -11,20 +11,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** sp delegates scaling (including Android 14's nonlinear scaling) to the platform. */
 object HapiTypography {
-    /** Primary reading style: chat bubbles and long-form markdown. */
-    val body = TextStyle(fontSize = 16.sp, lineHeight = 24.sp)
+    /** Primary reading style: compact, crisp editorial rhythm (DESIGN.md #ds-claude §2.3). */
+    val body = TextStyle(fontSize = 15.sp, lineHeight = 22.sp)
+
+    /** Editorial serif page/section heading (used alongside terracotta `.`). */
+    val editorialTitle = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 23.sp,
+        lineHeight = 28.sp,
+    )
 
     /**
      * Monospace style for code blocks and CLI output. Material has no code
      * slot, so views that render code consume this token directly; it never
      * leaks into the shared scale's reading slots.
      */
-    val code = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 20.sp)
+    val code = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 18.sp)
 
     /** Compact metadata style: timestamps, counters, table headers. */
     val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)

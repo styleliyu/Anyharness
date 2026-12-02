@@ -296,11 +296,23 @@ describe('persistent desktop configuration', () => {
         expect(diag.items.map(i => i.id)).toEqual(['hub', 'runner', 'remote', 'workspace', 'agents']);
     });
 
-    test('desktop UI stays streamlined to 3 panels with zero Pi model pool or role import remnants', () => {
+    test('desktop UI adopts 4-panel Claude Editorial architecture with zero legacy clutter (RL-5)', () => {
         const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+        const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
         const js = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
+        const mainCjs = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
+        const controllerCjs = fs.readFileSync(path.join(__dirname, 'controller.cjs'), 'utf8');
         const navMatches = [...html.matchAll(/data-page="([^"]+)"/g)].map(m => m[1]);
-        expect(navMatches).toEqual(['connect', 'workspaces', 'agents']);
+        expect(navMatches).toEqual(['connect', 'workspaces', 'agents', 'settings']);
+        expect(mainCjs).toContain("titleBarStyle: 'hidden'");
+        expect(mainCjs).toContain('titleBarOverlay');
+        expect(css).toContain('#F5EFE6');
+        expect(css).toContain('#191816');
+        expect(css).toContain('#B85C3D');
+        expect(html).not.toContain('<textarea');
+        expect(html).not.toContain('<details');
+        expect(html + js).not.toContain('still-fantasy.com');
+        expect(html + js + controllerCjs).not.toContain('icacls');
         for (const forbidden of ['model-import', 'role-import', 'model-services', 'prepared-pi', 'auth-sessions']) {
             expect(js).not.toContain(forbidden);
         }
@@ -328,5 +340,175 @@ describe('persistent desktop configuration', () => {
         expect(controller.snapshot().logs.some(line => line.includes(deletedDir))).toBe(true);
         // Persisted desktop.json is cleaned automatically
         expect(loadConfig(home).workspaceRoots).toEqual([fs.realpathSync(existingDir)]);
+    });
+
+    test('discovers agy in ~/.gemini/bin, extracts DisplayIcon install dir, and reports credentialsReady without reading secrets (RL-2)', () => {
+        const fakeHome = temporary();
+        const geminiBin = path.join(fakeHome, '.gemini', 'bin');
+        const agyExe = path.join(geminiBin, 'agy.exe');
+        const agyHome = path.join(fakeHome, '.gemini', 'antigravity');
+        const codexHome = path.join(fakeHome, '.codex');
+        fs.mkdirSync(geminiBin, { recursive: true });
+        fs.mkdirSync(agyHome, { recursive: true });
+        fs.mkdirSync(codexHome, { recursive: true });
+        fs.writeFileSync(agyExe, 'MZ');
+        fs.writeFileSync(path.join(geminiBin, 'agy.version.json'), JSON.stringify({ version: '2.37.0' }));
+        fs.writeFileSync(path.join(agyHome, 'installation_id'), 'install-1');
+        fs.writeFileSync(path.join(codexHome, 'auth.json'), JSON.stringify({ access_token: 'super-secret-codex-oauth-token' }));
+
+        const discovered = discoverAgents(
+            { agents: {} },
+            {
+                platform: 'win32',
+                home: fakeHome,
+                locations: [],
+                env: { PATH: '', CODEX_HOME: codexHome }
+            }
+        );
+        const byId = Object.fromEntries(discovered.map(row => [row.id, row]));
+        expect(byId.agy).toMatchObject({
+            found: true,
+            primary: true,
+            executable: agyExe,
+            version: '2.37.0',
+            credentialsReady: true
+        });
+        expect(byId.codex.credentialsReady).toBe(true);
+        expect(JSON.stringify(discovered)).not.toContain('super-secret-codex-oauth-token');
+        const { extractDirFromExecutableHint } = require('./discovery.cjs');
+        expect(extractDirFromExecutableHint('C:\\Users\\dev\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe,0'))
+            .toBe('C:\\Users\\dev\\AppData\\Local\\Programs\\antigravity');
+    });
+
+    test('auto-discovers deduplicated agent workspaces by default and toggles hiddenWorkspaces with Runner-only hot reload (RL-4)', async () => {
+        const { EventEmitter } = require('node:events');
+        const { Database } = require('bun:sqlite');
+        const { pathToFileURL } = require('node:url');
+        const { discoverAgentWorkspaces, clearWorkspaceDiscoveryCache } = require('./projects.cjs');
+
+        clearWorkspaceDiscoveryCache();
+        const home = temporary();
+        const fakeUserHome = temporary();
+        const projectA = temporary();
+        const projectB = temporary();
+
+        // Seed AGY DB pointing to projectA
+        const agyHome = path.join(fakeUserHome, '.gemini', 'antigravity');
+        fs.mkdirSync(agyHome, { recursive: true });
+        const db = new Database(path.join(agyHome, 'conversation_summaries.db'));
+        db.exec(`
+            CREATE TABLE conversation_summaries (
+                conversation_id text PRIMARY KEY,
+                title text, preview text, step_count integer,
+                last_modified_time text, workspace_uris text,
+                parent_conversation_id text, killed integer, app_data_dir text
+            );
+            INSERT INTO conversation_summaries VALUES (
+                '11111111-1111-4111-8111-111111111111', 'A', 'A', 2,
+                '2026-12-02T10:00:00Z', '${JSON.stringify([pathToFileURL(projectA).href])}',
+                '', 0, 'antigravity'
+            );
+        `);
+        db.close();
+
+        // Seed Codex session pointing to projectA (different case/slashes) and projectB
+        const codexHome = path.join(fakeUserHome, '.codex');
+        const codexSessDir = path.join(codexHome, 'sessions', '2026', '12', '02');
+        fs.mkdirSync(codexSessDir, { recursive: true });
+        fs.writeFileSync(path.join(codexSessDir, 's1.jsonl'), JSON.stringify({
+            type: 'session_meta',
+            payload: { id: '22222222-2222-4222-8222-222222222222', cwd: projectA.replaceAll('\\', '/').toLowerCase() }
+        }) + '\n');
+        fs.writeFileSync(path.join(codexSessDir, 's2.jsonl'), JSON.stringify({
+            type: 'session_meta',
+            payload: { id: '33333333-3333-4333-8333-333333333333', cwd: projectB }
+        }) + '\n');
+
+        // Seed DSH workspace.json pointing to projectB and excluded ~/.codex
+        const dshHome = path.join(fakeUserHome, '.dsh');
+        fs.mkdirSync(path.join(dshHome, 'storages'), { recursive: true });
+        fs.writeFileSync(path.join(dshHome, 'storages', 'workspace.json'), JSON.stringify({
+            tables: {
+                workspaces: {
+                    w1: { path: projectB, updatedAt: '2026-12-02T11:00:00Z' },
+                    w2: { path: codexHome, updatedAt: '2026-12-02T11:05:00Z' }
+                }
+            }
+        }));
+
+        const discoveryOpts = { home: fakeUserHome, codexHome, agyHomes: [agyHome], dshHomes: [dshHome], excludeTemp: false };
+        const discovered = discoverAgentWorkspaces(discoveryOpts);
+        expect(discovered).toHaveLength(2);
+        const entryA = discovered.find(item => item.path.toLowerCase() === fs.realpathSync(projectA).toLowerCase());
+        const entryB = discovered.find(item => item.path.toLowerCase() === fs.realpathSync(projectB).toLowerCase());
+        expect(entryA.sources.sort()).toEqual(['agy', 'codex']);
+        expect(entryB.sources.sort()).toEqual(['codex', 'dsh']);
+
+        // Wire mock running Hub + Runner controller
+        const controller = new Controller(home, 'hapi.exe');
+        const makeProcess = (pid) => {
+            const emitter = new EventEmitter();
+            emitter.pid = pid;
+            emitter.exitCode = null;
+            emitter.killed = false;
+            emitter.kill = () => { emitter.killed = true; emitter.exitCode = 0; emitter.emit('exit', 0); };
+            return emitter;
+        };
+        const hubProc = makeProcess(7777);
+        let currentRunner = makeProcess(8001);
+        let activeRoots = [];
+        const syncedCalls = [];
+        controller.hub = hubProc;
+        controller.runner = currentRunner;
+        controller.phase = 'running';
+        controller.origin = 'http://127.0.0.1:4567';
+        controller.port = 4567;
+        controller.jwt = 'jwt-test';
+        controller.machineId = 'machine-1';
+        controller.child = (args) => {
+            const proc = makeProcess(9000);
+            if (args[0] === 'runner' && args[1] === 'stop') {
+                setImmediate(() => { proc.exitCode = 0; proc.emit('exit', 0); currentRunner.exitCode = 0; currentRunner.emit('exit', 0); });
+            } else if (args[0] === 'runner' && args[1] === 'start-sync') {
+                currentRunner = proc;
+                activeRoots = [];
+                for (let i = 0; i < args.length; i++) if (args[i] === '--workspace-root') activeRoots.push(args[i + 1]);
+            }
+            return proc;
+        };
+        controller.api = async (route, body) => {
+            syncedCalls.push(route);
+            if (route === '/api/machines') return { machines: [{ id: 'machine-1', active: true, metadata: { workspaceRoots: activeRoots } }] };
+            if (route === '/api/machines/machine-1/agent-availability') return { agents: [] };
+            if (route.startsWith('/api/projects?')) return { items: [], nextCursor: null };
+            if (route === '/api/projects/import') return { items: (body?.entries ?? []).map(() => ({ status: 'created' })) };
+            if (route === '/api/machines/machine-1/sync-local-sessions') return { ok: true, synced: 2, created: 2, updated: 0 };
+            throw new Error(`unexpected route ${route}`);
+        };
+
+        // Reconcile opens BOTH discovered projects by default without restarting Hub
+        const reconciled = await controller.reconcileDiscoveredWorkspaces(discoveryOpts);
+        expect(reconciled.reloaded).toBe('runner');
+        expect(hubProc.killed).toBe(false);
+        expect(controller.config.workspaceRoots).toHaveLength(2);
+        expect(syncedCalls).toContain('/api/machines/machine-1/sync-local-sessions');
+
+        // Hide projectA -> Runner hot reloads, Hub stays alive, subsequent reconcile respects hiddenWorkspaces!
+        const hiddenRes = await controller.setWorkspaceVisibility(projectA, false, discoveryOpts);
+        expect(hiddenRes.reloaded).toBe('runner');
+        expect(hubProc.killed).toBe(false);
+        expect(controller.config.workspaceRoots).toHaveLength(1);
+        expect(controller.config.hiddenWorkspaces).toHaveLength(1);
+
+        const reconciledAgain = await controller.reconcileDiscoveredWorkspaces(discoveryOpts);
+        expect(reconciledAgain.reloaded).toBe('saved');
+        expect(controller.config.workspaceRoots).toHaveLength(1);
+
+        // Restore projectA -> Runner hot reloads, projectA back in workspaceRoots
+        const restored = await controller.setWorkspaceVisibility(projectA, true, discoveryOpts);
+        expect(restored.reloaded).toBe('runner');
+        expect(hubProc.killed).toBe(false);
+        expect(controller.config.workspaceRoots).toHaveLength(2);
+        expect(controller.config.hiddenWorkspaces).toHaveLength(0);
     });
 });

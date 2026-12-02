@@ -30,25 +30,52 @@ function validateConfig(input, options = {}) {
     const pruned = options.pruned;
     if (!input || typeof input !== 'object' || !Array.isArray(input.projects)) throw new Error('项目配置无效');
     const resolveDirs = (list, errorMessage) => {
-        const result = [];
-        for (const p of list) {
+        const byKey = new Map();
+        for (const p of list ?? []) {
             if (typeof p !== 'string' || !path.isAbsolute(p)) {
                 if (pruneMissing) { pruned?.push(String(p)); continue; }
                 throw new Error(errorMessage);
             }
             try {
                 if (!fs.statSync(p).isDirectory()) throw new Error(errorMessage);
-                result.push(fs.realpathSync(p));
+                let real = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p);
+                if (process.platform === 'win32' && /^[a-z]:\\/.test(real)) real = real[0].toUpperCase() + real.slice(1);
+                const key = process.platform === 'win32' ? real.toLowerCase() : real;
+                if (!byKey.has(key)) byKey.set(key, real);
             } catch {
                 if (pruneMissing) { pruned?.push(p); continue; }
                 throw new Error(errorMessage);
             }
         }
-        return [...new Set(result)];
+        return Array.from(byKey.values());
+    };
+    const normalizePathList = list => {
+        const byKey = new Map();
+        for (const p of Array.isArray(list) ? list : []) {
+            if (typeof p !== 'string' || !p.trim() || !path.isAbsolute(p.trim())) continue;
+            let value = p.trim();
+            try {
+                if (fs.existsSync(value) && fs.statSync(value).isDirectory()) {
+                    value = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(value) : fs.realpathSync(value);
+                }
+            } catch { /* keep normalized string so hidden entries survive temporarily unmounted paths */ }
+            if (process.platform === 'win32') {
+                value = value.replaceAll('/', '\\');
+                if (/^[a-z]:\\/.test(value)) value = value[0].toUpperCase() + value.slice(1);
+                if (!/^[A-Z]:\\$/.test(value)) value = value.replace(/\\+$/, '');
+            } else if (value !== '/') {
+                value = value.replace(/\/+$/, '');
+            }
+            const key = process.platform === 'win32' ? value.toLowerCase() : value;
+            if (!byKey.has(key)) byKey.set(key, value);
+        }
+        return Array.from(byKey.values());
     };
     const projects = resolveDirs(input.projects, '请选择存在的项目目录');
     const agents = {};
     const workspaceRoots = resolveDirs(input.workspaceRoots ?? projects, '请选择存在的开放目录');
+    const hiddenWorkspaces = normalizePathList(input.hiddenWorkspaces);
+    const manualWorkspaces = resolveDirs(input.manualWorkspaces ?? [], '请选择存在的手动目录');
     for (const [id, value] of Object.entries(input.agents ?? {})) {
         if (!AGENTS[id] || !value || typeof value !== 'object') {
             if (pruneMissing) { pruned?.push(`agent:${id}`); continue; }
@@ -83,12 +110,36 @@ function validateConfig(input, options = {}) {
         const url = new URL(publicUrl);
         if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('请输入无路径的 HTTPS Hub 地址');
     }
-    return { projects, workspaceRoots, projectMigrationComplete: input.projectMigrationComplete === true, agents, relay: input.relay !== false, relayForceTcp: input.relayForceTcp !== false, publicUrl, startOnLogin: input.startOnLogin === true };
+    return {
+        projects,
+        workspaceRoots,
+        hiddenWorkspaces,
+        manualWorkspaces,
+        projectMigrationComplete: input.projectMigrationComplete === true,
+        agents,
+        relay: input.relay !== false,
+        relayForceTcp: input.relayForceTcp !== false,
+        publicUrl,
+        startOnLogin: input.startOnLogin === true,
+        theme: input.theme === 'dark' ? 'dark' : 'light'
+    };
 }
 function loadConfig(home, pruned = null) {
     const file = path.join(home, 'desktop.json');
     const value = readJson(file, null);
-    if (!value) return { projects: [], workspaceRoots: [], projectMigrationComplete: false, agents: {}, relay: true, relayForceTcp: true, publicUrl: '', startOnLogin: false };
+    if (!value) return {
+        projects: [],
+        workspaceRoots: [],
+        hiddenWorkspaces: [],
+        manualWorkspaces: [],
+        projectMigrationComplete: false,
+        agents: {},
+        relay: true,
+        relayForceTcp: true,
+        publicUrl: '',
+        startOnLogin: false,
+        theme: 'light'
+    };
     const removed = Array.isArray(pruned) ? pruned : [];
     const config = validateConfig(value, { pruneMissing: true, pruned: removed });
     if (removed.length) {

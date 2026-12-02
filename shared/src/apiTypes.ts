@@ -292,6 +292,60 @@ export type ListCodexSessionsRpcResponse = z.infer<typeof ListCodexSessionsRpcRe
 export type ArchiveCodexSessionRpcRequest = z.infer<typeof ArchiveCodexSessionRpcRequestSchema>
 export type ArchiveCodexSessionRpcResponse = z.infer<typeof ArchiveCodexSessionRpcResponseSchema>
 
+export const LocalAgentSessionFlavorSchema = z.enum(['agy', 'codex', 'dsh'])
+export type LocalAgentSessionFlavor = z.infer<typeof LocalAgentSessionFlavorSchema>
+
+export const LocalAgentSessionOriginSchema = z.enum(['local-cli', 'local-gui'])
+export type LocalAgentSessionOrigin = z.infer<typeof LocalAgentSessionOriginSchema>
+
+export const LocalAgentSessionSummarySchema = z.object({
+    flavor: LocalAgentSessionFlavorSchema,
+    nativeSessionId: z.string().min(1),
+    title: z.string(),
+    lastUserMessage: z.string().nullable().optional(),
+    cwd: z.string().nullable().optional(),
+    file: z.string().min(1),
+    modifiedAt: z.number(),
+    origin: LocalAgentSessionOriginSchema,
+    resumable: z.boolean()
+})
+export type LocalAgentSessionSummary = z.infer<typeof LocalAgentSessionSummarySchema>
+
+export const LocalAgentImportedMessageSchema = z.object({
+    localId: z.string().min(1),
+    createdAt: z.number(),
+    content: z.unknown()
+})
+export type LocalAgentImportedMessage = z.infer<typeof LocalAgentImportedMessageSchema>
+
+export const ListLocalAgentSessionsRpcRequestSchema = z.object({
+    flavors: z.array(LocalAgentSessionFlavorSchema).optional(),
+    limit: z.number().int().min(1).max(200).optional()
+})
+export type ListLocalAgentSessionsRpcRequest = z.infer<typeof ListLocalAgentSessionsRpcRequestSchema>
+
+export const ListLocalAgentSessionsRpcResponseSchema = z.union([
+    z.object({ success: z.literal(true), sessions: z.array(LocalAgentSessionSummarySchema) }),
+    z.object({ success: z.literal(false), error: z.string() })
+])
+export type ListLocalAgentSessionsRpcResponse = z.infer<typeof ListLocalAgentSessionsRpcResponseSchema>
+
+export const LoadLocalAgentSessionMessagesRpcRequestSchema = z.object({
+    flavor: LocalAgentSessionFlavorSchema,
+    nativeSessionId: z.string().min(1)
+})
+export type LoadLocalAgentSessionMessagesRpcRequest = z.infer<typeof LoadLocalAgentSessionMessagesRpcRequestSchema>
+
+export const LoadLocalAgentSessionMessagesRpcResponseSchema = z.union([
+    z.object({
+        success: z.literal(true),
+        session: LocalAgentSessionSummarySchema,
+        messages: z.array(LocalAgentImportedMessageSchema)
+    }),
+    z.object({ success: z.literal(false), error: z.string() })
+])
+export type LoadLocalAgentSessionMessagesRpcResponse = z.infer<typeof LoadLocalAgentSessionMessagesRpcResponseSchema>
+
 export const PiImportedMessageContentSchema = CodexImportedMessageSchema
 
 export const PiImportedMessageSchema = z.object({

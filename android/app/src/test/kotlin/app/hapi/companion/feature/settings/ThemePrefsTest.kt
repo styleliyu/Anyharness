@@ -37,11 +37,11 @@ class ThemePrefsTest {
         val firstScope = newScope()
         try {
             val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = firstScope) { file })
-            assertEquals(ThemeSettings(ThemeMode.SYSTEM, dynamicColor = true), prefs.settings.first())
+            assertEquals(ThemeSettings(ThemeMode.LIGHT, dynamicColor = false), prefs.settings.first())
 
             prefs.setMode(ThemeMode.OLED)
-            prefs.setDynamicColor(false)
-            assertEquals(ThemeSettings(ThemeMode.OLED, dynamicColor = false), prefs.settings.first())
+            prefs.setDynamicColor(true)
+            assertEquals(ThemeSettings(ThemeMode.OLED, dynamicColor = true), prefs.settings.first())
         } finally {
             firstScope.coroutineContext[Job]?.cancelAndJoin()
         }
@@ -50,7 +50,7 @@ class ThemePrefsTest {
         val secondScope = newScope()
         try {
             val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = secondScope) { file })
-            assertEquals(ThemeSettings(ThemeMode.OLED, dynamicColor = false), prefs.settings.first())
+            assertEquals(ThemeSettings(ThemeMode.OLED, dynamicColor = true), prefs.settings.first())
         } finally {
             secondScope.coroutineContext[Job]?.cancelAndJoin()
         }
@@ -80,7 +80,7 @@ class ThemePrefsTest {
                 it[LanguagePrefs.LANGUAGE_KEY] = "klingon"
                 it[ThemePrefs.PRESET_KEY] = "windows-95"
             }
-            assertEquals(ThemeMode.SYSTEM, ThemePrefs(dataStore).settings.first().mode)
+            assertEquals(ThemeMode.LIGHT, ThemePrefs(dataStore).settings.first().mode)
             // Unknown language keys degrade to follow-system (B-M5a default).
             assertEquals(AppLanguage.SYSTEM, LanguagePrefs(dataStore).language.first())
             // Unknown preset ids degrade to the built-in schemes.

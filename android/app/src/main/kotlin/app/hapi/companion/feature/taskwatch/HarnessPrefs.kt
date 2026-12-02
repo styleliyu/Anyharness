@@ -39,6 +39,12 @@ internal class HarnessPrefs(context: Context) {
     fun saveReading(key: String, index: Int, offset: Int, tail: Boolean) {
         prefs.edit().putInt("reading:$key:index", index).putInt("reading:$key:offset", offset).putBoolean("reading:$key:tail", tail).apply()
     }
+    fun islandEnabled(): Boolean = prefs.getBoolean("island:enabled", true)
+    fun setIslandEnabled(enabled: Boolean) { prefs.edit().putBoolean("island:enabled", enabled).apply() }
+    fun islandAutoHideInApp(): Boolean = prefs.getBoolean("island:auto_hide_in_app", true)
+    fun setIslandAutoHideInApp(enabled: Boolean) { prefs.edit().putBoolean("island:auto_hide_in_app", enabled).apply() }
+    fun codeWrapEnabled(): Boolean = prefs.getBoolean("ui:code_wrap", true)
+    fun setCodeWrapEnabled(enabled: Boolean) { prefs.edit().putBoolean("ui:code_wrap", enabled).apply() }
     companion object {
         val CAPSULE_ACTIONS = listOf("files", "model", "agent", "modes", "usage")
         val NOTIFICATION_ACTIONS = listOf("reply", "stop", "resume", "approval", "open")

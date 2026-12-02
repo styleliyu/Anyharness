@@ -56,6 +56,7 @@ data class SessionSummaryMetadata(
     val agentSessionId: String? = null,
     val lifecycleState: String? = null,
     val hapiMcpUrl: String? = null,
+    val sessionOrigin: String? = null,
 )
 
 @Serializable

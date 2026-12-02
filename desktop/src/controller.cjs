@@ -4,6 +4,7 @@ const os = require('node:os');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { discoverAgents } = require('./discovery.cjs');
+const { discoverAgentWorkspaces, normalizeWorkspacePath, workspaceKeyFor } = require('./projects.cjs');
 const { AGENTS, readJson, loadConfig, validateConfig, writeJson, ensureToken, buildEnvironment } = require('./config.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -110,6 +111,8 @@ class Controller {
                     this.config.agents[agent.id] = { ...this.config.agents[agent.id], executable: agent.executable, args: this.config.agents[agent.id]?.args ?? [] };
                 }
             }
+            const autoMerged = this.mergeDiscoveredWorkspacesIntoConfig(this.config);
+            this.config = autoMerged.config;
             writeJson(path.join(this.home, 'desktop.json'), this.config);
             this.environment = buildEnvironment(this.home, this.config, this.token, port);
             this.environment.ANYHARNESS_UPDATE_DIR = path.join(this.resources, 'updates');
@@ -126,8 +129,12 @@ class Controller {
                     writeJson(path.join(this.home, 'desktop.json'), this.config);
                 }
             }
+            if (this.config.workspaceRoots.length) {
+                try { await this.importProjects(this.config.workspaceRoots); } catch { /* non-fatal */ }
+            }
             if (this.config.publicUrl) this.publicUrl = this.config.publicUrl;
             this.phase = 'running';
+            void this.syncLocalSessions().catch(() => {});
             if (this.publicUrl) {
                 void this.probePublicEndpoint(this.publicUrl).catch(() => {});
             }
@@ -193,6 +200,156 @@ class Controller {
     }
     discover() {
         return discoverAgents(this.config);
+    }
+    discoverWorkspaces(options = {}) {
+        return discoverAgentWorkspaces({
+            extraDshHome: path.join(this.home, 'dsh'),
+            ...options
+        });
+    }
+    mergeDiscoveredWorkspacesIntoConfig(baseConfig, discoveryOptions = {}) {
+        const discovered = this.discoverWorkspaces(discoveryOptions);
+        const hiddenKeys = new Set((baseConfig.hiddenWorkspaces ?? []).map(p => workspaceKeyFor(p)));
+        const openByKey = new Map();
+        const addOpen = rawPath => {
+            const norm = normalizeWorkspacePath(rawPath);
+            if (!norm) return;
+            if (hiddenKeys.has(norm.key)) return;
+            if (!openByKey.has(norm.key)) openByKey.set(norm.key, norm.path);
+        };
+        for (const p of baseConfig.workspaceRoots ?? []) addOpen(p);
+        for (const p of baseConfig.manualWorkspaces ?? []) addOpen(p);
+        for (const item of discovered) addOpen(item.path);
+        const nextRoots = Array.from(openByKey.values());
+        const changed = !this.sameRoots(baseConfig.workspaceRoots ?? [], nextRoots);
+        const config = validateConfig({
+            ...baseConfig,
+            workspaceRoots: nextRoots
+        }, { pruneMissing: true });
+        return { config, discovered, changed };
+    }
+    async syncLocalSessions() {
+        if (this.phase !== 'running' || !this.jwt || !this.machineId) return { ok: false, synced: 0, created: 0, updated: 0 };
+        return this.api(`/api/machines/${encodeURIComponent(this.machineId)}/sync-local-sessions`, {});
+    }
+    async reconcileDiscoveredWorkspaces(discoveryOptions = {}) {
+        const merged = this.mergeDiscoveredWorkspacesIntoConfig(this.config, discoveryOptions);
+        let reloaded = 'saved';
+        if (merged.changed) {
+            const applied = await this.apply(merged.config);
+            reloaded = applied.reloaded;
+        }
+        if (this.phase === 'running' && this.jwt && this.machineId) {
+            if (this.config.workspaceRoots.length) {
+                try { await this.importProjects(this.config.workspaceRoots); } catch { /* non-fatal */ }
+            }
+            try { await this.syncLocalSessions(); } catch { /* non-fatal */ }
+        }
+        return { reloaded, discovered: merged.discovered, workspaceRoots: this.config.workspaceRoots };
+    }
+    async setWorkspaceVisibility(targetPath, visible, discoveryOptions = {}) {
+        const norm = normalizeWorkspacePath(targetPath);
+        const key = norm ? norm.key : workspaceKeyFor(targetPath);
+        const canonicalPath = norm ? norm.path : String(targetPath ?? '').trim();
+        if (!key || !canonicalPath) throw new Error('工作目录路径无效');
+
+        const hiddenByKey = new Map((this.config.hiddenWorkspaces ?? []).map(p => [workspaceKeyFor(p), p]));
+        if (visible) {
+            hiddenByKey.delete(key);
+        } else {
+            hiddenByKey.set(key, canonicalPath);
+        }
+        const rootsByKey = new Map((this.config.workspaceRoots ?? []).map(p => [workspaceKeyFor(p), p]));
+        if (visible) {
+            if (!norm) throw new Error('目标目录不存在，无法恢复开放');
+            rootsByKey.set(key, norm.path);
+        } else {
+            rootsByKey.delete(key);
+        }
+
+        const nextConfig = validateConfig({
+            ...this.config,
+            hiddenWorkspaces: Array.from(hiddenByKey.values()),
+            workspaceRoots: Array.from(rootsByKey.values())
+        }, { pruneMissing: true });
+        const applied = await this.apply(nextConfig);
+        if (this.phase === 'running' && this.jwt && this.machineId) {
+            if (visible && norm) {
+                try { await this.importProjects([norm.path]); } catch { /* non-fatal */ }
+            }
+            try { await this.syncLocalSessions(); } catch { /* non-fatal */ }
+        }
+        return { ...applied, visible, path: canonicalPath, workspaces: await this.listWorkspaces(discoveryOptions) };
+    }
+    async addManualWorkspace(targetPath, discoveryOptions = {}) {
+        const norm = normalizeWorkspacePath(targetPath);
+        if (!norm) throw new Error('请选择存在的绝对目录');
+        const hidden = (this.config.hiddenWorkspaces ?? []).filter(p => workspaceKeyFor(p) !== norm.key);
+        const manualByKey = new Map((this.config.manualWorkspaces ?? []).map(p => [workspaceKeyFor(p), p]));
+        manualByKey.set(norm.key, norm.path);
+        const rootsByKey = new Map((this.config.workspaceRoots ?? []).map(p => [workspaceKeyFor(p), p]));
+        rootsByKey.set(norm.key, norm.path);
+        const nextConfig = validateConfig({
+            ...this.config,
+            hiddenWorkspaces: hidden,
+            manualWorkspaces: Array.from(manualByKey.values()),
+            workspaceRoots: Array.from(rootsByKey.values())
+        }, { pruneMissing: true });
+        const applied = await this.apply(nextConfig);
+        if (this.phase === 'running' && this.jwt && this.machineId) {
+            try { await this.importProjects([norm.path]); } catch { /* non-fatal */ }
+            try { await this.syncLocalSessions(); } catch { /* non-fatal */ }
+        }
+        return { ...applied, path: norm.path, workspaces: await this.listWorkspaces(discoveryOptions) };
+    }
+    async listWorkspaces(discoveryOptions = {}) {
+        const discovered = this.discoverWorkspaces(discoveryOptions);
+        const hubProjects = this.phase === 'running' && this.jwt && this.machineId
+            ? await this.projects().catch(() => ({ items: [], offline: true }))
+            : { items: [], offline: true };
+        const projectByKey = new Map();
+        for (const proj of hubProjects.items ?? []) {
+            const key = workspaceKeyFor(proj.path);
+            if (key) projectByKey.set(key, proj);
+        }
+        const hiddenKeys = new Set((this.config.hiddenWorkspaces ?? []).map(p => workspaceKeyFor(p)));
+        const manualKeys = new Set((this.config.manualWorkspaces ?? []).map(p => workspaceKeyFor(p)));
+        const openKeys = new Set((this.config.workspaceRoots ?? []).map(p => workspaceKeyFor(p)));
+
+        const byKey = new Map();
+        const upsert = (rawPath, patch = {}) => {
+            const norm = normalizeWorkspacePath(rawPath);
+            const key = norm ? norm.key : workspaceKeyFor(rawPath);
+            const displayPath = norm ? norm.path : rawPath;
+            if (!key) return;
+            const prev = byKey.get(key);
+            const sources = [...new Set([...(prev?.sources ?? []), ...(patch.sources ?? [])])];
+            const project = projectByKey.get(key) ?? prev?.project ?? null;
+            byKey.set(key, {
+                path: displayPath,
+                key,
+                name: path.basename(displayPath) || displayPath,
+                sources,
+                visible: openKeys.has(key) && !hiddenKeys.has(key),
+                hidden: hiddenKeys.has(key),
+                manual: manualKeys.has(key) || Boolean(prev?.manual) || Boolean(patch.manual),
+                exists: Boolean(norm),
+                lastActiveAt: Math.max(prev?.lastActiveAt ?? 0, patch.lastActiveAt ?? 0),
+                projectId: project?.projectId ?? null,
+                project
+            });
+        };
+        for (const item of discovered) upsert(item.path, { sources: item.sources, lastActiveAt: item.lastActiveAt });
+        for (const p of this.config.workspaceRoots ?? []) upsert(p);
+        for (const p of this.config.manualWorkspaces ?? []) upsert(p, { manual: true });
+        for (const p of this.config.hiddenWorkspaces ?? []) upsert(p);
+        for (const proj of hubProjects.items ?? []) upsert(proj.path, { project: proj });
+
+        return Array.from(byKey.values()).sort((a, b) => {
+            if (a.visible !== b.visible) return a.visible ? -1 : 1;
+            if (b.lastActiveAt !== a.lastActiveAt) return b.lastActiveAt - a.lastActiveAt;
+            return a.name.localeCompare(b.name);
+        });
     }
     hubConfigChanged(previous, next) {
         return previous.relay !== next.relay
@@ -336,7 +493,10 @@ class Controller {
                 thinking: Boolean(session.thinking),
                 pendingCount,
                 updatedAt: session.updatedAt ?? 0,
-                inWorkspace
+                inWorkspace,
+                origin: meta.sessionOrigin || 'remote',
+                agentSessionId: meta.agentSessionId || null,
+                hasConversationContent: Boolean(session.hasConversationContent)
             };
         }).sort((a, b) => {
             if (b.pendingCount !== a.pendingCount) return b.pendingCount - a.pendingCount;
@@ -487,7 +647,7 @@ class Controller {
             rootIssues,
             issues,
             aclHint: platform === 'win32'
-                ? '若 DSH 启动或写文件时提示 Windows 目录权限不足，请为工作区授予当前用户完全控制权限：icacls "<目录路径>" /grant "%USERNAME%":(OI)(CI)F'
+                ? '若 DSH 启动或写入文件提示目录权限不足，请在文件夹「属性 → 安全」中确认当前 Windows 用户具备完全读写权限。'
                 : '请确认当前用户对工作区目录具备读写执行权限。'
         };
     }

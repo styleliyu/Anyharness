@@ -1,6 +1,8 @@
 package app.hapi.companion
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -8,6 +10,7 @@ import androidx.work.Configuration
 import app.hapi.companion.di.AppGraph
 import app.hapi.companion.di.HapiWorkerFactory
 import app.hapi.companion.fcm.NotificationChannels
+import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
 
 /**
  * Owns the process-singleton [AppGraph]. Compose reads it through
@@ -36,6 +39,22 @@ class HapiApp : Application(), Configuration.Provider {
         appGraph = AppGraph(this)
         appGraph.start()
         NotificationChannels.ensureCreated(this)
+        var startedActivities = 0
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities++
+                TaskWatchRuntime.setAppForeground(startedActivities > 0)
+            }
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                TaskWatchRuntime.setAppForeground(startedActivities > 0)
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 appGraph.setForeground(true)
@@ -43,6 +62,7 @@ class HapiApp : Application(), Configuration.Provider {
 
             override fun onStop(owner: LifecycleOwner) {
                 appGraph.setForeground(false)
+                TaskWatchRuntime.setAppForeground(false)
             }
         })
     }

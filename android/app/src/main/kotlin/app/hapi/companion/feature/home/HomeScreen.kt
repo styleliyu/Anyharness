@@ -3,22 +3,27 @@ package app.hapi.companion.feature.home
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,26 +31,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.sessions.SessionDateRangePickerDialog
 import app.hapi.companion.feature.sessions.SessionFilterSheet
 import app.hapi.companion.feature.sessions.SessionListScreen
 import app.hapi.companion.feature.sessions.SessionListViewModel
+import app.hapi.companion.feature.settings.UnifiedSettingsTab
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
+import app.hapi.data.auth.JwtPeek
 
 private enum class FilterDestination { Closed, Filters, Dates }
-private enum class HomeTab { Workbench, Directories }
+private enum class HomeTab { Workbench, Directories, Settings }
 
 /**
- * Unified mobile workbench home (DESIGN.md §4.2):
- * - Top bar: Host online status + 1-tap Dynamic Island launch + Search + Settings
- * - Two clean bottom tabs: 「工作台」 (approvals + active windows) & 「工作目录」 (shared directories)
- * - Thumb-zone 「＋ 新窗口」 FAB launching batch-default native multi-CLI creation
- *
- * When `hubGraph == null` (legacy preview/instrumentation tests), falls back cleanly
- * to [SessionListScreen].
+ * Claude Editorial 3-tab mobile workbench home (PRD #fr-3 & DESIGN #arch-mobile-home):
+ * - Single-layer editorial TopAppBar (zero multi-server left icon, zero syncing grey bar)
+ * - 3 bottom tabs: 「工作台」 · 「工作目录」 · 「设置」
+ * - Single thumb-zone 「＋ 新窗口」 FAB (never duplicated inside directory details or settings)
  */
 @Composable
 fun HomeScreen(
@@ -56,17 +62,13 @@ fun HomeScreen(
     onPairAnotherHub: () -> Unit,
     onSignOut: () -> Unit,
     onOpenSession: (sessionId: String) -> Unit,
-    /** "+" FAB on the session list → advanced new-session form. */
     onNewSession: (() -> Unit)? = null,
-    /** Hub menu → settings scaffold. */
     onOpenSettings: (() -> Unit)? = null,
-    /** Global connection banner state; null hides the banner. */
+    onOpenUsage: (() -> Unit)? = null,
+    onOpenStorage: (() -> Unit)? = null,
     connectionChrome: ConnectionChrome? = null,
-    /** Runner version-skew banner state; null hides the banner. */
     runnerSkewChrome: RunnerSkewChrome? = null,
     hubGraph: HubGraph? = null,
-    onNewProjectTask: ((app.hapi.protocol.wire.HarnessProject) -> Unit)? = null,
-    onOpenTask: ((app.hapi.protocol.wire.HarnessTask) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     var searchExpanded by rememberSaveable(activeHubUrl) { mutableStateOf(state.searchQuery.isNotEmpty()) }
@@ -78,107 +80,149 @@ fun HomeScreen(
     var watchSessionId by remember { mutableStateOf<String?>(null) }
     var newWindowRequest by remember { mutableStateOf<DirectoryCandidate?>(null) }
     var showQuickNewWindow by remember { mutableStateOf(false) }
+    var deviceId by remember(activeHubUrl) { mutableStateOf<String?>(null) }
 
     val unifiedMode = hubGraph != null
     val sessions = hubGraph?.sessionStore?.sessions?.collectAsState()?.value.orEmpty()
     val machines = hubGraph?.machineStore?.machines?.collectAsState()?.value.orEmpty()
-    val projectState = hubGraph?.projectStore?.state?.collectAsState()?.value
+
+    LaunchedEffect(hubGraph?.hubUrl) {
+        deviceId = hubGraph?.session?.ensureFreshToken()?.let { JwtPeek.peek(it)?.deviceId }
+    }
+
     val pendingTotal = remember(sessions) {
         sessions.filter { it.active && it.metadata?.lifecycleState != "archived" }.sumOf { it.pendingRequestsCount }
     }
     val primaryMachine = remember(machines) { machines.firstOrNull { it.active } ?: machines.firstOrNull() }
     val hostLabel = remember(primaryMachine, machines) {
-        if (!unifiedMode) null
-        else primaryMachine?.metadata?.displayName?.takeIf { it.isNotBlank() }
+        primaryMachine?.metadata?.displayName?.takeIf { it.isNotBlank() }
             ?: primaryMachine?.metadata?.host?.takeIf { it.isNotBlank() }
             ?: "工作电脑"
     }
-    val hostOnline = remember(machines) {
-        if (!unifiedMode) null
-        else machines.any { it.active }
-    }
+    val hostOnline = remember(machines) { machines.any { it.active } }
+    val islandTarget by app.hapi.companion.feature.taskwatch.TaskWatchRuntime.target.collectAsState()
+    val islandActive = islandTarget != null
+    val homeContext = LocalContext.current
 
     val bestWatchCandidate = remember(sessions) {
-        val visible = sessions.filter { it.metadata?.lifecycleState != "archived" }
+        val visible = sessions.filter { it.metadata?.lifecycleState != "archived" && (it.hasConversationContent || it.active) }
         visible.firstOrNull { it.active && it.pendingRequestsCount > 0 }
             ?: visible.firstOrNull { it.active && it.thinking }
             ?: visible.firstOrNull { it.active }
             ?: visible.maxByOrNull { it.updatedAt }
     }
 
+    val inDirectoryDetail = currentTab == HomeTab.Directories && selectedDirectoryKey != null
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            HomeTopBar(
-                activeHubUrl = activeHubUrl,
-                pairedHubs = pairedHubs,
-                hasActiveFilters = state.hasActiveFilters,
-                connectionStatus = state.connectionStatus,
-                searchExpanded = searchExpanded,
-                searchQuery = if (unifiedMode) homeSearchQuery else state.searchQuery,
-                onOpenSearch = { searchExpanded = true },
-                onSearchQueryChange = { q ->
-                    if (unifiedMode) homeSearchQuery = q else viewModel.setSearchQuery(q)
-                },
-                onCloseSearch = {
-                    if (unifiedMode) homeSearchQuery = "" else viewModel.setSearchQuery("")
-                    searchExpanded = false
-                },
-                onOpenFilters = { filterDestination = FilterDestination.Filters },
-                onSwitchHub = onSwitchHub,
-                onPairAnotherHub = onPairAnotherHub,
-                onOpenSettings = onOpenSettings,
-                onSignOut = { showSignOutConfirm = true },
-                projectMode = unifiedMode,
-                hostLabel = hostLabel,
-                hostOnline = hostOnline,
-                onLaunchIsland = if (unifiedMode && bestWatchCandidate != null) {
-                    { watchSessionId = bestWatchCandidate.id }
-                } else null,
-            )
+            if (!inDirectoryDetail) {
+                HomeTopBar(
+                    activeHubUrl = activeHubUrl,
+                    pairedHubs = pairedHubs,
+                    hasActiveFilters = state.hasActiveFilters,
+                    connectionStatus = if (unifiedMode) null else state.connectionStatus,
+                    searchExpanded = searchExpanded && currentTab != HomeTab.Settings,
+                    searchQuery = if (unifiedMode) homeSearchQuery else state.searchQuery,
+                    onOpenSearch = { searchExpanded = true },
+                    onSearchQueryChange = { q ->
+                        if (unifiedMode) homeSearchQuery = q else viewModel.setSearchQuery(q)
+                    },
+                    onCloseSearch = {
+                        if (unifiedMode) homeSearchQuery = "" else viewModel.setSearchQuery("")
+                        searchExpanded = false
+                    },
+                    onOpenFilters = { filterDestination = FilterDestination.Filters },
+                    onSwitchHub = onSwitchHub,
+                    onPairAnotherHub = onPairAnotherHub,
+                    onOpenSettings = onOpenSettings,
+                    onSignOut = { showSignOutConfirm = true },
+                    projectMode = unifiedMode,
+                    editorialTitle = when (currentTab) {
+                        HomeTab.Workbench -> "工作台"
+                        HomeTab.Directories -> "工作目录"
+                        HomeTab.Settings -> "设置"
+                    },
+                    showSearchAction = currentTab != HomeTab.Settings,
+                    hostLabel = if (unifiedMode) hostLabel else null,
+                    hostOnline = if (unifiedMode) hostOnline else null,
+                    islandActive = islandActive,
+                    onLaunchIsland = if (unifiedMode && currentTab != HomeTab.Settings && (islandActive || bestWatchCandidate != null)) {
+                        {
+                            if (islandActive) {
+                                app.hapi.companion.feature.taskwatch.TaskWatchService.stop(homeContext)
+                            } else {
+                                bestWatchCandidate?.let { watchSessionId = it.id }
+                            }
+                        }
+                    } else null,
+                )
+            }
         },
         bottomBar = {
             if (unifiedMode) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = currentTab == HomeTab.Workbench,
-                        onClick = { currentTab = HomeTab.Workbench },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (pendingTotal > 0) {
-                                        Badge(containerColor = AnyHarnessColors.Amber) {
-                                            Text("$pendingTotal")
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp,
+                    ) {
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.tertiary,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        NavigationBarItem(
+                            selected = currentTab == HomeTab.Workbench,
+                            onClick = { currentTab = HomeTab.Workbench; searchExpanded = false },
+                            colors = navColors,
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (pendingTotal > 0) {
+                                            Badge(containerColor = MaterialTheme.colorScheme.tertiary) {
+                                                Text("$pendingTotal", color = MaterialTheme.colorScheme.onTertiary)
+                                            }
                                         }
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Default.Home, contentDescription = "工作台")
-                            }
-                        },
-                        label = { Text("工作台") },
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == HomeTab.Directories,
-                        onClick = { currentTab = HomeTab.Directories },
-                        icon = { Icon(Icons.Default.List, contentDescription = "工作目录") },
-                        label = { Text("工作目录") },
-                    )
+                                    },
+                                ) {
+                                    Icon(Icons.Outlined.Home, contentDescription = "工作台")
+                                }
+                            },
+                            label = { Text("工作台") },
+                        )
+                        NavigationBarItem(
+                            selected = currentTab == HomeTab.Directories,
+                            onClick = { currentTab = HomeTab.Directories; searchExpanded = false },
+                            colors = navColors,
+                            icon = { Icon(Icons.Outlined.List, contentDescription = "工作目录") },
+                            label = { Text("工作目录") },
+                        )
+                        NavigationBarItem(
+                            selected = currentTab == HomeTab.Settings,
+                            onClick = { currentTab = HomeTab.Settings; searchExpanded = false },
+                            colors = navColors,
+                            icon = { Icon(Icons.Outlined.Settings, contentDescription = "设置") },
+                            label = { Text("设置") },
+                        )
+                    }
                 }
             }
         },
         floatingActionButton = {
-            if (unifiedMode) {
+            // Single FAB only on Workbench or outer Directories list (zero double-FAB inside directory detail).
+            if (unifiedMode && currentTab != HomeTab.Settings && !inDirectoryDetail) {
                 ExtendedFloatingActionButton(
                     onClick = {
-                        // Pre-fill with currently open directory if user is inside one.
-                        val openDir = selectedDirectoryKey?.let { key ->
-                            projectState?.snapshot?.projects?.find {
-                                "${it.machineId}::${it.path.replace('\\', '/').trimEnd('/').lowercase()}" == key
-                            }?.let { DirectoryCandidate(it.machineId, it.path, it.displayName, hostLabel ?: "") }
-                        }
-                        newWindowRequest = openDir
+                        newWindowRequest = null
                         showQuickNewWindow = true
                     },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     text = { Text("新窗口") },
                 )
@@ -205,9 +249,22 @@ fun HomeScreen(
                         onOpenSession = onOpenSession,
                         onWatchSession = { id -> watchSessionId = id },
                         onNewWindowInDirectory = { machineId, path, displayName ->
-                            newWindowRequest = DirectoryCandidate(machineId, path, displayName, hostLabel ?: "")
+                            newWindowRequest = DirectoryCandidate(machineId, path, displayName, hostLabel)
                             showQuickNewWindow = true
                         },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    HomeTab.Settings -> UnifiedSettingsTab(
+                        activeHubUrl = activeHubUrl,
+                        pairedHubs = pairedHubs,
+                        hostLabel = hostLabel,
+                        hostOnline = hostOnline,
+                        deviceId = deviceId,
+                        onSwitchHub = onSwitchHub,
+                        onPairAnotherHub = onPairAnotherHub,
+                        onSignOut = { showSignOutConfirm = true },
+                        onOpenUsage = { onOpenUsage?.invoke() },
+                        onOpenStorage = { onOpenStorage?.invoke() },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

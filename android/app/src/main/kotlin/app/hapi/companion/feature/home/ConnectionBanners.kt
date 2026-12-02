@@ -30,7 +30,8 @@ fun GlobalConnectionBanner(chrome: ConnectionChrome, modifier: Modifier = Modifi
     val notice by chrome.notice.collectAsState()
     when (val current = notice) {
         null -> Unit
-        GlobalConnectionNotice.Syncing -> SyncingBanner(modifier)
+        // Keep brief transient sync quiet; only surface prolonged disconnects (PRD #fr-3 §4.1).
+        GlobalConnectionNotice.Syncing -> Unit
         is GlobalConnectionNotice.Reconnecting -> ReconnectingBanner(current, modifier)
     }
 }
@@ -116,5 +117,5 @@ private fun reasonLabel(reason: DisconnectReason): Int =
         DisconnectReason.Closed -> R.string.connection_reason_closed
     }
 
-/** Tailwind amber-500 — same anchor the scratchlist mode chrome uses. */
-private val ConnectionAmber = Color(0xFFF59E0B)
+/** Claude Editorial terracotta caution accent for reconnecting strip. */
+private val ConnectionAmber = Color(0xFFB85C3D)

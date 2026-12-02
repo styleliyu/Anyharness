@@ -7,5 +7,17 @@ const electron = path.join(path.dirname(require.resolve('electron/package.json')
 // NSIS executes intermediate installer stubs. Build outside a potentially
 // Low-integrity agent workspace so these inherit normal user permissions.
 const output = path.join(os.tmpdir(), 'AnyHarness-desktop-package');
+const distDir = path.join(root, 'dist');
 const config = { directories: { output }, ...(fs.existsSync(path.join(electron, 'electron.exe')) ? { electronDist: electron } : {}) };
-build({ projectDir: root, targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64), config, publish: 'never' }).catch(error => { console.error(error); process.exitCode = 1; });
+build({ projectDir: root, targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64), config, publish: 'never' })
+    .then(artifacts => {
+        fs.mkdirSync(distDir, { recursive: true });
+        for (const artifact of artifacts) {
+            if (fs.existsSync(artifact)) {
+                const target = path.join(distDir, path.basename(artifact));
+                fs.copyFileSync(artifact, target);
+                console.log(`Copied installer artifact -> ${target}`);
+            }
+        }
+    })
+    .catch(error => { console.error(error); process.exitCode = 1; });

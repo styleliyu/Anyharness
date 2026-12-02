@@ -4,38 +4,50 @@ import androidx.compose.ui.graphics.Color
 import app.hapi.protocol.wire.HarnessTaskStatus
 import app.hapi.protocol.wire.SessionSummary
 
-/** Unified visual tokens matching DESIGN.md §4.1 and docs/anyharness/design/. */
+/** Claude Editorial unified visual tokens matching DESIGN.md #ds-claude. */
 internal object AnyHarnessColors {
-    val Amber = Color(0xFFF59E0B)
-    val AmberTint = Color(0x28F59E0B)
-    val IceBlue = Color(0xFF60A5FA)
-    val IceBlueTint = Color(0x2860A5FA)
-    val Emerald = Color(0xFF34D399)
-    val EmeraldTint = Color(0x2434D399)
-    val CoralRed = Color(0xFFF87171)
-    val CoralRedTint = Color(0x38993238)
-    val MutedSlate = Color(0xFF94A3B8)
-    val OfflineGray = Color(0xFF6B7280)
+    val Terracotta = Color(0xFFB85C3D)
+    val TerracottaDark = Color(0xFFD67A59)
+    val TerracottaSoft = Color(0xFFE59A7C)
+    val TerracottaTint = Color(0x22B85C3D)
+    val Sage = Color(0xFF5E7763)
+    val SageDark = Color(0xFF86AB8C)
+    val SageTint = Color(0x225E7763)
 
-    // Agent identity micro-badge colors
-    val AgyTint = Color(0xFF818CF8)
-    val CodexTint = Color(0xFF2DD4BF)
-    val DshTint = Color(0xFF38BDF8)
-    val OtherAgentTint = Color(0xFF94A3B8)
+    // Semantic aliases preserved for smooth cross-screen adoption
+    val Amber = Color(0xFFB85C3D)
+    val AmberTint = Color(0x22B85C3D)
+    val IceBlue = Color(0xFF5E7763)
+    val IceBlueTint = Color(0x225E7763)
+    val Emerald = Color(0xFF5E7763)
+    val EmeraldTint = Color(0x245E7763)
+    val CoralRed = Color(0xFFA63D2F)
+    val CoralRedTint = Color(0x28A63D2F)
+    val MutedSlate = Color(0xFF8D877C)
+    val OfflineGray = Color(0xFF787267)
 
-    // Frosted dark glass palette for the 5-state Dynamic Island
-    val GlassSurface = Color(0xD614171C)
-    val GlassSurfaceFallback = Color(0xEB14171C)
-    val GlassCard = Color(0x22FFFFFF)
-    val GlassSelectedCard = Color(0x2660A5FA)
-    val GlassBorder = Color(0x24FFFFFF)
-    val GlassInputBg = Color(0x1EFFFFFF)
-    val GlassCodeBg = Color(0x660B0E13)
-    val GlassDenyBg = Color(0x6B7F2B30)
-    val GlassDenyBorder = Color(0x4DF87171)
-    val GlassAllowBg = Color(0x7A1D4ED8)
-    val GlassAllowBorder = Color(0x5960A5FA)
-    val GlassSendBlue = Color(0xFF2563EB)
+    // Agent identity micro-badge colors (warm editorial palette, zero purple)
+    val AgyTint = Color(0xFFB85C3D)
+    val CodexTint = Color(0xFF4F6F5B)
+    val DshTint = Color(0xFF8A653A)
+    val OtherAgentTint = Color(0xFF6E6A61)
+
+    // Warm Smoked Charcoal Frosted Glass palette for Dynamic Island (DESIGN.md #ds-claude)
+    val GlassSurface = Color(0xEB1A1816)
+    val GlassSurfaceFallback = Color(0xF51A1816)
+    val GlassCard = Color(0x16FFFFFF)
+    val GlassSelectedCard = Color(0x28D67A59)
+    val GlassBorder = Color(0x29F5EFE6)
+    val GlassInputBg = Color(0x17F5EFE6)
+    val GlassCodeBg = Color(0x7012100E)
+    val GlassDenyBg = Color(0x528E362B)
+    val GlassDenyBorder = Color(0x59DF7467)
+    val GlassAllowBg = Color(0x523E5C45)
+    val GlassAllowBorder = Color(0x5986AB8C)
+    val GlassSendBlue = Color(0xFFD67A59)
+    val GlassInk = Color(0xFFF5EFE6)
+    val GlassProse = Color(0xFFEFE9DD)
+    val GlassMuted = Color(0xFFA8A095)
 }
 
 internal fun agentDisplayName(flavor: String?): String = when (flavor?.lowercase()) {

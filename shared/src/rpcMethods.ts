@@ -51,6 +51,8 @@ export const RPC_METHODS = {
     ListOpencodeModels: 'listOpencodeModels',
     ListOpencodeModelVariants: 'listOpencodeModelVariants',
     ListOpencodeSessions: 'listOpencodeSessions',
+    ListLocalAgentSessions: 'listLocalAgentSessions',
+    LoadLocalAgentSessionMessages: 'loadLocalAgentSessionMessages',
     ListOpencodeModelsForCwd: 'listOpencodeModelsForCwd',
     ListGrokModelsForCwd: 'listGrokModelsForCwd',
     ListGrokModels: 'listGrokModels',

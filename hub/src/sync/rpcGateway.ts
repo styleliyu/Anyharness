@@ -5,8 +5,10 @@ import {
     AgentAvailabilityResponseSchema,
     CursorChatStoreStatusSchema,
     ListCodexSessionsRpcResponseSchema,
+    ListLocalAgentSessionsRpcResponseSchema,
     ListOpencodeSessionsRpcResponseSchema,
-    ListPiSessionsRpcResponseSchema
+    ListPiSessionsRpcResponseSchema,
+    LoadLocalAgentSessionMessagesRpcResponseSchema
 } from '@hapi/protocol/apiTypes'
 import type {
     AgyModelsResponse,
@@ -30,8 +32,11 @@ import type {
     GrokReasoningEffortResponse,
     ListDirectoryResponse,
     ListCodexSessionsRpcResponse,
+    ListLocalAgentSessionsRpcResponse,
     ListPiSessionsRpcResponse,
     ListOpencodeSessionsRpcResponse,
+    LoadLocalAgentSessionMessagesRpcResponse,
+    LocalAgentSessionFlavor,
     ArchiveCodexSessionRpcResponse,
     OpencodeModelsResponse,
     OpencodeModelSummary,
@@ -566,6 +571,33 @@ export class RpcGateway {
     async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.ListOpencodeSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
         return ListOpencodeSessionsRpcResponseSchema.parse(result)
+    }
+
+    async listLocalAgentSessionsForMachine(
+        machineId: string,
+        options?: { flavors?: LocalAgentSessionFlavor[]; limit?: number }
+    ): Promise<ListLocalAgentSessionsRpcResponse> {
+        const result = await this.machineRpc(
+            machineId,
+            RPC_METHODS.ListLocalAgentSessions,
+            options ?? {},
+            MODEL_LIST_RPC_TIMEOUT_MS
+        )
+        return ListLocalAgentSessionsRpcResponseSchema.parse(result)
+    }
+
+    async loadLocalAgentSessionMessagesForMachine(
+        machineId: string,
+        flavor: LocalAgentSessionFlavor,
+        nativeSessionId: string
+    ): Promise<LoadLocalAgentSessionMessagesRpcResponse> {
+        const result = await this.machineRpc(
+            machineId,
+            RPC_METHODS.LoadLocalAgentSessionMessages,
+            { flavor, nativeSessionId },
+            MODEL_LIST_RPC_TIMEOUT_MS
+        )
+        return LoadLocalAgentSessionMessagesRpcResponseSchema.parse(result)
     }
 
     async archiveCodexSessionForMachine(machineId: string, sessionId: string): Promise<RpcArchiveCodexSessionResponse> {

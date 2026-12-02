@@ -27,13 +27,13 @@ import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AgentTextBlock
 
-/** Assistant prose: full-width markdown (the shared M2d1 renderer). */
+/** Assistant prose: full-width markdown with AGY-style long-press selection quote. */
 @Composable
 fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
+    val onQuote = app.hapi.companion.feature.chat.LocalChatInteractions.current?.quoteText
     Column(modifier.fillMaxWidth()) {
-        Markdown(text = block.text)
-        app.hapi.companion.feature.chat.LocalChatInteractions.current?.quoteText?.let { quote ->
-            androidx.compose.material3.TextButton(onClick = { quote(block.text) }) { Text(stringResource(R.string.harness_quote)) }
+        SelectionQuoteContainer(onQuote = onQuote) {
+            Markdown(text = block.text)
         }
     }
 }

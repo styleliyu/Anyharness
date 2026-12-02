@@ -25,21 +25,20 @@ enum class ThemeMode(val storageKey: String) {
     OLED("oled");
 
     companion object {
-        /** Unknown/corrupt stored values degrade to [SYSTEM]. */
+        /** Unknown/corrupt stored values degrade to Parchment Light ([LIGHT]). */
         fun fromStorageKey(raw: String?): ThemeMode =
-            entries.firstOrNull { it.storageKey == raw } ?: SYSTEM
+            entries.firstOrNull { it.storageKey == raw } ?: LIGHT
     }
 }
 
 /**
- * The persisted appearance choice, defaults = follow system + Material You.
- * [preset] is the web-parity color theme; the default keeps the built-in
- * schemes in charge.
+ * The persisted appearance choice, defaults = Claude Editorial Parchment Light
+ * with Material You dynamic color off (DESIGN.md #ds-claude §2.1 & RL-5).
  */
 data class ThemeSettings(
-    val mode: ThemeMode = ThemeMode.SYSTEM,
-    /** Material You wallpaper color (effective only on API 31+, non-OLED, no preset). */
-    val dynamicColor: Boolean = true,
+    val mode: ThemeMode = ThemeMode.LIGHT,
+    /** Material You wallpaper color (off by default to preserve Claude palette). */
+    val dynamicColor: Boolean = false,
     val preset: ColorThemePreset = ColorThemePreset.DEFAULT,
 )
 
@@ -60,7 +59,7 @@ class ThemePrefs(private val dataStore: DataStore<Preferences>) {
         .map { prefs ->
             ThemeSettings(
                 mode = ThemeMode.fromStorageKey(prefs[MODE_KEY]),
-                dynamicColor = prefs[DYNAMIC_COLOR_KEY] ?: true,
+                dynamicColor = prefs[DYNAMIC_COLOR_KEY] ?: false,
                 preset = ColorThemePreset.fromStorageKey(prefs[PRESET_KEY]),
             )
         }

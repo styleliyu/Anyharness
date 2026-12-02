@@ -29,11 +29,18 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.shape.CircleShape
+import app.hapi.companion.feature.chat.composer.MentionAtGlyph
+import app.hapi.companion.feature.chat.composer.PhotoGlyph
+import app.hapi.companion.feature.chat.composer.PlusGlyph
+import app.hapi.companion.feature.chat.composer.WindowStatusGlyph
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -133,7 +140,9 @@ internal fun CapsulePanel(
     onHide: () -> Unit,
     onStop: () -> Unit,
     onSelect: (String, Boolean) -> Unit,
+    onDragStart: () -> Unit = {},
     onDrag: (Int, Int) -> Unit,
+    onDragEnd: () -> Unit = {},
     onBackHandler: (() -> Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -182,7 +191,6 @@ internal fun CapsulePanel(
     var notice by remember { mutableStateOf<String?>(null) }
     var selectedRequest by remember { mutableStateOf<String?>(null) }
     var showTitle by remember { mutableStateOf(false) }
-    var quoteSelection by remember { mutableStateOf<String?>(null) }
     val quotes by model.quotes.collectAsState()
     var newTask by remember { mutableStateOf<NewTaskChoice?>(null) }
 
@@ -229,7 +237,7 @@ internal fun CapsulePanel(
             state.permissionOverrides,
             model::resolvePermission,
             model::retryFailedMessage,
-            quoteText = { quoteSelection = it },
+            quoteText = model::addQuote,
         )
     }
     val inspectionActions = remember(model) {
@@ -282,7 +290,6 @@ internal fun CapsulePanel(
             },
         )
     }
-    quoteSelection?.let { app.hapi.companion.feature.chat.composer.QuotePicker(it, { quoteSelection = null }, model::addQuote) }
     newTask?.let { choice ->
         NewTaskDialog(choice, prefs, onDismiss = { newTask = null }) { agent ->
             newTask = null
@@ -295,10 +302,12 @@ internal fun CapsulePanel(
 
     val shape = RoundedCornerShape(if (expanded) 24.dp else 28.dp)
     val glassBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xD91E242E), Color(0xE013171E)),
+        colors = listOf(Color(0xEB1A1816), Color(0xF2141311)),
     )
+    val islandProseColor = Color(0xFFEFE9DD)
 
     CompositionLocalProvider(
+        LocalContentColor provides islandProseColor,
         LocalChatInteractions provides interaction,
         LocalChatInspection provides inspectionActions,
         LocalMarkdownRenderCache provides model.markdownCache,
@@ -307,17 +316,21 @@ internal fun CapsulePanel(
     ) {
         val gestureModifier = Modifier
             .pointerInput(Unit) {
-                detectDragGesturesAfterLongPress { change, offset ->
-                    change.consume()
-                    onDrag(offset.x.toInt(), offset.y.toInt())
-                }
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { onDragStart() },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragEnd() },
+                    onDrag = { change, offset ->
+                        change.consume()
+                        onDrag(offset.x.toInt(), offset.y.toInt())
+                    },
+                )
             }
             .pointerInput(model.sessionId, sessions, expanded) {
                 var moved = 0f
                 detectHorizontalDragGestures(
                     onDragEnd = {
                         if (kotlin.math.abs(moved) > 72) {
-                            // Cross-project swipe across all active sessions (DESIGN.md §4.5).
                             val activePeers = sessions
                                 .filter { it.active && it.metadata?.lifecycleState != "archived" }
                                 .sortedWith(
@@ -340,7 +353,7 @@ internal fun CapsulePanel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (expanded) Modifier.height(capHeight) else Modifier.heightIn(min = 44.dp))
+                .then(if (expanded) Modifier.height(capHeight) else Modifier.heightIn(min = 42.dp))
                 .clip(shape)
                 .background(glassBrush, shape)
                 .border(1.dp, AnyHarnessColors.GlassBorder, shape),
@@ -352,44 +365,58 @@ internal fun CapsulePanel(
                         .fillMaxWidth()
                         .then(gestureModifier)
                         .clickable { onExpand(true) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accentColor),
+                    )
                     Text(
                         text = watch.title,
-                        color = Color(0xFFF3F6FA),
-                        fontSize = 13.5.sp,
+                        color = Color(0xFFF5F0E6),
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text(" · ", color = Color(0x88FFFFFF), fontSize = 13.sp)
+                    Text("·", color = Color(0x70EFE9DD), fontSize = 12.sp)
                     Text(
                         text = status,
                         color = accentColor,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
                     if (watch.otherPendingCount > 0 && watch.otherPendingSessionId != null) {
-                        Spacer(Modifier.width(8.dp))
                         Surface(
                             onClick = { onSelect(watch.otherPendingSessionId, true) },
                             shape = RoundedCornerShape(50),
                             color = AnyHarnessColors.AmberTint,
-                            border = BorderStroke(1.dp, AnyHarnessColors.Amber.copy(alpha = 0.65f)),
+                            border = BorderStroke(0.75.dp, AnyHarnessColors.Amber.copy(alpha = 0.65f)),
                         ) {
                             Text(
-                                text = "🔔 ${watch.otherPendingCount} 待批",
+                                text = "${watch.otherPendingCount} 待批",
                                 color = AnyHarnessColors.Amber,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                         }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onStop),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("✕", color = Color(0x99EFE9DD), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             } else {
@@ -399,7 +426,6 @@ internal fun CapsulePanel(
                         .fillMaxSize()
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
-                    // Header bar (matches five-states-v2.png)
                     if (module != "tasks") {
                         Row(
                             modifier = Modifier.fillMaxWidth().then(gestureModifier),
@@ -412,8 +438,8 @@ internal fun CapsulePanel(
                             ) {
                                 Text(
                                     text = watch.title,
-                                    color = Color(0xFFF5F8FC),
-                                    fontSize = 15.5.sp,
+                                    color = Color(0xFFF5F0E6),
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -431,7 +457,7 @@ internal fun CapsulePanel(
                                             append(" · ").append(flavorLabel)
                                             watch.directoryName?.let { append(" · ").append(it) }
                                         },
-                                        color = Color(0xFFA0AABB),
+                                        color = Color(0xFFA79E91),
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -443,13 +469,13 @@ internal fun CapsulePanel(
                                     onClick = { onSelect(watch.otherPendingSessionId, true) },
                                     shape = RoundedCornerShape(50),
                                     color = AnyHarnessColors.AmberTint,
-                                    border = BorderStroke(1.dp, AnyHarnessColors.Amber.copy(alpha = 0.5f)),
+                                    border = BorderStroke(0.75.dp, AnyHarnessColors.Amber.copy(alpha = 0.55f)),
                                     modifier = Modifier.padding(end = 4.dp),
                                 ) {
                                     Text(
-                                        "🔔 ${watch.otherPendingCount}",
+                                        "${watch.otherPendingCount} 待批",
                                         color = AnyHarnessColors.Amber,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                     )
@@ -462,19 +488,20 @@ internal fun CapsulePanel(
                                 else if (module.isNotEmpty()) module = ""
                                 else onExpand(false)
                             }
+                            GlassHeaderIcon("✕", tint = Color(0xFFE08C7E)) { onStop() }
                         }
 
                         if (showTitle) {
                             Text(
                                 "${detail?.metadata?.path.orEmpty()}\n$sync",
-                                color = Color(0xFF94A3B8),
+                                color = Color(0xFFA79E91),
                                 fontSize = 11.sp,
                                 maxLines = 2,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                         }
                         Spacer(Modifier.height(6.dp))
-                        HorizontalDivider(color = Color(0x18FFFFFF))
+                        HorizontalDivider(color = Color(0x1EEFE9DD))
                     }
 
                     error?.let {
@@ -643,11 +670,6 @@ internal fun CapsulePanel(
                                 Box(Modifier.weight(1f).fillMaxWidth()) {
                                     when (module) {
                                         "queue" -> Column {
-                                            if (control?.policy == "held" || control?.settled == false) {
-                                                TextButton(enabled = !controlBusy, onClick = { model.controlQueue("resume") }) {
-                                                    Text(if (control?.settled == false) stringResource(R.string.harness_verify_operation) else stringResource(R.string.harness_resume_queue))
-                                                }
-                                            }
                                             QueuedMessagesBar(queue, model::steerQueuedMessage, model::retryIndeterminateMessage, model::editQueuedMessage, model::cancelQueuedMessage)
                                         }
                                         "model", "modes" -> Column {
@@ -739,34 +761,48 @@ internal fun CapsulePanel(
                                     )
                                 }
 
-                                // Floating Popover `+` Menu anchored bottom-left (matches composer-menu-v2.png)
+                                // Clean 4-item linear vector `+` popover menu (DESIGN.md #arch-island §7.3)
                                 if (popoverMenuOpen) {
                                     Surface(
                                         shape = RoundedCornerShape(16.dp),
-                                        color = Color(0xF0181D26),
-                                        border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+                                        color = Color(0xF51E1C19),
+                                        border = BorderStroke(0.75.dp, Color(0x2EEFE9DD)),
                                         shadowElevation = 10.dp,
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
-                                            .padding(bottom = 58.dp, start = 2.dp)
-                                            .width(196.dp),
+                                            .padding(bottom = 54.dp, start = 2.dp)
+                                            .width(204.dp),
                                     ) {
-                                        Column(Modifier.padding(vertical = 6.dp)) {
-                                            PopoverMenuRow(">_", "快捷命令") { popoverMenuOpen = false; module = "agent" }
-                                            HorizontalDivider(color = Color(0x16FFFFFF))
-                                            PopoverMenuRow("⌘", "电脑文件") { popoverMenuOpen = false; module = "files" }
-                                            HorizontalDivider(color = Color(0x16FFFFFF))
-                                            PopoverMenuRow("≡", "切换模型") {
+                                        Column(Modifier.padding(vertical = 4.dp)) {
+                                            PopoverVectorMenuRow(PhotoGlyph, "发图片 / 截图") {
+                                                popoverMenuOpen = false
+                                                onOpen()
+                                            }
+                                            HorizontalDivider(color = Color(0x18EFE9DD))
+                                            PopoverVectorMenuRow(MentionAtGlyph, "引用目录文件 (@)") {
+                                                popoverMenuOpen = false
+                                                module = "files"
+                                            }
+                                            HorizontalDivider(color = Color(0x18EFE9DD))
+                                            PopoverVectorMenuRow(WindowStatusGlyph, "切换模型 / 权限") {
                                                 popoverMenuOpen = false
                                                 model.loadModelOptions()
                                                 module = "model"
                                             }
-                                            HorizontalDivider(color = Color(0x16FFFFFF))
-                                            PopoverMenuRow("◎", "模式与权限") { popoverMenuOpen = false; module = "modes" }
-                                            HorizontalDivider(color = Color(0x16FFFFFF))
-                                            PopoverMenuRow("—", "隐藏浮窗") { popoverMenuOpen = false; onHide() }
-                                            HorizontalDivider(color = Color(0x16FFFFFF))
-                                            PopoverMenuRow("✕", "结束关注", tint = AnyHarnessColors.CoralRed) { popoverMenuOpen = false; onStop() }
+                                            HorizontalDivider(color = Color(0x18EFE9DD))
+                                            PopoverVectorMenuRow(PlusGlyph, "同目录新建窗口") {
+                                                popoverMenuOpen = false
+                                                val machine = detail?.metadata?.machineId
+                                                val path = detail?.metadata?.path
+                                                if (!machine.isNullOrBlank() && !path.isNullOrBlank()) {
+                                                    action {
+                                                        val available = hub.session.api.getMachineAgentAvailability(machine).agents.filter { it.available }
+                                                        newTask = NewTaskChoice(machine, path, available.map { it.agent })
+                                                    }
+                                                } else {
+                                                    module = "tasks"
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -780,20 +816,25 @@ internal fun CapsulePanel(
 }
 
 @Composable
-private fun GlassHeaderIcon(symbol: String, onClick: () -> Unit) {
+private fun GlassHeaderIcon(symbol: String, tint: Color = Color(0xFFE6DFD3), onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(32.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(symbol, color = Color(0xFFD6DEE8), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Text(symbol, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
-private fun PopoverMenuRow(icon: String, label: String, tint: Color = Color(0xFFE6ECF4), onClick: () -> Unit) {
+private fun PopoverVectorMenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = Color(0xFFEFE9DD),
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -802,9 +843,14 @@ private fun PopoverMenuRow(icon: String, label: String, tint: Color = Color(0xFF
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(icon, color = tint.copy(alpha = 0.85f), fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-        Text(label, color = tint, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
-        Text("›", color = Color(0x66FFFFFF), fontSize = 14.sp)
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint.copy(alpha = 0.85f),
+            modifier = Modifier.size(16.dp),
+        )
+        Text(label, color = tint, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text("›", color = Color(0x66EFE9DD), fontSize = 14.sp)
     }
 }
 

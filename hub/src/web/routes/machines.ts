@@ -623,5 +623,21 @@ export function createMachinesRoutes(
         return c.json({ message: result.message })
     })
 
+    app.post('/machines/:id/sync-local-sessions', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not connected' }, 503)
+        }
+
+        const machineId = c.req.param('id')
+        const machine = requireMachine(c, engine, machineId)
+        if (machine instanceof Response) {
+            return machine
+        }
+
+        const result = await engine.syncLocalAgentSessionsForMachine(machineId, c.get('namespace'))
+        return c.json({ ok: true, ...result })
+    })
+
     return app
 }

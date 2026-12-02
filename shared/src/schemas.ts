@@ -223,6 +223,13 @@ export const MetadataSchema = z.object({
     harnessDesiredConfiguration: z.object({
         model: z.object({ provider: z.string(), modelId: z.string() }),
         effort: z.enum(PI_THINKING_LEVELS)
+    }).optional(),
+    sessionOrigin: z.enum(['remote', 'local-cli', 'local-gui']).optional(),
+    localSessionMirror: z.object({
+        file: z.string().optional(),
+        modifiedAt: z.number(),
+        hydratedModifiedAt: z.number().optional(),
+        resumable: z.boolean().optional()
     }).optional()
 })
 

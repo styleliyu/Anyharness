@@ -98,11 +98,7 @@ fun ChatComposer(
     /** `@word` mention rows (B-M16a); rendered when the slash dropdown is empty. */
     mentionSuggestions: List<MentionSuggestion> = emptyList(),
     onMentionSelected: (MentionSuggestion) -> Unit = {},
-    /**
-     * Pending scheduled-send pick (B-M16b); non-null turns the clock button
-     * accent-filled, disables the attach button (web `hasSchedule`) and makes
-     * the next Send resolve `scheduledAt` at the send instant.
-     */
+    /** Deprecated schedule params kept for source compatibility; UI removed per RL-5. */
     pendingSchedule: PendingSchedule? = null,
     onScheduleSelected: (PendingSchedule) -> Unit = {},
     onClearSchedule: () -> Unit = {},
@@ -113,6 +109,18 @@ fun ChatComposer(
     referencesPresent: Boolean = false,
     compact: Boolean = false,
     supportsSteer: Boolean = true,
+    /** Tier 1 inline model/effort pill (e.g. `Claude Opus · High`). */
+    modelPillLabel: String? = null,
+    onOpenModelPicker: (() -> Unit)? = null,
+    /** Tier 1 inline permission mode pill (e.g. `默认审批`, `自动编辑`). */
+    permissionPillLabel: String? = null,
+    permissionPillTone: app.hapi.protocol.catalog.PermissionModeTone? = null,
+    onOpenPermissionPicker: (() -> Unit)? = null,
+    /** Compact linear vector `+` menu actions (replaces half-screen emoji modal). */
+    onPickPhotos: (() -> Unit)? = null,
+    onTakePhoto: (() -> Unit)? = null,
+    onPickFiles: (() -> Unit)? = null,
+    onInsertMention: (() -> Unit)? = null,
 ) {
     if (compact) {
         CompactChatComposer(state, onTextChange, onSend, onAbort, attachments,
@@ -123,18 +131,8 @@ fun ChatComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     // Do not replay an old focus intent when returning from an inspector.
     var handledFocusRequest by remember { mutableLongStateOf(state.focusRequest) }
-    // Schedule panel toggle (B-M16b); opens fresh in the Relative tab each
-    // time because the picker composes only while open (web remounts too).
-    var schedulePickerOpen by remember { mutableStateOf(false) }
-    val hasSchedule = pendingSchedule != null
-    // An open panel stays interactive while the tray fills (the clock button
-    // alone only disables the *entry*): every pick in it would arm the
-    // illegal schedule+attachments combo, so the panel closes the moment a
-    // chip appears. The ViewModel rejects the transition regardless — this
-    // keeps the UI from offering it.
-    LaunchedEffect(attachments.isNotEmpty()) {
-        if (attachments.isNotEmpty()) schedulePickerOpen = false
-    }
+    var plusMenuOpen by remember { mutableStateOf(false) }
+    val hasInlinePlusMenu = onPickPhotos != null || onTakePhoto != null || onPickFiles != null || onInsertMention != null
     LaunchedEffect(state.focusRequest) {
         if (state.focusRequest != handledFocusRequest) {
             handledFocusRequest = state.focusRequest
@@ -160,8 +158,8 @@ fun ChatComposer(
             field = TextFieldValue(state.text, TextRange(state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: caret, caret))
         }
     }
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(vertical = 8.dp)) {
+    Surface(color = MaterialTheme.colorScheme.background, modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             if (slashSuggestions.isNotEmpty()) {
                 SlashCommandDropdown(
                     suggestions = slashSuggestions,
@@ -175,28 +173,18 @@ fun ChatComposer(
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
-            if (schedulePickerOpen) {
-                ScheduleTimePicker(
-                    pendingSchedule = pendingSchedule,
-                    onSchedule = {
-                        schedulePickerOpen = false
-                        onScheduleSelected(it)
-                    },
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(20.dp),
-                tonalElevation = 1.dp,
-                shadowElevation = 2.dp,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(22.dp),
+                tonalElevation = 0.dp,
+                shadowElevation = 1.dp,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column {
                     if (state.isImportingShare) {
                         Text(stringResource(R.string.share_importing), style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                     if (attachments.isNotEmpty()) {
                         LazyRow(
@@ -238,7 +226,7 @@ fun ChatComposer(
                             .focusRequester(focusRequester)
                             .testTag("chat-composer-input")
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
                         decorationBox = { inner ->
                             Box {
                                 if (state.text.isEmpty()) {
@@ -257,51 +245,91 @@ fun ChatComposer(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            // 48 dp touch slot with a centered 38 dp circle:
-                            // 7 + 5 = the shared 12 dp visual inset.
-                            .padding(start = 7.dp, end = 7.dp, bottom = 4.dp),
+                            .padding(start = 6.dp, end = 6.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (onAddAttachment != null) {
-                            ComposerActionButton(
-                                contentDescription = stringResource(R.string.chat_composer_add_attachment),
-                                onClick = onAddAttachment,
-                                // web: attachments and a schedule are mutually
-                                // exclusive (`disabled={controlsDisabled || hasSchedule}`).
-                                enabled = !hasSchedule,
-                            ) {
-                                Icon(PlusGlyph, contentDescription = null, modifier = Modifier.size(20.dp))
+                        if (hasInlinePlusMenu || onAddAttachment != null) {
+                            Box {
+                                ComposerActionButton(
+                                    contentDescription = stringResource(R.string.chat_composer_add_attachment),
+                                    onClick = {
+                                        if (hasInlinePlusMenu) plusMenuOpen = true
+                                        else onAddAttachment?.invoke()
+                                    },
+                                ) {
+                                    Icon(PlusGlyph, contentDescription = null, modifier = Modifier.size(19.dp))
+                                }
+                                if (hasInlinePlusMenu) {
+                                    DropdownMenu(
+                                        expanded = plusMenuOpen,
+                                        onDismissRequest = { plusMenuOpen = false },
+                                        shape = RoundedCornerShape(16.dp),
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    ) {
+                                        onPickPhotos?.let { pickPhotos ->
+                                            DropdownMenuItem(
+                                                text = { Text("相册 / 截图", style = MaterialTheme.typography.bodyMedium) },
+                                                leadingIcon = { Icon(PhotoGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = { plusMenuOpen = false; pickPhotos() },
+                                            )
+                                        }
+                                        onTakePhoto?.let { takePhoto ->
+                                            DropdownMenuItem(
+                                                text = { Text("拍照", style = MaterialTheme.typography.bodyMedium) },
+                                                leadingIcon = { Icon(CameraGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = { plusMenuOpen = false; takePhoto() },
+                                            )
+                                        }
+                                        onPickFiles?.let { pickFiles ->
+                                            DropdownMenuItem(
+                                                text = { Text("文件", style = MaterialTheme.typography.bodyMedium) },
+                                                leadingIcon = { Icon(DocumentGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = { plusMenuOpen = false; pickFiles() },
+                                            )
+                                        }
+                                        onInsertMention?.let { insertMention ->
+                                            DropdownMenuItem(
+                                                text = { Text("引用项目文件 (@)", style = MaterialTheme.typography.bodyMedium) },
+                                                leadingIcon = { Icon(MentionAtGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    plusMenuOpen = false
+                                                    insertMention()
+                                                    focusRequester.requestFocus()
+                                                    keyboard?.show()
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
-                        Spacer(modifier = Modifier.weight(1f))
-                        // Clock toggle (B-M16b, web ComposerButtons schedule
-                        // slot): with a pending pick the tap clears it; else it
-                        // toggles the picker. Disabled while sending or with
-                        // attachments on the tray (web `controlsDisabled ||
-                        // hasAttachments`); accent-filled while pending.
-                        ComposerActionButton(
-                            contentDescription = stringResource(R.string.chat_schedule_send),
-                            onClick = {
-                                if (hasSchedule) {
-                                    schedulePickerOpen = false
-                                    onClearSchedule()
-                                } else {
-                                    schedulePickerOpen = !schedulePickerOpen
-                                }
-                            },
-                            enabled = !state.isSending && attachments.isEmpty(),
-                            color = if (hasSchedule) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            contentColor = if (hasSchedule) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(ScheduleGlyph, contentDescription = null, modifier = Modifier.size(19.dp))
+                            if (modelPillLabel != null && onOpenModelPicker != null) {
+                                InlineComposerPill(
+                                    label = modelPillLabel,
+                                    onClick = onOpenModelPicker,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                            if (permissionPillLabel != null && onOpenPermissionPicker != null) {
+                                val toneColor = when (permissionPillTone) {
+                                    app.hapi.protocol.catalog.PermissionModeTone.Danger -> MaterialTheme.colorScheme.error
+                                    app.hapi.protocol.catalog.PermissionModeTone.Warning -> MaterialTheme.hapi.warning
+                                    app.hapi.protocol.catalog.PermissionModeTone.Info -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                InlineComposerPill(
+                                    label = permissionPillLabel,
+                                    contentColor = toneColor,
+                                    onClick = onOpenPermissionPicker,
+                                )
+                            }
                         }
                         if (dictation != null) {
                             MicButton(state = dictation, onToggle = onDictationToggle)
@@ -319,6 +347,31 @@ fun ChatComposer(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InlineComposerPill(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = modifier,
+    ) {
+        Text(
+            text = "$label ▾",
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+        )
     }
 }
 
@@ -410,7 +463,12 @@ private fun ChipThumb(attachment: ComposerAttachmentUi) {
             )
         } else {
             Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = Modifier.size(36.dp)) {}
-            Text(text = if (attachment.mimeType.startsWith("image/")) "🖼" else "📎", fontSize = 15.sp)
+            Icon(
+                imageVector = if (attachment.mimeType.startsWith("image/")) PhotoGlyph else DocumentGlyph,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
         }
         if (attachment.status == ComposerAttachmentStatus.Uploading) {
             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)

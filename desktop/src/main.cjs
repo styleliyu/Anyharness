@@ -12,6 +12,49 @@ let main, tray, controller, quitting = false;
 const managerUrl = 'anyharness://workbench/index.html';
 protocol.registerSchemesAsPrivileged([{ scheme: 'anyharness', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
+const THEME_CHROME = {
+    light: { bg: '#F5EFE6', overlayColor: '#EDE5D8', symbolColor: '#1F2E28' },
+    dark: { bg: '#191816', overlayColor: '#141311', symbolColor: '#F2ECE1' }
+};
+
+function applyWindowChrome(win, themeName) {
+    if (!win || win.isDestroyed()) return;
+    const palette = THEME_CHROME[themeName === 'dark' ? 'dark' : 'light'];
+    try { win.setBackgroundColor(palette.bg); } catch { /* ignore */ }
+    if (process.platform === 'win32' && typeof win.setTitleBarOverlay === 'function') {
+        try {
+            win.setTitleBarOverlay({
+                color: palette.overlayColor,
+                symbolColor: palette.symbolColor,
+                height: 42
+            });
+        } catch { /* ignore on unsupported platforms */ }
+    }
+}
+
+function readGitBranchFast(directory) {
+    try {
+        let headPath = path.join(directory, '.git', 'HEAD');
+        const gitPath = path.join(directory, '.git');
+        if (!fs.existsSync(gitPath)) return '';
+        const st = fs.statSync(gitPath);
+        if (st.isFile()) {
+            const pointer = fs.readFileSync(gitPath, 'utf8').trim();
+            const match = pointer.match(/^gitdir:\s*(.+)$/i);
+            if (!match) return '';
+            const resolved = path.isAbsolute(match[1]) ? match[1] : path.resolve(directory, match[1]);
+            headPath = path.join(resolved, 'HEAD');
+        }
+        if (!fs.existsSync(headPath)) return '';
+        const head = fs.readFileSync(headPath, 'utf8').trim();
+        const refMatch = head.match(/^ref:\s+refs\/heads\/(.+)$/);
+        if (refMatch) return refMatch[1].trim();
+        return head.slice(0, 7);
+    } catch {
+        return '';
+    }
+}
+
 function trusted(event) {
     if (!main || event.sender !== main.webContents || event.senderFrame?.url !== managerUrl) {
         throw new Error('此操作只允许从本机工作台发起');
@@ -30,6 +73,30 @@ function reveal() {
     main.show();
     main.focus();
 }
+
+let cachedTrayCounts = { workspaces: 0, sessions: 0 };
+function refreshTrayMenu() {
+    if (!tray || !controller) return;
+    const running = controller.phase === 'running';
+    const portText = controller.port ? `:${controller.port}` : '';
+    const statusLabel = running
+        ? `● 运行中 (${portText}) · ${controller.config.workspaceRoots.length} 目录 / ${cachedTrayCounts.sessions} 窗口`
+        : controller.phase === 'starting'
+            ? '◐ 正在启动连接服务…'
+            : '○ 连接服务已停止';
+    tray.setToolTip(`AnyHarness · ${statusLabel}`);
+    tray.setContextMenu(Menu.buildFromTemplate([
+        { label: statusLabel, enabled: false },
+        { type: 'separator' },
+        { label: '打开 AnyHarness 主界面', click: reveal },
+        running
+            ? { label: '停止连接服务', click: () => { void controller.stop().finally(refreshTrayMenu); } }
+            : { label: '启动连接服务', click: () => { void controller.start().catch(() => {}).finally(refreshTrayMenu); } },
+        { type: 'separator' },
+        { label: '退出底座（Agent 进程保持独立运行）', click: () => app.quit() }
+    ]));
+}
+
 app.on('second-instance', () => { if (main) reveal(); });
 
 app.whenReady().then(async () => {
@@ -52,15 +119,21 @@ app.whenReady().then(async () => {
         ? path.join(process.resourcesPath, 'backend', 'hapi.exe')
         : path.join(__dirname, '..', '..', 'cli', 'dist-exe', 'bun-windows-x64', 'hapi.exe');
     controller = new Controller(home, backend, app.isPackaged ? process.resourcesPath : undefined);
+    const initialTheme = controller.config.theme === 'dark' ? 'dark' : 'light';
+    const initialChrome = THEME_CHROME[initialTheme];
 
     main = new BrowserWindow({
-        width: 1120,
-        height: 780,
-        minWidth: 880,
-        minHeight: 620,
-        title: 'AnyHarness 底座',
+        width: 1180,
+        height: 800,
+        minWidth: 920,
+        minHeight: 640,
+        title: 'AnyHarness',
         show: !process.argv.includes('--hidden-test'),
-        backgroundColor: '#0d1015',
+        backgroundColor: initialChrome.bg,
+        titleBarStyle: 'hidden',
+        titleBarOverlay: process.platform === 'win32'
+            ? { color: initialChrome.overlayColor, symbolColor: initialChrome.symbolColor, height: 42 }
+            : false,
         webPreferences: {
             preload: path.join(__dirname, 'preload.cjs'),
             contextIsolation: true,
@@ -73,12 +146,55 @@ app.whenReady().then(async () => {
     main.webContents.on('will-navigate', (event, url) => { if (url !== managerUrl) event.preventDefault(); });
     main.on('close', event => { if (!quitting) { event.preventDefault(); main.hide(); } });
 
-    handle('state', async () => ({ ...controller.snapshot(), installed: fs.existsSync(backend), packaged: app.isPackaged }));
+    handle('state', async () => {
+        refreshTrayMenu();
+        return { ...controller.snapshot(), installed: fs.existsSync(backend), packaged: app.isPackaged };
+    });
     handle('agents', () => controller.discover());
     handle('readiness', () => controller.readiness());
     handle('diagnostics', () => controller.diagnostics());
     handle('probe-endpoint', url => controller.probePublicEndpoint(url));
-    handle('active-sessions', () => controller.activeSessions());
+    handle('active-sessions', async () => {
+        const res = await controller.activeSessions();
+        cachedTrayCounts.sessions = (res.items ?? []).length;
+        refreshTrayMenu();
+        return res;
+    });
+    handle('workspaces', async () => {
+        const list = await controller.listWorkspaces();
+        const enriched = list.map(item => ({
+            ...item,
+            gitBranch: item.exists ? readGitBranchFast(item.path) : ''
+        }));
+        cachedTrayCounts.workspaces = enriched.filter(w => w.visible).length;
+        refreshTrayMenu();
+        return enriched;
+    });
+    handle('reconcile-workspaces', async () => {
+        const res = await controller.reconcileDiscoveredWorkspaces();
+        refreshTrayMenu();
+        return res;
+    });
+    handle('set-workspace-visibility', async (targetPath, visible) => {
+        const res = await controller.setWorkspaceVisibility(targetPath, Boolean(visible));
+        refreshTrayMenu();
+        return res;
+    });
+    handle('add-manual-workspace', async targetPath => {
+        const chosen = targetPath || (await dialog.showOpenDialog(main, { properties: ['openDirectory'] })).filePaths[0];
+        if (!chosen) return null;
+        const res = await controller.addManualWorkspace(chosen);
+        refreshTrayMenu();
+        return res;
+    });
+    handle('sync-local-sessions', () => controller.syncLocalSessions());
+    handle('set-theme', async themeName => {
+        const nextTheme = themeName === 'dark' ? 'dark' : 'light';
+        applyWindowChrome(main, nextTheme);
+        const nextConfig = { ...controller.config, theme: nextTheme };
+        await controller.apply(nextConfig);
+        return { theme: nextTheme };
+    });
     handle('open-folder', async directory => {
         const allowed = controller.resolveAllowedDirectory(directory);
         const errorMessage = await shell.openPath(allowed);
@@ -92,12 +208,16 @@ app.whenReady().then(async () => {
     });
     handle('apply', async input => {
         const result = await controller.apply(input);
+        applyWindowChrome(main, controller.config.theme);
         if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: controller.config.startOnLogin, path: process.execPath });
+        refreshTrayMenu();
         return result;
     });
     handle('save', input => {
         const config = controller.save(input);
+        applyWindowChrome(main, config.theme);
         if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: config.startOnLogin, path: process.execPath });
+        refreshTrayMenu();
         return config;
     });
     handle('projects', () => controller.projects());
@@ -116,7 +236,11 @@ app.whenReady().then(async () => {
         filters: [{ name: 'Agent 可执行程序', extensions: ['exe', 'cmd', 'bat', 'ps1'] }]
     })).filePaths[0] ?? null);
 
-    handle('start', () => controller.start());
+    handle('start', async () => {
+        const res = await controller.start();
+        refreshTrayMenu();
+        return res;
+    });
     handle('stop', async () => {
         const choice = await dialog.showMessageBox(main, {
             type: 'question',
@@ -126,14 +250,22 @@ app.whenReady().then(async () => {
             message: '手机将暂时离线',
             detail: '电脑上正在运行的 Agent 进程与历史会话会保留，不会终止或归档任务。'
         });
-        if (choice.response === 1) await controller.stop();
+        if (choice.response === 1) {
+            await controller.stop();
+            refreshTrayMenu();
+        }
     });
     handle('pairing', async () => {
         if (controller.phase !== 'running' || !controller.publicUrl) return null;
         const grant = await controller.api('/api/pairing-grants', {});
         const params = new URLSearchParams({ hub: controller.publicUrl, code: grant.accessToken });
         return {
-            qrDataUrl: await QRCode.toDataURL(`hapicompanion://bind?${params}`, { width: 240, margin: 2, errorCorrectionLevel: 'M' }),
+            qrDataUrl: await QRCode.toDataURL(`hapicompanion://bind?${params}`, {
+                width: 240,
+                margin: 2,
+                color: { dark: '#1F2E28', light: '#FBF8F3' },
+                errorCorrectionLevel: 'M'
+            }),
             hubUrl: controller.publicUrl,
             expiresAt: Date.now() + 110_000
         };
@@ -163,17 +295,14 @@ app.whenReady().then(async () => {
     });
 
     tray = new Tray(await app.getFileIcon(process.execPath));
-    tray.setToolTip('AnyHarness · 本机底座与手机连接');
-    tray.setContextMenu(Menu.buildFromTemplate([
-        { label: '打开 AnyHarness 底座', click: reveal },
-        { type: 'separator' },
-        { label: '退出底座（手机离线，任务保留）', click: () => app.quit() }
-    ]));
+    refreshTrayMenu();
     tray.on('double-click', reveal);
 
     await main.loadURL(managerUrl);
     if (!process.argv.includes('--hidden-test') && fs.existsSync(backend)) {
-        controller.start().catch(error => { controller.error = error.message; });
+        controller.start()
+            .catch(error => { controller.error = error.message; })
+            .finally(refreshTrayMenu);
     }
 }).catch(error => {
     if (process.argv.includes('--hidden-test')) console.error(error.message);

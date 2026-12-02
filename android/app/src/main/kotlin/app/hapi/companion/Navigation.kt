@@ -57,17 +57,11 @@ import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionScreen
 import app.hapi.companion.feature.newsession.NewSessionStrings
 import app.hapi.companion.feature.newsession.NewSessionViewModel
-import app.hapi.companion.feature.newsession.NewProjectTaskScreen
-import app.hapi.companion.feature.newsession.NewProjectTaskViewModel
 import app.hapi.companion.feature.pairing.ManualEntryScreen
 import app.hapi.companion.feature.pairing.PairingScreen
 import app.hapi.companion.feature.pairing.PairingUiState
 import app.hapi.companion.feature.pairing.PairingViewModel
 import app.hapi.companion.feature.pairing.QrScanScreen
-import app.hapi.companion.feature.scratchlist.ContentResolverAttachmentImporter
-import app.hapi.companion.feature.scratchlist.ScratchlistMedia
-import app.hapi.companion.feature.scratchlist.ScratchlistScreen
-import app.hapi.companion.feature.scratchlist.ScratchlistViewModel
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.share.ShareScreen
 import app.hapi.companion.feature.share.ShareSessionGateway
@@ -94,8 +88,6 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 object Routes {
-    const val NEW_PROJECT_TASK = "project/{projectId}/new"
-    fun newProjectTask(projectId: String) = "project/$projectId/new"
     const val HOME = "home"
     const val SHARE = "share/{requestId}"
     fun share(requestId: String) = "share/$requestId"
@@ -104,9 +96,6 @@ object Routes {
     const val CHAT = "chat/{sessionId}"
 
     fun chat(sessionId: String) = "chat/$sessionId"
-    const val TASK = "task/{taskId}?previous={previous}"
-    fun task(taskId: String, previous: String? = null) =
-        "task/${android.net.Uri.encode(taskId)}" + (previous?.let { "?previous=${android.net.Uri.encode(it)}" } ?: "")
 
     /** Session files browser (B-M4c): Changes / Browse / Search tabs. */
     const val FILES = "chat/{sessionId}/files"
@@ -142,11 +131,6 @@ object Routes {
     } catch (_: IllegalArgumentException) {
         null
     }
-
-    /** Per-session scratchlist workbench (B-M4d), pushed above its chat. */
-    const val SCRATCHLIST = "chat/{sessionId}/scratchlist"
-
-    fun scratchlist(sessionId: String) = "chat/$sessionId/scratchlist"
 
     /** New-session form (B-M3d); optional machine preselect. */
     const val NEW_SESSION = "newSession?machineId={machineId}"
@@ -228,7 +212,7 @@ fun HapiNavigation() {
         val target = pendingOpenSession ?: return@LaunchedEffect
         if (registryState.activeHubUrl != target.hubUrl || activeHubGraph?.hubUrl != target.hubUrl) return@LaunchedEffect
         graph.pendingOpenSession.value = null
-        navController.navigate(target.taskId?.let { Routes.task(it, target.sessionId) } ?: Routes.chat(target.sessionId)) {
+        navController.navigate(Routes.chat(target.sessionId)) {
             popUpTo(Routes.HOME)
             launchSingleTop = true
         }
@@ -247,7 +231,7 @@ fun HapiNavigation() {
         } else if (
             pendingOpenSession?.hubUrl != activeHubUrl &&
             navController.currentDestination?.route in
-                setOf(Routes.CHAT, Routes.FILES, Routes.FILE_VIEWER, Routes.SCRATCHLIST)
+                setOf(Routes.CHAT, Routes.FILES, Routes.FILE_VIEWER)
         ) {
             navController.popBackStack(Routes.HOME, inclusive = false)
         }
@@ -373,46 +357,13 @@ fun HapiNavigation() {
                 onPairAnotherHub = { navController.navigate(Routes.PAIRING) },
                 onSignOut = { scope.launch { graph.signOut(activeHubUrl) } },
                 onOpenSession = { sessionId -> navController.navigate(Routes.chat(sessionId)) },
-                onOpenTask = { task -> navController.navigate(Routes.task(task.taskId, task.sessionId)) },
                 onNewSession = { navController.navigate(Routes.newSession()) },
-                onNewProjectTask = { project -> navController.navigate(Routes.newProjectTask(project.projectId)) },
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                onOpenUsage = { navController.navigate(Routes.SETTINGS_USAGE) },
+                onOpenStorage = { navController.navigate(Routes.SETTINGS_STORAGE) },
                 connectionChrome = hubGraph.connectionChrome,
                 runnerSkewChrome = hubGraph.runnerSkewChrome,
             )
-        }
-
-        composable(Routes.TASK, arguments = listOf(navArgument("taskId") { type = NavType.StringType },
-            navArgument("previous") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
-            val hub = activeHubGraph ?: return@composable
-            val taskId = entry.arguments?.getString("taskId") ?: return@composable
-            val previous = entry.arguments?.getString("previous")
-            val taskError by produceState<String?>(null, hub, taskId) {
-                try {
-                    val sessionId = hub.session.api.getHarnessTask(taskId).task.sessionId
-                    if (sessionId == null) value = "原任务尚无可打开的对话，请返回项目页核对状态。"
-                    else navController.navigate(Routes.chat(sessionId)) { popUpTo(Routes.TASK) { inclusive = true } }
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { value = failure.message ?: "暂时无法读取任务" }
-            }
-            AlertDialog(onDismissRequest = { navController.popBackStack() },
-                title = { Text("打开项目任务") }, text = { Text(taskError ?: "正在读取当前对话…") },
-                confirmButton = {
-                    if (taskError != null && previous != null) TextButton(onClick = {
-                        navController.navigate(Routes.chat(previous)) { popUpTo(Routes.TASK) { inclusive = true } }
-                    }) { Text("打开原对话") }
-                }, dismissButton = { TextButton(onClick = { navController.popBackStack() }) { Text("返回") } })
-        }
-
-        composable(Routes.NEW_PROJECT_TASK, arguments = listOf(navArgument("projectId") { type = NavType.StringType })) { entry ->
-            val hub = activeHubGraph ?: return@composable
-            val projectId = entry.arguments?.getString("projectId") ?: return@composable
-            val context = LocalContext.current
-            val model = viewModel<NewProjectTaskViewModel>(key = "new-task:${hub.hubUrl}:$projectId",
-                factory = viewModelFactory { NewProjectTaskViewModel(hub, projectId, context) })
-            NewProjectTaskScreen(model, onBack = { navController.popBackStack() }, onSent = { taskId, id ->
-                navController.navigate(Routes.task(taskId, id)) { popUpTo(Routes.NEW_PROJECT_TASK) { inclusive = true } }
-            })
         }
 
         composable(Routes.SETTINGS) {
@@ -564,9 +515,9 @@ fun HapiNavigation() {
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
-                onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
+                onOpenScratchlist = null,
                 task = task,
-                onOpenProjectTask = { item -> navController.navigate(Routes.task(item.taskId, item.sessionId)) },
+                onOpenProjectTask = { item -> item.sessionId?.let { navController.navigate(Routes.chat(it)) } },
                 onOpenRequestSession = { id -> navController.navigate(Routes.chat(id)) },
                 hub = hubGraph,
             )
@@ -638,54 +589,13 @@ fun HapiNavigation() {
                     FileViewerViewModelHolder(
                         hubGraph, sessionId, path, staged, mode, line,
                         fileViewerStrings(viewerContext),
+                        viewerContext.applicationContext,
                     )
                 },
             )
             FileViewerScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
-            )
-        }
-
-        composable(
-            route = Routes.SCRATCHLIST,
-            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
-        ) { entry ->
-            val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
-            val hubGraph = activeHubGraph ?: return@composable
-            val appContext = LocalContext.current.applicationContext
-            val holder = viewModel<ScratchlistViewModelHolder>(
-                key = "scratchlist:${hubGraph.hubUrl}:$sessionId",
-                factory = viewModelFactory { ScratchlistViewModelHolder(hubGraph, sessionId, appContext) },
-            )
-            // "Send to composer" reuses the chat ViewModel of the entry below
-            // this route (same holder key + the chat entry as owner), so the
-            // inserted text lands in the live composer state, not a stale
-            // draft. Guarded: without a chat below, the affordance hides.
-            val chatEntry = remember(entry) {
-                runCatching { navController.getBackStackEntry(Routes.CHAT) }.getOrNull()
-            }
-            val chatHolder = chatEntry?.let { owner ->
-                viewModel<ChatViewModelHolder>(
-                    viewModelStoreOwner = owner,
-                    key = "chat:${hubGraph.hubUrl}:$sessionId",
-                    factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
-                )
-            }
-            ScratchlistScreen(
-                viewModel = holder.viewModel,
-                media = remember(hubGraph, sessionId) {
-                    ScratchlistMedia(hubGraph.imageLoader) { attachmentId ->
-                        hubGraph.scratchlistAttachmentUrl(sessionId, attachmentId)
-                    }
-                },
-                onBack = { navController.popBackStack() },
-                onSendToComposer = chatHolder?.let { chat ->
-                    { scratchEntry ->
-                        chat.viewModel.insertComposerText(scratchEntry.text)
-                        navController.popBackStack()
-                    }
-                },
             )
         }
 
@@ -942,6 +852,7 @@ private class FileViewerViewModelHolder(
     mode: ViewerMode?,
     line: Int?,
     strings: FileViewerStrings,
+    appContext: Context,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -954,6 +865,8 @@ private class FileViewerViewModelHolder(
         gateway = ApiFilesGateway(hubGraph.session.api),
         scope = scope,
         strings = strings,
+        cacheContext = appContext,
+        cacheHubUrl = hubGraph.hubUrl,
     )
 
     override fun onCleared() {
@@ -1016,27 +929,6 @@ private class StorageViewModelHolder(hubGraph: HubGraph) : ViewModel() {
     )
 
     override fun onCleared() {
-        scope.cancel()
-    }
-}
-
-/** Shell for the per-session scratchlist workbench (B-M4d). */
-private class ScratchlistViewModelHolder(
-    hubGraph: HubGraph,
-    sessionId: String,
-    appContext: Context,
-) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    val viewModel = ScratchlistViewModel(
-        sessionId = sessionId,
-        store = hubGraph.scratchlistStore,
-        scope = scope,
-        importer = ContentResolverAttachmentImporter(appContext),
-    )
-
-    override fun onCleared() {
-        viewModel.stop()
         scope.cancel()
     }
 }

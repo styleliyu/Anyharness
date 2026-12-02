@@ -13,13 +13,17 @@ import type { ClientToServerEvents, ServerToClientEvents, Update, UpdateMachineB
 import {
     ArchiveCodexSessionRpcRequestSchema,
     ListCodexSessionsRpcRequestSchema,
+    ListLocalAgentSessionsRpcRequestSchema,
     ListOpencodeSessionsRpcRequestSchema,
     ListPiSessionsRpcRequestSchema,
+    LoadLocalAgentSessionMessagesRpcRequestSchema,
     type ArchiveCodexSessionRpcResponse,
     type AgentAvailabilityResponse,
     type ListCodexSessionsRpcResponse,
+    type ListLocalAgentSessionsRpcResponse,
     type ListOpencodeSessionsRpcResponse,
     type ListPiSessionsRpcResponse,
+    type LoadLocalAgentSessionMessagesRpcResponse,
     type MachineDirectoryEntry,
     type MachineListDirectoryResponse,
     type PathExistsResponse
@@ -70,6 +74,7 @@ import {
 import type { SpawnSessionOptions, SpawnSessionResult } from '../modules/common/rpcTypes'
 import { applyVersionedAck } from './versionedUpdate'
 import { archiveLocalCodexSession, listLocalCodexSessionSummaries, listLocalCodexSessionsWithMessagesByIds } from '../modules/common/codexSessions'
+import { listLocalAgentSessionSummaries, loadLocalAgentSessionMessages } from '../modules/common/localAgentSessions'
 import { listLocalPiSessionSummaries, listLocalPiSessionsWithMessagesByIds } from '../modules/common/piSessions'
 import { buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
 import { collectMachineHealth } from '@/utils/machineHealth'
@@ -472,6 +477,60 @@ export class ApiMachineClient {
                     if (await this.isLocalSessionWithinWorkspaceRoots(session)) sessions.push(session)
                 }
                 return { success: true, sessions }
+            }
+        )
+
+        this.rpcHandlerManager.registerHandler<unknown, ListLocalAgentSessionsRpcResponse>(
+            RPC_METHODS.ListLocalAgentSessions,
+            async (params) => {
+                const parsed = ListLocalAgentSessionsRpcRequestSchema.safeParse(params ?? {})
+                if (!parsed.success) return { success: false, error: 'Invalid local agent sessions request' }
+                try {
+                    const allSessions = await listLocalAgentSessionSummaries({
+                        flavors: parsed.data.flavors,
+                        limit: parsed.data.limit
+                    })
+                    const sessions = []
+                    for (const session of allSessions) {
+                        if (await this.isLocalSessionWithinWorkspaceRoots(session)) {
+                            sessions.push(session)
+                        }
+                    }
+                    return { success: true, sessions }
+                } catch (error) {
+                    return {
+                        success: false,
+                        error: error instanceof Error ? error.message : 'Failed to scan local agent sessions'
+                    }
+                }
+            }
+        )
+
+        this.rpcHandlerManager.registerHandler<unknown, LoadLocalAgentSessionMessagesRpcResponse>(
+            RPC_METHODS.LoadLocalAgentSessionMessages,
+            async (params) => {
+                const parsed = LoadLocalAgentSessionMessagesRpcRequestSchema.safeParse(params)
+                if (!parsed.success) return { success: false, error: 'Invalid local agent session load request' }
+                try {
+                    const loaded = await loadLocalAgentSessionMessages(
+                        parsed.data.flavor,
+                        parsed.data.nativeSessionId
+                    )
+                    if (!loaded) return { success: false, error: 'Local agent session not found' }
+                    if (!(await this.isLocalSessionWithinWorkspaceRoots(loaded.session))) {
+                        return { success: false, error: 'Local agent session is outside workspace roots' }
+                    }
+                    return {
+                        success: true,
+                        session: loaded.session,
+                        messages: loaded.messages
+                    }
+                } catch (error) {
+                    return {
+                        success: false,
+                        error: error instanceof Error ? error.message : 'Failed to load local agent session messages'
+                    }
+                }
             }
         )
     }

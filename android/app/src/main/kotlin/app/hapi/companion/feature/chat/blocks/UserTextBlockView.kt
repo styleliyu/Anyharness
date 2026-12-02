@@ -65,11 +65,8 @@ fun UserTextBlockView(block: UserTextBlock, modifier: Modifier = Modifier) {
                     modifier = Modifier.widthIn(max = maxBubbleWidth),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        SelectionContainer {
+                        SelectionQuoteContainer(onQuote = LocalChatInteractions.current?.quoteText) {
                             Text(text = preview.text, style = HapiTypography.body)
-                        }
-                        LocalChatInteractions.current?.quoteText?.let { quote ->
-                            TextButton(onClick = { quote(block.text) }) { Text(stringResource(R.string.harness_quote)) }
                         }
                         if (preview.end < block.text.length) {
                             TextButton(onClick = { inspection?.openMessage(block.id) }, enabled = inspection != null) {
@@ -150,11 +147,11 @@ private fun AttachmentView(attachment: ChatAttachment) {
 @Composable
 private fun AttachmentChip(attachment: ChatAttachment) {
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
         shape = RoundedCornerShape(8.dp),
     ) {
         Text(
-            text = "${if (attachment.mimeType.startsWith("image/")) "🖼" else "📎"} ${attachment.filename}",
+            text = attachment.filename,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

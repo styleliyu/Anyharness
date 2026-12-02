@@ -4,10 +4,11 @@
 
 This workspace develops **AnyHarness** (mobile-first multi-CLI agent workbench + Windows minimal host) on top of HAPI in a **local-only Git repository** (no GitHub/remote push; `anyharness/v0.4.0` marks the released & archived v0.4.0 baseline; `archive/v0.3.0-pi` preserves the prior Pi snapshot; `base/hapi-upstream` marks the upstream fork point).
 
-- **Docs Index & Active Version**: Start at [docs/anyharness/README.md](docs/anyharness/README.md) and [docs/anyharness/ROADMAP.md](docs/anyharness/ROADMAP.md) to locate the active version (`v0.4.0` is released & archived under `docs/anyharness/versions/v0.4.0/`).
+- **Docs Index & Active Version**: Start at [docs/anyharness/README.md](docs/anyharness/README.md) and [docs/anyharness/ROADMAP.md](docs/anyharness/ROADMAP.md) to locate the active version (`v0.5.0` is active at [docs/anyharness/versions/v0.5.0/EXECUTION.md](docs/anyharness/versions/v0.5.0/EXECUTION.md); `v0.4.0` is released & archived under `docs/anyharness/versions/v0.4.0/`).
 - **Implementation First Standard**: For any active version, always start at that version's `EXECUTION.md` and inspect **only** the currently active `Stage`.
 - **Slice-Only Reading**: Load only the `#anchor` slices of that version's `PRD.md` and `DESIGN.md` listed in the active stage (always including Technical Red Lines `#rl-all`). Do not preload other stages or archived version specs.
 - **Stage Exit Gate & Memory Pruning**: Complete the active stage's Exit Gate checks, record the Handoff Snapshot in `EXECUTION.md`, and archive the version's `PRD.md` / `DESIGN.md` / `EXECUTION.md` as read-only upon final sign-off.
+- **Post-Round Delivery Routine**: After completing each build/release round, automatically sync the newly packaged Windows desktop app into `D:\Tools\AnyHarnessDesktop` (refreshing the Desktop shortcut `C:\Users\11476\Desktop\AnyHarness.lnk` with Medium integrity), clean up redundant intermediate byproducts (`desktop/.runtime/`, `.blockmap`, stale temp builds), and surface the clickable Android APK path directly in the response.
 
 HAPI is a local-first platform for running coding agents with remote control via web/phone.
 CLI wraps agents → hub (Socket.IO) → web/native clients (REST + SSE).

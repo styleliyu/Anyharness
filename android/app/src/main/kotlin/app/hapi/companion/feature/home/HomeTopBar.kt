@@ -4,6 +4,9 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,6 +18,8 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,7 +39,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -56,19 +65,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.feature.sessions.HomeConnectionStatus
+import app.hapi.companion.ui.theme.HapiTypography
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -89,8 +96,11 @@ internal fun HomeTopBar(
     onOpenSettings: (() -> Unit)?,
     onSignOut: () -> Unit,
     projectMode: Boolean = false,
+    editorialTitle: String? = null,
+    showSearchAction: Boolean = true,
     hostLabel: String? = null,
     hostOnline: Boolean? = null,
+    islandActive: Boolean = false,
     onLaunchIsland: (() -> Unit)? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
@@ -108,55 +118,135 @@ internal fun HomeTopBar(
         if (imeVisible) hideKeyboard() else closeSearch()
     }
 
+    if (projectMode) {
+        // Claude Editorial single-layer top bar: no legacy multi-hub icon, no cluttered gear.
+        Crossfade(targetState = searchExpanded, animationSpec = tween(150), label = "home-search") { searching ->
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                ),
+                title = {
+                    if (searching) {
+                        HomeSearchField(searchQuery, onSearchQueryChange, hideKeyboard, closeSearch)
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = buildAnnotatedString {
+                                    append(editorialTitle ?: "工作台")
+                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.tertiary)) {
+                                        append(".")
+                                    }
+                                },
+                                style = HapiTypography.editorialTitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (hostLabel != null && showSearchAction) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    when (hostOnline) {
+                                                        true -> AnyHarnessColors.Sage
+                                                        false -> AnyHarnessColors.OfflineGray
+                                                        null -> AnyHarnessColors.Terracotta
+                                                    },
+                                                ),
+                                        )
+                                        Text(
+                                            text = hostLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    if (!searching) {
+                        if (onLaunchIsland != null) {
+                            Surface(
+                                color = if (islandActive) {
+                                    AnyHarnessColors.SageTint
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (islandActive) AnyHarnessColors.Sage.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                onClick = onLaunchIsland,
+                                modifier = Modifier.padding(end = 4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (islandActive) AnyHarnessColors.Sage else MaterialTheme.colorScheme.tertiary),
+                                    )
+                                    Text(
+                                        text = if (islandActive) "灵动岛 · 关闭" else "灵动岛",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (islandActive) AnyHarnessColors.Sage else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                        if (showSearchAction) {
+                            IconButton(onClick = onOpenSearch, modifier = Modifier.size(44.dp)) {
+                                Icon(
+                                    Icons.Default.Search,
+                                    contentDescription = stringResource(R.string.sessions_search_open),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                },
+            )
+        }
+        return
+    }
+
+    // Legacy SessionListScreen fallback (instrumentation tests / non-unified previews).
     Crossfade(targetState = searchExpanded, animationSpec = tween(150), label = "home-search") { searching ->
         CenterAlignedTopAppBar(
             title = {
                 if (searching) {
                     HomeSearchField(searchQuery, onSearchQueryChange, hideKeyboard, closeSearch)
                 } else {
-                    // The subtitle shares the bar, so a reconnect never
-                    // shifts the list (iOS 26 navigation-subtitle parity).
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (hostLabel != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(end = 6.dp)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when (hostOnline) {
-                                                true -> AnyHarnessColors.Emerald
-                                                false -> AnyHarnessColors.OfflineGray
-                                                null -> AnyHarnessColors.IceBlue
-                                            },
-                                        ),
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(hostLabel)
-                                        when (hostOnline) {
-                                            true -> append(" (在线)")
-                                            false -> append(" (离线)")
-                                            null -> Unit
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        } else {
-                            Text(
-                                if (projectMode) "AnyHarness" else stringResource(R.string.sessions_section_sessions),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            stringResource(R.string.sessions_section_sessions),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         connectionStatus?.let { status ->
                             Text(
                                 stringResource(
@@ -177,42 +267,25 @@ internal fun HomeTopBar(
             },
             navigationIcon = {
                 if (!searching) {
-                    Box(Modifier.width(if (onLaunchIsland != null) 48.dp else 96.dp)) {
+                    Box(Modifier.width(96.dp)) {
                         HubMenu(activeHubUrl, pairedHubs, onSwitchHub, onPairAnotherHub, onOpenSettings, onSignOut)
                     }
                 }
             },
             actions = {
                 if (!searching) {
-                    if (onLaunchIsland != null) {
-                        Surface(
-                            color = AnyHarnessColors.IceBlueTint,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.padding(end = 2.dp),
-                        ) {
-                            TextButton(onClick = onLaunchIsland) {
-                                Text("灵动岛", color = AnyHarnessColors.IceBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
                     IconButton(onClick = onOpenSearch, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Default.Search, stringResource(R.string.sessions_search_open))
                     }
-                    if (!projectMode && onLaunchIsland == null) {
-                        val filterState = stringResource(
-                            if (hasActiveFilters) R.string.sessions_filters_active else R.string.sessions_filter_all,
-                        )
-                        IconButton(
-                            onClick = onOpenFilters,
-                            modifier = Modifier.size(48.dp).semantics { stateDescription = filterState },
-                        ) {
-                            BadgedBox(badge = { if (hasActiveFilters) Badge() }) {
-                                Icon(painterResource(R.drawable.ic_filter_list), stringResource(R.string.sessions_filters))
-                            }
-                        }
-                    } else if (onOpenSettings != null) {
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
-                            Icon(Icons.Default.Settings, stringResource(R.string.home_settings))
+                    val filterState = stringResource(
+                        if (hasActiveFilters) R.string.sessions_filters_active else R.string.sessions_filter_all,
+                    )
+                    IconButton(
+                        onClick = onOpenFilters,
+                        modifier = Modifier.size(48.dp).semantics { stateDescription = filterState },
+                    ) {
+                        BadgedBox(badge = { if (hasActiveFilters) Badge() }) {
+                            Icon(painterResource(R.drawable.ic_filter_list), stringResource(R.string.sessions_filters))
                         }
                     }
                 }
@@ -244,7 +317,7 @@ private fun HomeSearchField(query: String, onQueryChange: (String) -> Unit, onSe
             onValueChange = onQueryChange,
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.tertiary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSearch() }),
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focusRequester)

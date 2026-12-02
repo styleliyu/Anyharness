@@ -21,6 +21,14 @@ data class WatchTarget(
 object TaskWatchRuntime {
     internal val mutableTarget = MutableStateFlow<WatchTarget?>(null)
     val target = mutableTarget.asStateFlow()
+
+    private val mutableAppForeground = MutableStateFlow(false)
+    /** True while any Activity of AnyHarness is visibly started in the foreground. */
+    val appForeground = mutableAppForeground.asStateFlow()
+
+    fun setAppForeground(foreground: Boolean) {
+        mutableAppForeground.value = foreground
+    }
 }
 
 enum class WatchStage { Syncing, Disconnected, Running, Approval, Input, Idle, Stopped, Error, Unavailable }

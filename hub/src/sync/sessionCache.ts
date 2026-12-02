@@ -241,7 +241,7 @@ export class SessionCache {
 
         const session: Session = {
             ...(stored.queueControl ? { queueControl: stored.queueControl } : {}),
-            hasConversationContent: this.store.messages.hasConversationContent(sessionId),
+            hasConversationContent: Boolean(metadata?.localSessionMirror) || this.store.messages.hasConversationContent(sessionId),
             id: stored.id,
             namespace: stored.namespace,
             seq: stored.seq,
@@ -289,7 +289,7 @@ export class SessionCache {
 
     refreshConversationContent(sessionId: string): void {
         const session = this.sessions.get(sessionId)
-        const hasContent = this.store.messages.hasConversationContent(sessionId)
+        const hasContent = Boolean(session?.metadata?.localSessionMirror) || this.store.messages.hasConversationContent(sessionId)
         if (session && session.hasConversationContent !== hasContent) {
             session.hasConversationContent = hasContent
             this.publisher.emit({ type: 'session-updated', sessionId, data: { ...session } })
@@ -1950,9 +1950,9 @@ export class SessionCache {
 
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
-    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
-        const scoped = (field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId', value: string) => {
-            const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId'
+    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId' | 'dshSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
+        const scoped = (field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId' | 'dshSessionId', value: string) => {
+            const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId' || field === 'dshSessionId'
             return {
                 field,
                 value,
@@ -1969,6 +1969,7 @@ export class SessionCache {
         if (metadata.piSessionId) return scoped('piSessionId', metadata.piSessionId)
         if (metadata.agySessionId) return scoped('agySessionId', metadata.agySessionId)
         if (metadata.copilotSessionId) return scoped('copilotSessionId', metadata.copilotSessionId)
+        if (metadata.dshSessionId) return scoped('dshSessionId', metadata.dshSessionId)
         return null
     }
 
@@ -1996,7 +1997,7 @@ export class SessionCache {
 
                 const currentSession = this.sessions.get(sessionId)
                 const candidates: { id: string; session: Session }[] = []
-                const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId'
+                const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId' || agentId.field === 'dshSessionId'
                 if (currentSession?.metadata && currentSession.metadata[agentId.field] === agentId.value) {
                     if (!machineScoped || currentSession.metadata.machineId === agentId.machineId) {
                         candidates.push({ id: sessionId, session: currentSession })

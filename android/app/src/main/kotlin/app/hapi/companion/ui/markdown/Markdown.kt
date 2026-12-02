@@ -1,6 +1,8 @@
 package app.hapi.companion.ui.markdown
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,12 +24,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
@@ -36,6 +46,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -138,9 +149,9 @@ fun Markdown(text: String, modifier: Modifier = Modifier) {
         }
         cache.cached(text) ?: prepared
     }
-    val baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp)
+    val baseStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp)
     CompositionLocalProvider(LocalTextStyle provides baseStyle) {
-        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (parsed != null) MarkdownBlockChildren(parsed.document, parsed)
             else Text(text)
         }
@@ -263,7 +274,7 @@ private fun MarkdownBlockQuote(node: BlockQuote, parsed: ParsedMarkdown) {
 
 @Composable
 private fun MarkdownList(list: Node, ordered: Boolean, parsed: ParsedMarkdown) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         var index = (list as? OrderedList)?.markerStartNumber ?: 1
         var item = list.firstChild
         while (item != null) {
@@ -327,6 +338,7 @@ private fun MarkdownTable(table: TableBlock) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
+            .border(BorderStroke(0.75.dp, colors.divider), RoundedCornerShape(12.dp))
             .background(colors.tableBackground)
             .horizontalScroll(rememberScrollState()),
     ) {
@@ -364,7 +376,7 @@ private fun collectTableRows(table: TableBlock): List<TableRowModel> {
  */
 @Composable
 private fun TableGrid(rows: List<TableRowModel>, columnCount: Int, colors: HapiExtendedColors) {
-    val cellStyle = LocalTextStyle.current.copy(fontSize = 16.sp, lineHeight = 24.sp)
+    val cellStyle = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
     Layout(
         content = {
             rows.forEachIndexed { r, row ->
@@ -455,6 +467,9 @@ private fun TableGrid(rows: List<TableRowModel>, columnCount: Int, colors: HapiE
 
 // ── Inline rendering ─────────────────────────────────────────────────────────
 
+private const val TAG_FILE_PILL = "hapi-file-pill"
+private const val TAG_CODE_PILL = "hapi-code-pill"
+
 @Composable
 private fun MarkdownInlineText(
     parent: Node,
@@ -463,14 +478,75 @@ private fun MarkdownInlineText(
 ) {
     val handler = LocalMarkdownLinkHandler.current
     val colors = MaterialTheme.hapi
+    val isDark = MaterialTheme.colorScheme.background.red < 0.5f
+    val filePillBg = if (isDark) Color(0xFF2B2925) else Color(0xFFEFE8DC)
+    val filePillBorder = if (isDark) Color(0xFF3E3A34) else Color(0xFFDCD1C0)
+    val codePillBg = colors.inlineCodeBackground
     val annotated = remember(parent, colors, handler) {
         buildAnnotatedString {
             appendInlineChildren(parent, InlineContext(colors, handler), insideLink = false)
         }
     }
+    var layoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
+    val hasPills = remember(annotated) {
+        annotated.getStringAnnotations(TAG_FILE_PILL, 0, annotated.length).isNotEmpty() ||
+            annotated.getStringAnnotations(TAG_CODE_PILL, 0, annotated.length).isNotEmpty()
+    }
+    val pillModifier = if (hasPills) {
+        Modifier.drawBehind {
+            val layout = layoutResult ?: return@drawBehind
+            val hPad = 2.5.dp.toPx()
+            val vPad = 1.dp.toPx()
+            val fileRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+            val codeRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            val stroke = Stroke(width = 0.75.dp.toPx())
+
+            fun drawRanges(tag: String, bg: Color, border: Color?, radius: CornerRadius) {
+                val ranges = annotated.getStringAnnotations(tag, 0, annotated.length)
+                for (range in ranges) {
+                    val start = range.start.coerceIn(0, annotated.length)
+                    val end = range.end.coerceIn(start, annotated.length)
+                    if (end <= start) continue
+                    val firstLine = layout.getLineForOffset(start)
+                    val lastLine = layout.getLineForOffset((end - 1).coerceAtLeast(start))
+                    for (line in firstLine..lastLine) {
+                        val segStart = if (line == firstLine) start else layout.getLineStart(line)
+                        val segEnd = if (line == lastLine) end else layout.getLineEnd(line, visibleEnd = true)
+                        if (segEnd <= segStart) continue
+                        val startBox = layout.getBoundingBox(segStart)
+                        val endBox = layout.getBoundingBox((segEnd - 1).coerceAtLeast(segStart))
+                        val left = (minOf(startBox.left, endBox.left) - hPad).coerceAtLeast(0f)
+                        val right = (maxOf(startBox.right, endBox.right) + hPad).coerceAtMost(size.width)
+                        val top = (layout.getLineTop(line) + vPad).coerceAtLeast(0f)
+                        val bottom = (layout.getLineBottom(line) - vPad).coerceAtMost(size.height)
+                        if (right <= left || bottom <= top) continue
+                        val rectSize = Size(right - left, bottom - top)
+                        val topLeft = Offset(left, top)
+                        drawRoundRect(color = bg, topLeft = topLeft, size = rectSize, cornerRadius = radius)
+                        if (border != null) {
+                            drawRoundRect(
+                                color = border,
+                                topLeft = topLeft,
+                                size = rectSize,
+                                cornerRadius = radius,
+                                style = stroke,
+                            )
+                        }
+                    }
+                }
+            }
+
+            drawRanges(TAG_CODE_PILL, codePillBg, null, codeRadius)
+            drawRanges(TAG_FILE_PILL, filePillBg, filePillBorder, fileRadius)
+        }
+    } else {
+        Modifier
+    }
     Text(
         text = annotated,
         style = if (textAlign != null) style.copy(textAlign = textAlign) else style,
+        onTextLayout = { layoutResult = it },
+        modifier = pillModifier,
     )
 }
 
@@ -482,11 +558,24 @@ private class InlineContext(val colors: HapiExtendedColors, val handler: Markdow
             textDecoration = TextDecoration.Underline,
         ),
     )
+    val filePillLinkStyles = TextLinkStyles(
+        style = SpanStyle(
+            color = colors.link,
+            fontWeight = FontWeight.Medium,
+            textDecoration = TextDecoration.None,
+        ),
+    )
     val codeSpanStyle = SpanStyle(
         fontFamily = FontFamily.Monospace,
-        fontSize = 0.9375.em,
-        background = colors.inlineCodeBackground,
+        fontSize = 0.89.em,
         color = colors.inlineCodeForeground,
+    )
+    val fileCodeSpanStyle = SpanStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 0.88.em,
+        fontWeight = FontWeight.Medium,
+        color = colors.link,
+        textDecoration = TextDecoration.None,
     )
 }
 
@@ -540,7 +629,9 @@ private fun AnnotatedString.Builder.appendInlineNode(node: Node, ctx: InlineCont
  * out of their paragraph.
  */
 private fun AnnotatedString.Builder.appendMathLiteral(latex: String, ctx: InlineContext) {
+    pushStringAnnotation(TAG_CODE_PILL, latex)
     withStyle(ctx.codeSpanStyle) { append(latex) }
+    pop()
 }
 
 /** Plain prose: autolink workspace file citations found by the shared detector. */
@@ -567,22 +658,26 @@ private fun AnnotatedString.Builder.appendFilePathLink(
     monospace: Boolean,
 ) {
     val listener = LinkInteractionListener { ctx.handler.onFilePath(path, line) }
-    withLink(LinkAnnotation.Clickable("hapi-file:$path", ctx.linkStyles, listener)) {
+    pushStringAnnotation(TAG_FILE_PILL, path)
+    withLink(LinkAnnotation.Clickable("hapi-file:$path", ctx.filePillLinkStyles, listener)) {
         if (monospace) {
-            withStyle(ctx.codeSpanStyle.copy(color = ctx.colors.link)) { append(display) }
+            withStyle(ctx.fileCodeSpanStyle) { append(display) }
         } else {
-            append(display)
+            withStyle(ctx.fileCodeSpanStyle.copy(fontFamily = null)) { append(display) }
         }
     }
+    pop()
 }
 
-/** Inline code: whole-value file paths become links, everything else is a code span. */
+/** Inline code: whole-value file paths become rounded File Pills, everything else is a rounded code chip. */
 private fun AnnotatedString.Builder.appendInlineCode(literal: String, ctx: InlineContext, insideLink: Boolean) {
     val whole = if (insideLink) null else MarkdownTransforms.matchWholeFilePath(literal)
     if (whole != null) {
         appendFilePathLink(whole.display, whole.path, whole.line, ctx, monospace = true)
     } else {
+        pushStringAnnotation(TAG_CODE_PILL, literal)
         withStyle(ctx.codeSpanStyle) { append(literal) }
+        pop()
     }
 }
 
@@ -600,13 +695,15 @@ private fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) {
         return
     }
 
-    // Explicit [label](relative/file.ext) → session file viewer.
+    // Explicit [label](relative/file.ext) → session file viewer (rendered as File Pill).
     val filePath = MarkdownTransforms.rewriteExplicitLinkTarget(destination)
     if (filePath != null) {
         val listener = LinkInteractionListener { ctx.handler.onFilePath(filePath, null) }
-        withLink(LinkAnnotation.Clickable("hapi-file:$filePath", ctx.linkStyles, listener)) {
+        pushStringAnnotation(TAG_FILE_PILL, filePath)
+        withLink(LinkAnnotation.Clickable("hapi-file:$filePath", ctx.filePillLinkStyles, listener)) {
             appendInlineChildren(node, ctx, insideLink = true)
         }
+        pop()
         return
     }
 

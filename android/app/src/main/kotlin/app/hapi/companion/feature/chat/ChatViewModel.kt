@@ -141,6 +141,16 @@ data class ChatHeaderUi(
     val name: String? = null,
     val active: Boolean,
     val thinking: Boolean,
+    /** Short project folder name (e.g. `AnyHarness`) for clean Tier 2 subtitle. */
+    val projectName: String? = null,
+    /** Full host workspace path (copyable inside the Tier 2 window status popover). */
+    val fullPath: String? = null,
+    /** Worktree / git branch name if known. */
+    val branch: String? = null,
+    /** `'remote' | 'local-cli' | 'local-gui'`. */
+    val sessionOrigin: String? = null,
+    /** Native agent resume handle (`claudeSessionId`, `codexSessionId`, `agySessionId`, `dshSessionId`, ...). */
+    val nativeSessionId: String? = null,
 )
 
 /** Optimistic-permission UI state layered over the reduced blocks (M3b). */
@@ -312,6 +322,9 @@ sealed interface PermissionAction {
 
     /** Codex family: deny with `{"decision":"abort"}`. */
     data object Abort : PermissionAction
+
+    /** Deny/abort with an optional operator follow-up note explaining why. */
+    data class DenyWithNote(val note: String, val abort: Boolean = false) : PermissionAction
 
     /** AskUserQuestion: flat `{"<key>": ["label", …]}`. */
     data class FlatAnswers(val answers: Map<String, List<String>>) : PermissionAction
@@ -2047,6 +2060,13 @@ class ChatViewModel(
                 when (action) {
                     PermissionAction.Deny -> api.denyPermission(sessionId, requestId)
                     PermissionAction.Abort -> api.denyPermission(sessionId, requestId, decision = "abort")
+                    is PermissionAction.DenyWithNote -> {
+                        api.denyPermission(sessionId, requestId, decision = if (action.abort) "abort" else null)
+                        val note = action.note.trim()
+                        if (note.isNotEmpty()) {
+                            runCatching { api.sendMessage(sessionId, SendMessageRequest(text = note)) }
+                        }
+                    }
                     else -> api.approvePermission(sessionId, requestId, approveBody(requestId, action))
                 }
                 // Success: stay `Resolving`; the agentState patch clears the
@@ -2115,7 +2135,7 @@ class ChatViewModel(
                 },
             )
 
-            PermissionAction.Deny, PermissionAction.Abort ->
+            PermissionAction.Deny, PermissionAction.Abort, is PermissionAction.DenyWithNote ->
                 error("deny actions do not build approve bodies")
         }
     }
@@ -2654,6 +2674,31 @@ class ChatViewModel(
         }
         val worktree = (detail?.metadata?.worktree ?: summary?.metadata?.worktree)
             ?.let { it.name.ifBlank { it.branch } }
+        val fullPath = detail?.metadata?.path ?: summary?.metadata?.path
+        val baseDir = detail?.metadata?.worktree?.basePath
+            ?: summary?.metadata?.worktree?.basePath
+            ?: fullPath
+        val projectName = baseDir
+            ?.trimEnd('/', '\\')
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.takeIf { it.isNotBlank() }
+        val branch = (detail?.metadata?.worktree ?: summary?.metadata?.worktree)
+            ?.branch?.takeIf { it.isNotBlank() }
+        val sessionOrigin = detail?.metadata?.sessionOrigin ?: summary?.metadata?.sessionOrigin
+        val meta = detail?.metadata
+        val nativeSessionId = listOfNotNull(
+            meta?.agySessionId,
+            meta?.codexSessionId,
+            meta?.dshSessionId,
+            meta?.claudeSessionId,
+            meta?.geminiSessionId,
+            meta?.opencodeSessionId,
+            meta?.cursorSessionId,
+            meta?.copilotSessionId,
+            meta?.piSessionId,
+            summary?.metadata?.agentSessionId,
+        ).firstOrNull { it.isNotBlank() }
         val subtitle = listOfNotNull(flavor?.let(Flavors::label), machineLabel, worktree)
             .takeIf { it.isNotEmpty() }
             ?.joinToString(" · ")
@@ -2665,6 +2710,11 @@ class ChatViewModel(
             name = detail?.metadata?.name ?: summary?.metadata?.name,
             active = detail?.active ?: summary?.active ?: false,
             thinking = detail?.thinking ?: summary?.thinking ?: false,
+            projectName = projectName,
+            fullPath = fullPath,
+            branch = branch,
+            sessionOrigin = sessionOrigin,
+            nativeSessionId = nativeSessionId,
         )
     }
 
@@ -2673,7 +2723,10 @@ class ChatViewModel(
         val metadata = detail.metadata ?: return null
         metadata.name?.takeIf { it.isNotEmpty() }?.let { return it }
         metadata.summary?.text?.takeIf { it.isNotEmpty() }?.let { return it }
-        return metadata.path.split('/').lastOrNull { it.isNotEmpty() }
+        return metadata.path.trimEnd('/', '\\')
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .takeIf { it.isNotEmpty() }
     }
 
     private companion object {

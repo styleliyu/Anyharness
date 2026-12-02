@@ -29,7 +29,7 @@ internal fun TaskWatchDialog(hubUrl: String, sessionId: String, taskId: String? 
     val context = LocalContext.current
     val target by TaskWatchRuntime.target.collectAsState()
     val watching = target?.let { it.hubUrl == hubUrl && (if (taskId != null) it.taskId == taskId else it.sessionId == sessionId) } == true
-    var overlay by remember { mutableStateOf(if (watching) target?.overlay == true else false) }
+    var overlay by remember { mutableStateOf(if (watching) target?.overlay == true else Settings.canDrawOverlays(context)) }
     var error by remember { mutableStateOf<Int?>(null) }
     fun start() {
         try {

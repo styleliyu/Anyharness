@@ -1,11 +1,16 @@
 package app.hapi.companion.feature.chat
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,12 +24,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,9 +45,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.Composable
@@ -56,12 +65,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import android.content.Context
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,9 +83,12 @@ import app.hapi.companion.feature.home.AgentFlavorBadge
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.home.taskStatusLabel
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
+import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
+import app.hapi.companion.feature.taskwatch.TaskWatchService
+import app.hapi.protocol.catalog.ModelCatalog
+import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.git.GitStatusFiles
 import app.hapi.companion.feature.chat.composer.DictationErrorKind
-import app.hapi.companion.feature.chat.attachments.AttachmentPickerSheet
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.attachments.CameraCapture
 import app.hapi.companion.feature.chat.attachments.PrepareResult
@@ -83,7 +96,9 @@ import app.hapi.companion.feature.chat.composer.ChatComposer
 import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.feature.chat.composer.DictationEvent
 import app.hapi.companion.feature.chat.composer.DictationState
+import app.hapi.companion.feature.chat.composer.GitBranchGlyph
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
+import app.hapi.companion.feature.chat.composer.WindowStatusGlyph
 import app.hapi.companion.feature.files.FolderGlyph
 import app.hapi.companion.feature.sessions.DeleteSessionDialog
 import app.hapi.companion.feature.sessions.RenameSessionDialog
@@ -148,8 +163,9 @@ internal fun ChatScreen(
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
-    val toolbarHeight = maxOf(64.dp, with(LocalDensity.current) { 24.sp.toDp() + 16.sp.toDp() } + 16.dp)
-    var configSheetOpen by remember { mutableStateOf(false) }
+    val toolbarHeight = maxOf(60.dp, with(LocalDensity.current) { 22.sp.toDp() + 16.sp.toDp() } + 14.dp)
+    var configSheetSection by remember { mutableStateOf<ConfigSheetSection?>(null) }
+    var windowPopoverOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var watchDialogOpen by remember { mutableStateOf(false) }
@@ -160,13 +176,16 @@ internal fun ChatScreen(
     var gitChangesLoading by remember(viewModel.sessionId) { mutableStateOf(false) }
     var gitChangesError by remember(viewModel.sessionId) { mutableStateOf<String?>(null) }
     var gitRefreshTick by remember(viewModel.sessionId) { mutableStateOf(0) }
-    val queueControl by viewModel.queueControl.collectAsState()
     val queueBusy by viewModel.queueBusy.collectAsState()
     val editingQueue by viewModel.editingQueue.collectAsState()
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
     val appGraph = LocalAppGraph.current
     val activeHubGraph by appGraph.activeHubGraph.collectAsState()
     val effectiveHub = hub ?: activeHubGraph
+    val watchTarget by TaskWatchRuntime.target.collectAsState()
+    val isWatchedOnIsland = activeHubGraph != null &&
+        watchTarget?.hubUrl == activeHubGraph?.hubUrl &&
+        watchTarget?.sessionId == viewModel.sessionId
     LaunchedEffect(effectiveHub, viewModel.sessionId, showChangesTab, gitRefreshTick) {
         val currentHub = effectiveHub ?: return@LaunchedEffect
         if (!showChangesTab && gitChanges != null && gitRefreshTick == 0) return@LaunchedEffect
@@ -180,9 +199,7 @@ internal fun ChatScreen(
         TaskWatchDialog(active.hubUrl, viewModel.sessionId, task?.taskId) { watchDialogOpen = false }
     }
     var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
-    var quoteSelection by remember { mutableStateOf<String?>(null) }
     val quotes by viewModel.quotes.collectAsState()
-    quoteSelection?.let { app.hapi.companion.feature.chat.composer.QuotePicker(it, { quoteSelection = null }, viewModel::addQuote) }
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
@@ -252,7 +269,6 @@ internal fun ChatScreen(
 
     // --------------------------------------------------------- attachments --
     val attachmentItems by viewModel.attachments.items.collectAsState()
-    var attachmentSheetOpen by remember { mutableStateOf(false) }
     val preparer = remember { AttachmentPreparer(context) }
 
     /** Read + policy-apply one pick, then hand it to the upload tray. */
@@ -334,15 +350,54 @@ internal fun ChatScreen(
             codexPlanActions = codexPlanActions,
             implementCodexPlan = viewModel::implementCodexPlan,
             continueCodexPlan = viewModel::continueCodexPlan,
-            quoteText = { quoteSelection = it },
+            quoteText = viewModel::addQuote,
         )
+    }
+
+    val changeCount = (gitChanges?.totalStaged ?: 0) + (gitChanges?.totalUnstaged ?: 0)
+    val modelPillLabel = remember(configState) { buildModelPillLabel(configState) }
+    val activePermissionMode = remember(configState) { resolveActivePermissionMode(configState) }
+    val permissionSwitchWithheld = configState.flavor == "copilot" && configState.controlledByUser
+    val permissionPillLabel = remember(configState, activePermissionMode, permissionSwitchWithheld) {
+        if (configState.permissionModes.isEmpty() || permissionSwitchWithheld) null
+        else activePermissionMode?.let(::compactPermissionLabel) ?: (configState.permissionMode ?: "默认审批")
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+        scope.launch { snackbarHostState.showSnackbar("已复制$label") }
+    }
+
+    fun toggleWatchOnIsland(enabled: Boolean) {
+        val active = activeHubGraph ?: return
+        if (!enabled) {
+            TaskWatchService.stop(context)
+            return
+        }
+        val canOverlay = Settings.canDrawOverlays(context)
+        val canNotify = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (canOverlay && canNotify) {
+            runCatching {
+                TaskWatchService.start(context, active.hubUrl, viewModel.sessionId, overlay = true, taskId = task?.taskId)
+            }.onFailure {
+                watchDialogOpen = true
+            }
+        } else {
+            watchDialogOpen = true
+        }
     }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 expandedHeight = toolbarHeight,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.chat_back))
@@ -353,32 +408,64 @@ internal fun ChatScreen(
                     ChatTitle(header, state.flavor, reconnecting, viewModel::retry)
                 },
                 actions = {
-                    TextButton(onClick = { watchDialogOpen = true }) { Text(stringResource(R.string.watch_title)) }
-                    // Two icons max (device feedback: four icons squeezed the
-                    // title out) — gear for the frequent config switches,
-                    // everything else in the overflow menu.
-                    IconButton(onClick = { configSheetOpen = true }) {
-                        Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.chat_open_settings))
+                    if (effectiveHub != null) {
+                        ChatModePill(
+                            label = if (showChangesTab) "返回对话" else if (changeCount > 0) "改动 $changeCount" else "改动",
+                            selected = showChangesTab,
+                            onClick = {
+                                showChangesTab = !showChangesTab
+                                if (showChangesTab) gitRefreshTick++
+                            },
+                        )
+                        Spacer(Modifier.width(4.dp))
                     }
-                    val scratchlistCount by viewModel.scratchlistCount.collectAsState()
-                    SessionOverflowMenu(
-                        active = state.header.active,
-                        onOpenFiles = onOpenFiles,
-                        onProjectTasks = if (task != null && hub != null) { { projectTasksOpen = true } } else null,
-                        onResults = if (task != null) { { resultsOpen = true } } else null,
-                        scratchlistCount = scratchlistCount,
-                        onOpenScratchlist = if (viewModel.scratchlistEnabled) onOpenScratchlist else null,
-                        onRename = { renameDialogOpen = true },
-                        onReopen = viewModel::reopenSession,
-                        onDelete = { deleteDialogOpen = true },
-                        // Draft-level action, relocated from the composer's
-                        // own overflow (one less button in the input bar).
-                        onParkDraft = if (viewModel.scratchlistEnabled && composerState.text.isNotBlank()) {
-                            viewModel::parkComposerDraft
-                        } else {
-                            null
-                        },
-                    )
+                    Box(modifier = Modifier.padding(end = 6.dp)) {
+                        Surface(
+                            onClick = { windowPopoverOpen = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Box(
+                                modifier = Modifier.size(34.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = WindowStatusGlyph,
+                                    contentDescription = stringResource(R.string.chat_session_actions),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        WindowStatusPopover(
+                            expanded = windowPopoverOpen,
+                            onDismiss = { windowPopoverOpen = false },
+                            header = state.header,
+                            gitChanges = gitChanges,
+                            contextUsage = state.contextUsage,
+                            isWatchedOnIsland = isWatchedOnIsland,
+                            onToggleWatchOnIsland = ::toggleWatchOnIsland,
+                            onCopyPath = { path -> copyToClipboard("完整路径", path) },
+                            onCopySessionId = { id -> copyToClipboard("会话 ID", id) },
+                            onOpenFiles = {
+                                windowPopoverOpen = false
+                                onOpenFiles()
+                            },
+                            onRename = {
+                                windowPopoverOpen = false
+                                renameDialogOpen = true
+                            },
+                            onReopen = {
+                                windowPopoverOpen = false
+                                viewModel.reopenSession()
+                            },
+                            onDelete = {
+                                windowPopoverOpen = false
+                                deleteDialogOpen = true
+                            },
+                        )
+                    }
                 },
             )
         },
@@ -389,9 +476,6 @@ internal fun ChatScreen(
                     Text((if (identity.role == "worker") "工作成员 · " else "主 Agent · ") + identity.memberId.take(8) + " · 任务 " + identity.taskId.take(8) + "；审批仅对应下方当前请求",
                         Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
                 }
-                // Edge-to-edge (enforced by targetSdk 35+): the bar owns its own
-                // system insets — nav-bar padding when the keyboard is closed,
-                // IME padding when open (inset consumption prevents doubling).
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -409,7 +493,7 @@ internal fun ChatScreen(
                     if (configState.runtimeStatus in listOf("partial", "unknown") || configState.catalogRefreshPending) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(if (configState.catalogRefreshPending) "模型目录刷新中，草稿已保留" else "设置尚未确认，后续输入已暂停", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { configSheetOpen = true }) { Text("核对设置") }
+                            TextButton(onClick = { configSheetSection = ConfigSheetSection.ALL }) { Text("核对设置") }
                         }
                     }
                     if (!state.header.active && !state.isInitialLoading && !state.loadFailed) {
@@ -422,25 +506,12 @@ internal fun ChatScreen(
                         onEdit = viewModel::editQueuedMessage,
                         onCancel = viewModel::cancelQueuedMessage,
                     )
-                    if (queueControl?.policy == "held" || queueControl?.settled == false) {
-                        TextButton(enabled = !queueBusy, onClick = { viewModel.controlQueue("resume") }) {
-                            Text(if (queueControl?.settled == false) stringResource(R.string.harness_verify_operation) else stringResource(R.string.harness_resume_queue))
-                        }
-                    }
                     if (hasQueueDraft) TextButton(onClick = viewModel::switchQueueDraft) {
                         Text(if (editingQueue) stringResource(R.string.harness_normal_draft) else stringResource(R.string.harness_edit_continue))
                     }
-                    // Context-remaining readout; rides the same strip as the
-                    // mode chip and hides until the thread reports usage.
-                    ContextUsageChip(indicator = state.contextUsage)
-                    // Web StatusBar parity: the current permission mode rides
-                    // directly above the composer; tapping opens the config
-                    // sheet that hosts the switcher (the web span itself is
-                    // not clickable).
-                    PermissionModeChip(
-                        config = configState,
-                        onClick = { configSheetOpen = true },
-                    )
+                    if (state.contextUsage?.warning == ContextUsageWarning.CRITICAL) {
+                        ContextUsageChip(indicator = state.contextUsage)
+                    }
                     app.hapi.companion.feature.chat.composer.QuoteDraftBar(viewModel)
                     ChatComposer(
                         supportsSteer = state.flavor != "dsh",
@@ -451,7 +522,6 @@ internal fun ChatScreen(
                         onSendSteer = { viewModel.sendMessage(steer = true) },
                         onAbort = viewModel::abortSession,
                         attachments = attachmentItems,
-                        onAddAttachment = { attachmentSheetOpen = true },
                         onAttachmentRetry = viewModel.attachments::retry,
                         onAttachmentRemove = viewModel.attachments::remove,
                         slashSuggestions = slashSuggestions,
@@ -464,6 +534,32 @@ internal fun ChatScreen(
                         dictation = if (dictationAvailable) dictationState else null,
                         onDictationToggle = onDictationToggle,
                         onDictationCancel = { dictation?.cancel() },
+                        modelPillLabel = modelPillLabel,
+                        onOpenModelPicker = if (modelPillLabel != null) {
+                            { configSheetSection = ConfigSheetSection.MODEL }
+                        } else {
+                            null
+                        },
+                        permissionPillLabel = permissionPillLabel,
+                        permissionPillTone = activePermissionMode?.tone,
+                        onOpenPermissionPicker = if (permissionPillLabel != null) {
+                            { configSheetSection = ConfigSheetSection.PERMISSION }
+                        } else {
+                            null
+                        },
+                        onPickPhotos = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                            )
+                        },
+                        onTakePhoto = onTakePhoto,
+                        onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
+                        onInsertMention = {
+                            val current = composerState.text
+                            val prefix = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
+                            val next = "$current$prefix@"
+                            viewModel.onComposerChange(next, next.length, next.length)
+                        },
                     )
                 }
             }
@@ -483,31 +579,7 @@ internal fun ChatScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                if (effectiveHub != null) {
-                    val changeCount = (gitChanges?.totalStaged ?: 0) + (gitChanges?.totalUnstaged ?: 0)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ChatModePill(
-                            label = "对话",
-                            selected = !showChangesTab,
-                            onClick = { showChangesTab = false },
-                        )
-                        ChatModePill(
-                            label = if (changeCount > 0) "改动 ($changeCount)" else "改动",
-                            selected = showChangesTab,
-                            onClick = {
-                                showChangesTab = true
-                                gitRefreshTick++
-                            },
-                        )
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 Box(modifier = Modifier.weight(1f)) {
                     if (showChangesTab && effectiveHub != null) {
                         ChatChangesPane(
@@ -550,23 +622,15 @@ internal fun ChatScreen(
         }
     }
 
-    if (attachmentSheetOpen) {
-        AttachmentPickerSheet(
-            onDismiss = { attachmentSheetOpen = false },
-            onPickPhotos = {
-                photoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                )
-            },
-            onTakePhoto = onTakePhoto,
-            onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
-        )
-    }
-    if (configSheetOpen) {
+    configSheetSection?.let { activeSection ->
         SessionConfigSheet(
             config = configState,
-            onDismiss = { configSheetOpen = false },
-            onSetPermissionMode = viewModel::setPermissionMode,
+            section = activeSection,
+            onDismiss = { configSheetSection = null },
+            onSetPermissionMode = { mode ->
+                viewModel.setPermissionMode(mode)
+                if (activeSection == ConfigSheetSection.PERMISSION) configSheetSection = null
+            },
             onSetModel = viewModel::setModel,
             onSetEffort = viewModel::setEffort,
             onRefreshModels = viewModel::refreshModelOptions,
@@ -690,92 +754,230 @@ private fun ProjectTaskSwitcher(hub: HubGraph, current: HarnessTask, onDismiss: 
 }
 
 /**
- * Top-bar ⋮ menu: navigation entries first (Files always, Scratchlist with
- * entry count when enabled), then Rename always; Reopen only for inactive
- * sessions; Delete last.
+ * Tier 2 compact window status popover (mirrors desktop top-right popover):
+ * workspace + git branch/diff stats, copyable full path, hidden metadata
+ * (`ctx`, origin, native session ID), background Dynamic Island toggle, and
+ * window lifecycle actions.
  */
 @Composable
-private fun SessionOverflowMenu(
-    active: Boolean,
+private fun WindowStatusPopover(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    header: ChatHeaderUi,
+    gitChanges: GitStatusFiles?,
+    contextUsage: ContextUsageIndicator?,
+    isWatchedOnIsland: Boolean,
+    onToggleWatchOnIsland: (Boolean) -> Unit,
+    onCopyPath: (String) -> Unit,
+    onCopySessionId: (String) -> Unit,
+    onOpenFiles: () -> Unit,
     onRename: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
-    onOpenFiles: () -> Unit = {},
-    /** Entry-count suffix on the scratchlist row. */
-    scratchlistCount: Int = 0,
-    /** null ⇒ scratchlist row hidden (feature off / tests). */
-    onOpenScratchlist: (() -> Unit)? = null,
-    /** null ⇒ hidden (scratchlist off or empty composer). */
-    onParkDraft: (() -> Unit)? = null,
-    onProjectTasks: (() -> Unit)? = null,
-    onResults: (() -> Unit)? = null,
 ) {
-    var open by remember { mutableStateOf(false) }
-    IconButton(onClick = { open = true }) {
-        Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.chat_session_actions))
-    }
-    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-        if (onProjectTasks != null) DropdownMenuItem(text = { Text("切换项目任务") }, onClick = { open = false; onProjectTasks() })
-        if (onResults != null) DropdownMenuItem(text = { Text("任务结果与待处理请求") }, onClick = { open = false; onResults() })
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(18.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.widthIn(min = 268.dp, max = 296.dp),
+    ) {
+        // Workspace & branch summary
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val branch = gitChanges?.branch?.takeIf { it.isNotBlank() } ?: header.branch
+            val project = header.projectName ?: "工作区"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = GitBranchGlyph,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = if (branch != null) "$project · $branch" else project,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            val totalAdded = (gitChanges?.stagedFiles.orEmpty() + gitChanges?.unstagedFiles.orEmpty()).sumOf { it.linesAdded }
+            val totalRemoved = (gitChanges?.stagedFiles.orEmpty() + gitChanges?.unstagedFiles.orEmpty()).sumOf { it.linesRemoved }
+            if (totalAdded > 0 || totalRemoved > 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "+$totalAdded",
+                        color = AnyHarnessColors.Emerald,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "-$totalRemoved",
+                        color = AnyHarnessColors.CoralRed,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            header.fullPath?.takeIf { it.isNotBlank() }?.let { fullPath ->
+                Text(
+                    text = fullPath,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onDismiss()
+                            onCopyPath(fullPath)
+                        }
+                        .padding(vertical = 2.dp),
+                )
+            }
+        }
+
+        // Hidden session metadata (origin / ctx / native id)
+        val originLabel = when (header.sessionOrigin) {
+            "local-gui" -> "来源：电脑本地桌面"
+            "local-cli" -> "来源：电脑本地 CLI"
+            else -> "来源：AnyHarness 远端操控"
+        }
+        val ctxLabel = contextUsage?.let { usage ->
+            if (usage.remainingPercent != null && usage.budget != null) {
+                "上下文：${usage.budget} · 剩余 ${usage.remainingPercent}%"
+            } else {
+                "上下文：已用 ${usage.used}"
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = originLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (ctxLabel != null) {
+                Text(
+                    text = ctxLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = contextUsageColor(contextUsage.warning, MaterialTheme.hapi, MaterialTheme.colorScheme),
+                )
+            }
+            header.nativeSessionId?.takeIf { it.isNotBlank() }?.let { nativeId ->
+                Text(
+                    text = "原生会话 #${nativeId.take(12)}（点按复制）",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.hapi.hint,
+                    modifier = Modifier
+                        .clickable {
+                            onDismiss()
+                            onCopySessionId(nativeId)
+                        }
+                        .padding(vertical = 2.dp),
+                )
+            }
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 4.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        )
+
+        // Background Dynamic Island watch switch
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleWatchOnIsland(!isWatchedOnIsland) }
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("退后台关注至灵动岛", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "切出主软件后自动浮现追踪",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = isWatchedOnIsland,
+                onCheckedChange = onToggleWatchOnIsland,
+            )
+        }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 4.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        )
+
         DropdownMenuItem(
             text = { Text(stringResource(R.string.chat_open_files)) },
-            leadingIcon = { Icon(FolderGlyph, contentDescription = null) },
-            onClick = {
-                open = false
-                onOpenFiles()
-            },
+            leadingIcon = { Icon(FolderGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = onOpenFiles,
         )
-        if (onOpenScratchlist != null) {
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        if (scratchlistCount > 0) {
-                            stringResource(R.string.chat_open_scratchlist_count, scratchlistCount)
-                        } else {
-                            stringResource(R.string.chat_open_scratchlist)
-                        },
-                    )
-                },
-                onClick = {
-                    open = false
-                    onOpenScratchlist()
-                },
-            )
-        }
-        HorizontalDivider()
         DropdownMenuItem(
             text = { Text(stringResource(R.string.sessions_action_rename)) },
-            onClick = {
-                open = false
-                onRename()
-            },
+            onClick = onRename,
         )
-        if (onParkDraft != null) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.chat_park_draft)) },
-                onClick = {
-                    open = false
-                    onParkDraft()
-                },
-            )
-        }
-        if (!active) {
+        if (!header.active) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.sessions_action_reopen)) },
-                onClick = {
-                    open = false
-                    onReopen()
-                },
+                onClick = onReopen,
             )
         }
         DropdownMenuItem(
             text = { Text(stringResource(R.string.sessions_action_delete), color = MaterialTheme.colorScheme.error) },
-            onClick = {
-                open = false
-                onDelete()
-            },
+            onClick = onDelete,
         )
     }
+}
+
+private fun buildModelPillLabel(config: SessionConfigUi): String? {
+    val hasCatalog = config.modelOptions != null || config.modelOptionsLoading || config.effortOptions != null
+    if (!hasCatalog && config.model.isNullOrBlank()) return null
+    val normalizedModel = if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
+    val matchedModel = config.modelOptions?.firstOrNull { it.value == normalizedModel }?.label
+        ?: normalizedModel?.substringAfterLast('/')
+        ?: "默认模型"
+    val normalizedEffort = if (config.flavor == "claude") ModelCatalog.normalizeClaudeEffort(config.effort) else config.effort
+    val effortSuffix = config.effortOptions?.firstOrNull { it.value == normalizedEffort }?.label
+        ?.takeIf { normalizedEffort != null && it.isNotBlank() && !it.equals("default", ignoreCase = true) }
+    val base = matchedModel.take(18)
+    return if (effortSuffix != null) "$base · ${effortSuffix.take(6)}" else base
+}
+
+private fun resolveActivePermissionMode(config: SessionConfigUi): PermissionMode? =
+    config.permissionModes.firstOrNull { it.wireId == (config.permissionMode ?: "default") }
+        ?: PermissionMode.fromWireId(config.permissionMode)
+
+private fun compactPermissionLabel(mode: PermissionMode): String = when (mode.wireId) {
+    "default" -> "默认审批"
+    "acceptEdits" -> "自动编辑"
+    "plan" -> "规划模式"
+    "bypassPermissions", "yolo" -> "全放行"
+    "read-only" -> "只读"
+    "auto", "safe-yolo" -> "自动审批"
+    "full-access" -> "全权限"
+    else -> mode.label
 }
 
 /**
@@ -808,38 +1010,56 @@ private fun InactiveSessionBar(onReopen: () -> Unit) {
 private fun ChatModePill(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-        color = if (selected) AnyHarnessColors.IceBlueTint else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = if (selected) AnyHarnessColors.IceBlue.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(50),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = 0.75.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
         ),
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            color = if (selected) AnyHarnessColors.IceBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            fontWeight = FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
     }
 }
 
 @Composable
 private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boolean, retry: () -> Unit) {
-    Column(Modifier.heightIn(min = 48.dp).then(if (reconnecting) Modifier.clickable(onClick = retry) else Modifier),
-        verticalArrangement = Arrangement.Center) {
-        Text(header.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        // Always reserve the subtitle slot; reconnect phases never resize the transcript.
+    Column(
+        Modifier
+            .heightIn(min = 44.dp)
+            .then(if (reconnecting) Modifier.clickable(onClick = retry) else Modifier),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = header.title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (!flavor.isNullOrBlank() && !reconnecting) {
                 AgentFlavorBadge(flavor)
             }
-            Text(
-                if (reconnecting) stringResource(R.string.chat_reconnecting_retry) else header.subtitle.orEmpty(),
-                style = app.hapi.companion.ui.theme.HapiTypography.caption,
-                color = if (reconnecting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            val metaText = when {
+                reconnecting -> stringResource(R.string.chat_reconnecting_retry)
+                !header.projectName.isNullOrBlank() -> header.projectName
+                else -> header.subtitle.orEmpty()
+            }
+            if (metaText.isNotEmpty()) {
+                Text(
+                    text = metaText,
+                    style = app.hapi.companion.ui.theme.HapiTypography.caption,
+                    color = if (reconnecting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

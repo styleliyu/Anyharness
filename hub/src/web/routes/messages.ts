@@ -29,6 +29,8 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Invalid query', issues: parsed.error.flatten() }, 400)
         }
 
+        await engine.hydrateLocalSessionMessagesIfNeeded?.(sessionId, c.get('namespace'))
+
         const limit = parsed.data.limit ?? 50
         const before = parsed.data.beforeAt !== undefined && parsed.data.beforeSeq !== undefined
             ? { at: parsed.data.beforeAt, seq: parsed.data.beforeSeq }

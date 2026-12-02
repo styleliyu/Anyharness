@@ -40,11 +40,11 @@ import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModeTone
 import app.hapi.protocol.catalog.PermissionModes
 
+enum class ConfigSheetSection { ALL, MODEL, PERMISSION }
+
 /**
- * Session config sheet (B-M3b): permission mode / model / effort sections,
- * catalog-driven per flavor. Pickers apply optimistically through the
- * ViewModel ([ChatViewModel.setPermissionMode] & co.); a flavor without a
- * known model catalog simply hides that section.
+ * Session config sheet (Tier 1 inline pill target): focused Model/Effort picker
+ * or Permission Mode picker, or full view when [section] == [ConfigSheetSection.ALL].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,8 +57,11 @@ fun SessionConfigSheet(
     onLoadModelOptions: () -> Unit,
     onRefreshModels: (() -> Unit)? = null,
     onConfirmActual: (() -> Unit)? = null,
+    section: ConfigSheetSection = ConfigSheetSection.ALL,
 ) {
-    LaunchedEffect(Unit) { onLoadModelOptions() }
+    LaunchedEffect(section) {
+        if (section != ConfigSheetSection.PERMISSION) onLoadModelOptions()
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SessionConfigSheetContent(
@@ -68,6 +71,7 @@ fun SessionConfigSheet(
             onSetEffort = onSetEffort,
             onConfirmActual = onConfirmActual,
             onRefreshModels = onRefreshModels,
+            section = section,
         )
     }
 }
@@ -80,6 +84,7 @@ internal fun SessionConfigSheetContent(
     onSetEffort: (String?) -> Unit,
     onConfirmActual: (() -> Unit)? = null,
     onRefreshModels: (() -> Unit)? = null,
+    section: ConfigSheetSection = ConfigSheetSection.ALL,
 ) {
     var modelQuery by rememberSaveable(config.flavor) { mutableStateOf("") }
     val preferences = LocalContext.current.getSharedPreferences("model-picker", Context.MODE_PRIVATE)
@@ -115,7 +120,7 @@ internal fun SessionConfigSheetContent(
         // 2140) and the send path auto-resumes, so the offline notice above
         // stays informational only.
         val permissionSwitchWithheld = config.flavor == "copilot" && config.controlledByUser
-        if (config.permissionModes.isNotEmpty() && !permissionSwitchWithheld) {
+        if (section != ConfigSheetSection.MODEL && config.permissionModes.isNotEmpty() && !permissionSwitchWithheld) {
             SectionTitle(stringResource(R.string.chat_config_permission_mode))
             config.permissionModes.forEach { mode ->
                 OptionRow(
@@ -128,7 +133,7 @@ internal fun SessionConfigSheetContent(
         }
 
         val modelOptions = config.modelOptions
-        if (modelOptions != null || config.modelOptionsLoading) {
+        if (section != ConfigSheetSection.PERMISSION && (modelOptions != null || config.modelOptionsLoading)) {
             SectionTitle(stringResource(R.string.chat_config_model))
             if (config.modelOptionsLoading) {
                 Row(
@@ -172,7 +177,7 @@ internal fun SessionConfigSheetContent(
             }
         }
 
-        config.effortOptions?.let { effortOptions ->
+        if (section != ConfigSheetSection.PERMISSION) config.effortOptions?.let { effortOptions ->
             SectionTitle(stringResource(R.string.chat_config_effort))
             val currentEffort = normalizedCurrentEffort(config)
             effortOptions.forEach { option ->

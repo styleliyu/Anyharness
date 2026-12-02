@@ -7,7 +7,7 @@ import {
     type AgentFlavor,
 } from '@hapi/protocol'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
-import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
+import { resolveCodexCommand, resolveSelectedCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { resolvePiLaunchSpec } from '@/pi/launch'
@@ -30,7 +30,11 @@ function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: 
         // override. Validate the same command the session will actually use,
         // rather than falling back to an unrelated PATH/Desktop install.
         if (context === 'runner' && env.HAPI_CODEX_APP_SERVER_BIN) {
-            return { command: env.HAPI_CODEX_APP_SERVER_BIN.trim(), args: [] }
+            const override = env.HAPI_CODEX_APP_SERVER_BIN.trim()
+            if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(override)) {
+                return resolveSelectedCodexCommand(override, 'win32')
+            }
+            return { command: override, args: [] }
         }
         return resolveCodexCommand(env)
     }

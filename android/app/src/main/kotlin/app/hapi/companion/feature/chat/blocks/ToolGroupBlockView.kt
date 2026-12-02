@@ -34,7 +34,7 @@ fun ToolGroupBlockView(block: ToolGroupBlock, basePath: String?, modifier: Modif
         modifier = modifier.fillMaxWidth(),
     ) {
         ToolSummaryRow(
-            app.hapi.companion.feature.chat.ToolCardPresentation("🔧", title, summary.takeIf { it.isNotEmpty() }),
+            app.hapi.companion.feature.chat.ToolCardPresentation("◈", title, summary.takeIf { it.isNotEmpty() }),
             when {
                 block.summary.errorCount > 0 -> app.hapi.protocol.chat.ToolState.ERROR
                 block.summary.runningCount > 0 -> app.hapi.protocol.chat.ToolState.RUNNING

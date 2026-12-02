@@ -1,7 +1,11 @@
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const CONVERSATIONS_DIR = join(homedir(), '.gemini', 'antigravity-cli', 'conversations')
+const CONVERSATIONS_DIRS = [
+    join(homedir(), '.gemini', 'antigravity', 'conversations'),
+    join(homedir(), '.gemini', 'antigravity-cli', 'conversations'),
+]
 const CANONICAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export type AgyConversationRow = {
@@ -139,7 +143,9 @@ export function resolveAgyTurnModelsFromRows(
 
 async function queryConversationRows(brainUuid: string): Promise<AgyConversationRow[]> {
     const { Database } = await import('bun:sqlite')
-    const db = new Database(join(CONVERSATIONS_DIR, `${brainUuid}.db`), { readonly: true })
+    const dbPath = CONVERSATIONS_DIRS.map((dir) => join(dir, `${brainUuid}.db`)).find((candidate) => existsSync(candidate))
+        ?? join(CONVERSATIONS_DIRS[0], `${brainUuid}.db`)
+    const db = new Database(dbPath, { readonly: true })
     try {
         // One statement gives the scanner a single SQLite read snapshot for both
         // sides of the ordinal mapping and avoids one query per response.

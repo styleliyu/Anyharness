@@ -3,15 +3,20 @@ package app.hapi.companion.feature.chat.blocks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,56 +115,123 @@ private fun PermissionActionsRow(
     val canAllowForSession = !codex && tool.name !in HIDE_ALLOW_FOR_SESSION
     val canAllowAllEdits = flavor == "claude" && tool.name in EDIT_TOOLS
     var overflowOpen by remember { mutableStateOf(false) }
+    var showDenyNote by remember(requestId) { mutableStateOf(false) }
+    var denyNote by remember(requestId) { mutableStateOf("") }
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        OutlinedButton(
-            onClick = { onAction(requestId, PermissionAction.Allow) },
-            enabled = !resolving,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text(stringResource(R.string.chat_perm_allow), color = MaterialTheme.colorScheme.primary)
-        }
-        OutlinedButton(
-            onClick = {
-                onAction(requestId, if (codex) PermissionAction.Abort else PermissionAction.Deny)
-            },
-            enabled = !resolving,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text(
-                stringResource(if (codex) R.string.chat_perm_abort else R.string.chat_perm_deny),
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        if (resolving) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-        } else if (codex || canAllowForSession || canAllowAllEdits) {
-            Box {
-                TextButton(onClick = { overflowOpen = true }) { Text("⋯") }
-                DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
-                    if (codex || canAllowForSession) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_perm_allow_for_session)) },
-                            onClick = {
-                                overflowOpen = false
-                                onAction(requestId, PermissionAction.AllowForSession)
+        if (showDenyNote) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = denyNote,
+                    onValueChange = { denyNote = it },
+                    placeholder = { Text("打回附言（可选，告诉 Agent 怎么改）", style = MaterialTheme.typography.bodySmall) },
+                    singleLine = true,
+                    enabled = !resolving,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        onAction(
+                            requestId,
+                            if (denyNote.isBlank()) {
+                                if (codex) PermissionAction.Abort else PermissionAction.Deny
+                            } else {
+                                PermissionAction.DenyWithNote(denyNote.trim(), abort = codex)
                             },
                         )
+                    },
+                    enabled = !resolving,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("确认打回")
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = { onAction(requestId, PermissionAction.Allow) },
+                enabled = !resolving,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(stringResource(R.string.chat_perm_allow))
+            }
+            OutlinedButton(
+                onClick = {
+                    if (showDenyNote && denyNote.isNotBlank()) {
+                        onAction(requestId, PermissionAction.DenyWithNote(denyNote.trim(), abort = codex))
+                    } else {
+                        onAction(requestId, if (codex) PermissionAction.Abort else PermissionAction.Deny)
                     }
-                    if (canAllowAllEdits) {
+                },
+                enabled = !resolving,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    stringResource(if (codex) R.string.chat_perm_abort else R.string.chat_perm_deny),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (resolving) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Box {
+                    TextButton(
+                        onClick = { overflowOpen = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("⋯") }
+                    DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_perm_allow_all_edits)) },
+                            text = { Text(if (showDenyNote) "收起打回附言" else "附言打回…") },
                             onClick = {
                                 overflowOpen = false
-                                onAction(requestId, PermissionAction.AllowAllEdits)
+                                showDenyNote = !showDenyNote
                             },
                         )
+                        if (codex || canAllowForSession) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_perm_allow_for_session)) },
+                                onClick = {
+                                    overflowOpen = false
+                                    onAction(requestId, PermissionAction.AllowForSession)
+                                },
+                            )
+                        }
+                        if (canAllowAllEdits) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_perm_allow_all_edits)) },
+                                onClick = {
+                                    overflowOpen = false
+                                    onAction(requestId, PermissionAction.AllowAllEdits)
+                                },
+                            )
+                        }
                     }
                 }
             }

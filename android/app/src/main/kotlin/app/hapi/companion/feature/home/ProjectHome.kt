@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,25 +13,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +37,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,20 +55,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.di.HubGraph
-import app.hapi.companion.feature.taskwatch.TaskWatchDialog
+import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.data.store.LastSeenStore
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.HarnessProject
 import app.hapi.protocol.wire.HarnessProjectImportEntry
 import app.hapi.protocol.wire.HarnessProjectImportRequest
+import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.SessionSummary
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
@@ -81,9 +82,9 @@ internal fun AgentFlavorBadge(flavor: String?, modifier: Modifier = Modifier) {
     val tint = agentBadgeColor(flavor)
     Surface(
         modifier = modifier,
-        color = tint.copy(alpha = 0.16f),
+        color = tint.copy(alpha = 0.14f),
         shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(0.75.dp, tint.copy(alpha = 0.35f)),
+        border = BorderStroke(0.75.dp, tint.copy(alpha = 0.32f)),
     ) {
         Text(
             text = agentDisplayName(flavor),
@@ -92,6 +93,30 @@ internal fun AgentFlavorBadge(flavor: String?, modifier: Modifier = Modifier) {
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+internal fun SessionOriginBadge(origin: String?, modifier: Modifier = Modifier) {
+    val label = when (origin) {
+        "local-gui" -> "本地桌面"
+        "local-cli" -> "本地 CLI"
+        else -> null
+    } ?: return
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
         )
     }
 }
@@ -108,10 +133,15 @@ private fun formatRelativeTime(timestampMs: Long?): String {
     ).toString()
 }
 
+private fun isSubstantiveSession(session: SessionSummary): Boolean =
+    session.metadata?.lifecycleState != "archived" &&
+        (session.hasConversationContent || session.active || session.pendingRequestsCount > 0)
+
 /**
- * Unified Workbench tab (DESIGN.md §4.2):
- * Pure SSE-driven (RL-3 zero polling) view surfacing pending approvals first with
- * inline Allow/Deny actions, followed by active windows and recent history.
+ * Unified Workbench tab (PRD #fr-3 §4.2 & DESIGN #arch-mobile-home §5.2):
+ * Pure SSE-driven (RL-3 zero polling) real-time control board:
+ * - Pending approvals pinned at top with optional inline deny note
+ * - Active & recent substantive windows (empty shells automatically hidden)
  */
 @Composable
 internal fun WorkbenchTab(
@@ -128,12 +158,12 @@ internal fun WorkbenchTab(
     val offline = machines.isNotEmpty() && machines.none { it.active }
     val busyRequests = remember { mutableStateMapOf<String, Boolean>() }
     var actionError by remember { mutableStateOf<String?>(null) }
-    var showAllStopped by rememberSaveable(hub.hubUrl) { mutableStateOf(false) }
+    var showRecentStopped by rememberSaveable(hub.hubUrl) { mutableStateOf(false) }
 
     val visibleSessions = remember(sessions, searchQuery) {
         val query = searchQuery.trim()
         sessions.filter { row ->
-            row.metadata?.lifecycleState != "archived" && (
+            isSubstantiveSession(row) && (
                 query.isEmpty() ||
                     sessionShortTitle(row).contains(query, ignoreCase = true) ||
                     sessionDirectoryName(row)?.contains(query, ignoreCase = true) == true ||
@@ -156,9 +186,9 @@ internal fun WorkbenchTab(
                     .thenByDescending { it.updatedAt },
             )
     }
-    val stoppedSessions = remember(visibleSessions) {
+    val recentLocalOrStopped = remember(visibleSessions) {
         visibleSessions
-            .filter { !it.active }
+            .filter { !it.active && it.hasConversationContent }
             .sortedWith(
                 compareByDescending<SessionSummary> { it.pinned == true || it.globalPinned == true }
                     .thenByDescending { it.updatedAt },
@@ -167,7 +197,7 @@ internal fun WorkbenchTab(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         actionError?.let { msg ->
@@ -195,19 +225,23 @@ internal fun WorkbenchTab(
                     modifier = Modifier.padding(top = 2.dp),
                 ) {
                     Surface(
-                        color = AnyHarnessColors.AmberTint,
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, AnyHarnessColors.Amber.copy(alpha = 0.45f)),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
                     ) {
                         Text(
-                            "待我处理 ${pendingSessions.sumOf { it.pendingRequestsCount }}",
-                            color = AnyHarnessColors.Amber,
+                            "待审批 ${pendingSessions.sumOf { it.pendingRequestsCount }}",
+                            color = MaterialTheme.colorScheme.tertiary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         )
                     }
-                    Text("无需进入窗口即可直接审批", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "可直接允许，或附简短说明打回",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             items(pendingSessions, key = { "pending-${it.id}" }) { row ->
@@ -237,18 +271,27 @@ internal fun WorkbenchTab(
                             }
                         }
                     } else null,
-                    onDeny = if (request != null && request.kind == "permission") {
-                        {
+                    onDenyWithNote = if (request != null && request.kind == "permission") {
+                        { note ->
                             if (reqKey != null && busyRequests[reqKey] != true) {
                                 busyRequests[reqKey] = true
                                 actionError = null
                                 scope.launch {
                                     try {
                                         hub.session.api.denyPermission(row.id, request.id)
+                                        val trimmed = note.trim()
+                                        if (trimmed.isNotEmpty()) {
+                                            runCatching {
+                                                hub.session.api.sendMessage(
+                                                    row.id,
+                                                    SendMessageRequest(text = trimmed, localId = UUID.randomUUID().toString()),
+                                                )
+                                            }
+                                        }
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (failure: Exception) {
-                                        actionError = failure.message ?: "拒绝提交失败，请进入窗口核对"
+                                        actionError = failure.message ?: "打回提交失败，请进入窗口核对"
                                     } finally {
                                         busyRequests.remove(reqKey)
                                     }
@@ -262,8 +305,8 @@ internal fun WorkbenchTab(
 
         item(key = "header-active") {
             Text(
-                "活跃对话窗口 (${activeSessions.size})",
-                style = MaterialTheme.typography.titleSmall,
+                text = "正在运行与活跃窗口 (${activeSessions.size})",
+                style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = if (pendingSessions.isNotEmpty()) 8.dp else 2.dp),
             )
@@ -272,12 +315,13 @@ internal fun WorkbenchTab(
             item(key = "empty-active") {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (visibleSessions.isEmpty()) "还没有对话窗口，点击右下角「＋ 新窗口」即可启动电脑 Agent。"
-                        else "当前没有运行中的窗口，可点击下方历史继续或新建窗口。",
+                        if (visibleSessions.isEmpty()) "当前暂无活跃窗口，点击右下角「＋ 新窗口」或在「工作目录」续接电脑本地会话。"
+                        else "当前没有运行中的窗口；可在下方继续近期会话或新建窗口。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
@@ -309,27 +353,38 @@ internal fun WorkbenchTab(
             }
         }
 
-        if (stoppedSessions.isNotEmpty()) {
-            item(key = "header-stopped") {
+        if (recentLocalOrStopped.isNotEmpty()) {
+            item(key = "header-recent") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clickable { showRecentStopped = !showRecentStopped },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "最近已停止 (${stoppedSessions.size})",
-                        style = MaterialTheme.typography.titleSmall,
+                        "近期会话与本地记录 (${recentLocalOrStopped.size})",
+                        style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (stoppedSessions.size > 8) {
-                        TextButton(onClick = { showAllStopped = !showAllStopped }) {
-                            Text(if (showAllStopped) "收起" else "展开全部")
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (showRecentStopped) "收起" else "展开",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                        Icon(
+                            if (showRecentStopped) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }
-            val displayedStopped = if (showAllStopped) stoppedSessions else stoppedSessions.take(8)
-            items(displayedStopped, key = { "stopped-${it.id}" }) { row ->
+            val displayed = if (showRecentStopped) recentLocalOrStopped else recentLocalOrStopped.take(4)
+            items(displayed, key = { "recent-${it.id}" }) { row ->
                 SessionWindowRow(
                     session = row,
                     unread = LastSeenStore.isUnread(row, readState),
@@ -361,16 +416,18 @@ private fun PendingApprovalCard(
     busy: Boolean,
     onOpen: () -> Unit,
     onAllow: (() -> Unit)?,
-    onDeny: (() -> Unit)?,
+    onDenyWithNote: ((String) -> Unit)?,
 ) {
     val request = session.pendingRequests.firstOrNull()
     val dirName = sessionDirectoryName(session)
     val isInput = request?.kind == "input" || "input" in session.pendingRequestKinds
+    var denyNote by remember(session.id, request?.id) { mutableStateOf("") }
+
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
         shape = RoundedCornerShape(16.dp),
-        color = AnyHarnessColors.Amber.copy(alpha = 0.09f),
-        border = BorderStroke(1.dp, AnyHarnessColors.Amber.copy(alpha = 0.42f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -384,49 +441,94 @@ private fun PendingApprovalCard(
                 )
                 AgentFlavorBadge(session.metadata?.flavor)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    if (isInput) "等待你的回答" else "请求执行：${request?.tool ?: "权限确认"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = if (isInput) FontFamily.Default else FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                dirName?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        if (isInput) "等待你的回答" else "请求执行：${request?.tool ?: "权限确认"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = if (isInput) FontFamily.Default else FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    dirName?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
+            }
+            if (onDenyWithNote != null && onAllow != null) {
+                OutlinedTextField(
+                    value = denyNote,
+                    onValueChange = { denyNote = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            "可选：补充打回或修改要求…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.tertiary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
             ) {
-                if (onDeny != null && onAllow != null) {
+                if (onDenyWithNote != null && onAllow != null) {
                     OutlinedButton(
                         enabled = !busy,
-                        onClick = onDeny,
-                        border = BorderStroke(1.dp, AnyHarnessColors.CoralRed.copy(alpha = 0.55f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AnyHarnessColors.CoralRed),
+                        onClick = { onDenyWithNote(denyNote) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     ) {
-                        Text("拒绝")
+                        Text(if (denyNote.isNotBlank()) "附言打回" else "打回")
                     }
                     Button(
                         enabled = !busy,
                         onClick = onAllow,
-                        colors = ButtonDefaults.buttonColors(containerColor = AnyHarnessColors.GlassSendBlue),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary,
+                        ),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                     ) {
-                        Text(if (busy) "提交中…" else "允许")
+                        Text(if (busy) "提交中…" else "允许执行")
                     }
                 } else {
                     Button(
                         onClick = onOpen,
-                        colors = ButtonDefaults.buttonColors(containerColor = AnyHarnessColors.Amber),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     ) {
-                        Text("进入回答", color = Color.Black)
+                        Text("进入回答")
                     }
                 }
             }
@@ -456,9 +558,9 @@ internal fun SessionWindowRow(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
-            0.75.dp,
-            if (status.priority == 0) AnyHarnessColors.Amber.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            0.9.dp,
+            if (status.priority == 0) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+            else MaterialTheme.colorScheme.outlineVariant,
         ),
     ) {
         Row(
@@ -468,10 +570,10 @@ internal fun SessionWindowRow(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (unread) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(AnyHarnessColors.IceBlue))
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
                     }
                     if (session.pinned == true || session.globalPinned == true) {
-                        Text("★", color = AnyHarnessColors.Amber, fontSize = 12.sp)
+                        Text("★", color = MaterialTheme.colorScheme.tertiary, fontSize = 12.sp)
                     }
                     Text(
                         text = sessionShortTitle(session),
@@ -486,25 +588,26 @@ internal fun SessionWindowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     AgentFlavorBadge(session.metadata?.flavor)
+                    SessionOriginBadge(session.metadata?.sessionOrigin)
                     Text(
                         text = status.label,
                         color = status.color,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
                     if (showDirectory && dirName != null) {
                         Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         Text(
-                            text = if (branch != null) "$dirName · ⎇ $branch" else dirName,
+                            text = if (branch != null) "$dirName · $branch" else dirName,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     } else if (branch != null) {
-                        Text("· ⎇ $branch", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+                        Text("· $branch", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 1)
                     }
                     if (relTime.isNotEmpty()) {
                         Text("· $relTime", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
@@ -536,10 +639,14 @@ private data class DirectoryItem(
     val project: HarnessProject?,
 )
 
+private val PRIMARY_FLAVOR_ORDER = listOf("agy", "codex", "dsh")
+
 /**
- * Working Directories tab (DESIGN.md §4.3):
- * Pure SSE aggregation of all sessions per shared physical directory, with
- * per-Agent filter pills and zero 5-second HTTP polling (RL-3).
+ * Working Directories tab (PRD #fr-3 §4.2 & DESIGN #arch-mobile-home §5.2):
+ * - Deduplicated workspace cards aligned with Desktop auto-discovery
+ * - Inside a directory: single clean header (no double topbar/double FAB),
+ *   active & local CLI/GUI windows grouped cleanly by Agent (AGY / Codex / DSH),
+ *   and stopped historical sessions folded into an expandable bottom drawer.
  */
 @Composable
 internal fun DirectoriesTab(
@@ -565,7 +672,7 @@ internal fun DirectoriesTab(
     var browsing by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var importingOperationId by rememberSaveable(hub.hubUrl) { mutableStateOf<String?>(null) }
-    var selectedFlavorFilter by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf<String?>(null) }
+    var showStoppedHistory by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf(false) }
 
     val offline = machines.isNotEmpty() && machines.none { it.active }
 
@@ -605,14 +712,14 @@ internal fun DirectoriesTab(
         }
     }
 
-    // Merge persistent Hub projects with any live session directories so nothing is hidden.
+    // Deduplicated physical directories from Hub projects + live/local sessions.
     val directoryItems = remember(state.snapshot.projects, sessions) {
         val map = LinkedHashMap<String, DirectoryItem>()
         state.snapshot.projects.forEach { proj ->
             val key = "${proj.machineId}::${proj.path.replace('\\', '/').trimEnd('/').lowercase()}"
             map[key] = DirectoryItem(key, proj.machineId, proj.path, proj.displayName, proj)
         }
-        sessions.filter { it.metadata?.lifecycleState != "archived" }.forEach { row ->
+        sessions.filter(::isSubstantiveSession).forEach { row ->
             val mId = row.metadata?.machineId ?: return@forEach
             val path = sessionDirectoryPath(row) ?: return@forEach
             val key = "$mId::${path.replace('\\', '/').trimEnd('/').lowercase()}"
@@ -625,9 +732,9 @@ internal fun DirectoriesTab(
     }
 
     val sessionsByDir = remember(directoryItems, sessions) {
-        val activeNonArchived = sessions.filter { it.metadata?.lifecycleState != "archived" }
+        val substantive = sessions.filter(::isSubstantiveSession)
         directoryItems.associate { dir ->
-            val matched = activeNonArchived.filter { row ->
+            val matched = substantive.filter { row ->
                 row.metadata?.machineId == dir.machineId &&
                     sessionDirectoryPath(row)?.let { isPathWithinDirectory(it, dir.path) } == true
             }.sortedWith(
@@ -683,18 +790,6 @@ internal fun DirectoriesTab(
                 },
             )
         } else if (selectedDir == null) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("工作目录 (${directoryItems.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { importing = true; actionError = null; importingOperationId = null }) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("导入目录")
-                }
-            }
             val filteredDirs = remember(directoryItems, searchQuery) {
                 val q = searchQuery.trim()
                 if (q.isEmpty()) directoryItems
@@ -702,23 +797,29 @@ internal fun DirectoriesTab(
             }
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (filteredDirs.isEmpty() && !state.loading) {
                     item(key = "empty-dirs") {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("还没有工作目录", style = MaterialTheme.typography.titleSmall)
+                                Text("暂未同步到开放目录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "点击右上角「导入目录」选择电脑开放的文件夹，即可在手机上多窗口调度 AGY / Codex / DSH。",
+                                    "Windows 底座启动后会自动同步本机 AGY / Codex / DSH 的项目目录；也可手动补充一个电脑目录。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                TextButton(onClick = { importing = true; actionError = null; importingOperationId = null }) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("手动补充目录")
+                                }
                             }
                         }
                     }
@@ -727,18 +828,20 @@ internal fun DirectoriesTab(
                     val dirSessions = sessionsByDir[dir.key].orEmpty()
                     val pendingCount = dirSessions.sumOf { if (it.active) it.pendingRequestsCount else 0 }
                     val runningCount = dirSessions.count { it.active && it.thinking }
-                    val flavors = dirSessions.mapNotNull { it.metadata?.flavor }.distinct().take(4)
+                    val flavors = dirSessions.mapNotNull { it.metadata?.flavor?.lowercase() }.distinct()
+                        .sortedBy { val idx = PRIMARY_FLAVOR_ORDER.indexOf(it); if (idx == -1) 99 else idx }
+                        .take(4)
                     Surface(
                         modifier = Modifier.fillMaxWidth().clickable { onSelectDirectoryKey(dir.key) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(
-                            0.75.dp,
-                            if (pendingCount > 0) AnyHarnessColors.Amber.copy(alpha = 0.45f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            0.9.dp,
+                            if (pendingCount > 0) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outlineVariant,
                         ),
                     ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -746,16 +849,17 @@ internal fun DirectoriesTab(
                             ) {
                                 Text(
                                     dir.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (pendingCount > 0) {
-                                    Text("$pendingCount 待批", color = AnyHarnessColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("$pendingCount 待批", color = MaterialTheme.colorScheme.tertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 } else if (runningCount > 0) {
-                                    Text("$runningCount 执行中", color = AnyHarnessColors.IceBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text("$runningCount 执行中", color = AnyHarnessColors.Sage, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 } else {
                                     Text("${dirSessions.size} 窗口", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                                 }
@@ -763,6 +867,7 @@ internal fun DirectoriesTab(
                             Text(
                                 dir.path,
                                 style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.MiddleEllipsis,
@@ -775,89 +880,110 @@ internal fun DirectoriesTab(
                         }
                     }
                 }
+                if (filteredDirs.isNotEmpty()) {
+                    item(key = "manual-add-dir-link") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            TextButton(onClick = { importing = true; actionError = null; importingOperationId = null }) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("手动补充其他目录")
+                            }
+                        }
+                    }
+                }
             }
         } else {
-            // Directory Detail View (DESIGN.md §4.3)
+            // Directory Detail View: Single clean header (HomeTopBar & FAB hidden), grouped by Agent.
             val allDirSessions = sessionsByDir[selectedDir.key].orEmpty()
-            val flavorCounts = remember(allDirSessions) {
-                allDirSessions
-                    .mapNotNull { it.metadata?.flavor?.lowercase() }
-                    .groupingBy { it }
-                    .eachCount()
+            val q = searchQuery.trim()
+            val matchingSessions = remember(allDirSessions, q) {
+                if (q.isEmpty()) allDirSessions
+                else allDirSessions.filter { sessionShortTitle(it).contains(q, ignoreCase = true) }
+            }
+            val currentSessions = remember(matchingSessions) {
+                matchingSessions.filter {
+                    it.active || it.metadata?.sessionOrigin == "local-gui" || it.metadata?.sessionOrigin == "local-cli"
+                }
+            }
+            val stoppedHistory = remember(matchingSessions, currentSessions) {
+                val currentIds = currentSessions.map { it.id }.toSet()
+                matchingSessions.filter { it.id !in currentIds }
+            }
+            val groupedByAgent = remember(currentSessions) {
+                currentSessions
+                    .groupBy { it.metadata?.flavor?.lowercase() ?: "other" }
                     .entries
-                    .sortedByDescending { it.value }
-            }
-            val filteredSessions = remember(allDirSessions, selectedFlavorFilter, searchQuery) {
-                val q = searchQuery.trim()
-                allDirSessions.filter { row ->
-                    (selectedFlavorFilter == null || row.metadata?.flavor.equals(selectedFlavorFilter, ignoreCase = true)) &&
-                        (q.isEmpty() || sessionShortTitle(row).contains(q, ignoreCase = true))
-                }
+                    .sortedBy { (flavor, _) ->
+                        val idx = PRIMARY_FLAVOR_ORDER.indexOf(flavor)
+                        if (idx == -1) 99 else idx
+                    }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                IconButton(onClick = { onSelectDirectoryKey(null) }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回工作目录")
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(selectedDir.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(selectedDir.path, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                }
-                TextButton(onClick = { onNewWindowInDirectory(selectedDir.machineId, selectedDir.path, selectedDir.displayName) }) {
-                    Text("＋ 新窗口", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            // Agent filter pills showing all Agents that worked in this directory
-            if (flavorCounts.isNotEmpty()) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilterChip(
-                        selected = selectedFlavorFilter == null,
-                        onClick = { selectedFlavorFilter = null },
-                        label = { Text("全部 (${allDirSessions.size})") },
-                    )
-                    flavorCounts.forEach { (flavor, count) ->
-                        val tint = agentBadgeColor(flavor)
-                        FilterChip(
-                            selected = selectedFlavorFilter == flavor,
-                            onClick = { selectedFlavorFilter = if (selectedFlavorFilter == flavor) null else flavor },
-                            label = { Text("${agentDisplayName(flavor)} ($count)") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = tint.copy(alpha = 0.22f),
-                                selectedLabelColor = tint,
-                            ),
+                    IconButton(onClick = { onSelectDirectoryKey(null) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回工作目录")
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = buildAnnotatedString {
+                                append(selectedDir.displayName)
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.tertiary)) { append(".") }
+                            },
+                            style = HapiTypography.editorialTitle.copy(fontSize = 20.sp, lineHeight = 24.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        Text(
+                            selectedDir.path,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                        )
+                    }
+                    Button(
+                        onClick = { onNewWindowInDirectory(selectedDir.machineId, selectedDir.path, selectedDir.displayName) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("新窗口", fontSize = 13.sp)
                     }
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (filteredSessions.isEmpty()) {
+                if (groupedByAgent.isEmpty() && stoppedHistory.isEmpty()) {
                     item(key = "empty-dir-sessions") {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("该目录下还没有对话窗口", style = MaterialTheme.typography.titleSmall)
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("该目录下还没有对话窗口", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "点击右上角「＋ 新窗口」直接沿用当前批次 Agent 开始工作。",
+                                    "点击右上角「＋ 新窗口」发起任务，或在电脑端用 AGY / Codex / DSH 打开此目录后自动归组至此。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -865,27 +991,100 @@ internal fun DirectoriesTab(
                         }
                     }
                 }
-                items(filteredSessions, key = { it.id }) { row ->
-                    SessionWindowRow(
-                        session = row,
-                        unread = LastSeenStore.isUnread(row, readState),
-                        offline = offline,
-                        showDirectory = false,
-                        onOpen = { onOpenSession(row.id) },
-                        onWatch = { onWatchSession(row.id) },
-                        onTogglePin = {
-                            scope.launch {
-                                runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
-                                    .onFailure { actionError = it.message }
+
+                groupedByAgent.forEach { (flavor, groupSessions) ->
+                    item(key = "agent-header-$flavor") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                        ) {
+                            AgentFlavorBadge(flavor)
+                            Text(
+                                text = "${groupSessions.size} 个活跃 / 本地窗口",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    items(groupSessions, key = { it.id }) { row ->
+                        SessionWindowRow(
+                            session = row,
+                            unread = LastSeenStore.isUnread(row, readState),
+                            offline = offline,
+                            showDirectory = false,
+                            onOpen = { onOpenSession(row.id) },
+                            onWatch = { onWatchSession(row.id) },
+                            onTogglePin = {
+                                scope.launch {
+                                    runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                        .onFailure { actionError = it.message }
+                                }
+                            },
+                            onArchive = {
+                                scope.launch {
+                                    runCatching { hub.sessionStore.archiveSession(row.id) }
+                                        .onFailure { actionError = it.message }
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (stoppedHistory.isNotEmpty()) {
+                    item(key = "stopped-history-toggle") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .clickable { showStoppedHistory = !showStoppedHistory },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "已停止历史窗口 (${stoppedHistory.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    if (showStoppedHistory) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
-                        },
-                        onArchive = {
-                            scope.launch {
-                                runCatching { hub.sessionStore.archiveSession(row.id) }
-                                    .onFailure { actionError = it.message }
-                            }
-                        },
-                    )
+                        }
+                    }
+                    if (showStoppedHistory) {
+                        items(stoppedHistory, key = { "hist-${it.id}" }) { row ->
+                            SessionWindowRow(
+                                session = row,
+                                unread = LastSeenStore.isUnread(row, readState),
+                                offline = offline,
+                                showDirectory = false,
+                                onOpen = { onOpenSession(row.id) },
+                                onWatch = { onWatchSession(row.id) },
+                                onTogglePin = {
+                                    scope.launch {
+                                        runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                            .onFailure { actionError = it.message }
+                                    }
+                                },
+                                onArchive = {
+                                    scope.launch {
+                                        runCatching { hub.sessionStore.archiveSession(row.id) }
+                                            .onFailure { actionError = it.message }
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -910,7 +1109,7 @@ private fun ImportDirectoryBrowser(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("导入电脑工作目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("补充电脑工作目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         TextButton(onClick = onCancel) { Text("取消") }
     }
     val machine = machines.find { it.id == importMachineId }
@@ -930,7 +1129,7 @@ private fun ImportDirectoryBrowser(
     } else {
         val roots = machine.metadata?.workspaceRoots.orEmpty()
         if (roots.isEmpty()) {
-            Text("电脑尚未开放可浏览目录，请在 Windows 底座的「工作区目录」中添加。", Modifier.padding(16.dp))
+            Text("电脑尚未开放可浏览目录，请在 Windows 底座的「工作目录与窗口」中确认。", Modifier.padding(16.dp))
         } else if (importPath == null) {
             LazyColumn {
                 items(roots, key = { it }) { root ->
@@ -948,10 +1147,10 @@ private fun ImportDirectoryBrowser(
                     onSelectPath(next)
                 }) { Text("上一层") }
                 Button(enabled = machine.active && !browsing && actionError == null, onClick = { onConfirmImport(machine.id, importPath) }) {
-                    Text("导入此目录")
+                    Text("添加此目录")
                 }
             }
-            Text("仅保存电脑目录关联，不复制任何文件。", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("仅关联电脑已有目录，不复制任何文件。", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn {
                 items(subDirectories, key = { it }) { path ->
                     ListItem(
@@ -962,38 +1161,4 @@ private fun ImportDirectoryBrowser(
             }
         }
     }
-}
-
-/** Legacy entry kept for compatibility if anything invokes ProjectHome directly. */
-@Composable
-internal fun ProjectHome(
-    hub: HubGraph,
-    onOpenSession: (String) -> Unit,
-    onOpenTask: (app.hapi.protocol.wire.HarnessTask) -> Unit,
-    onNewTask: ((HarnessProject) -> Unit)?,
-    onUnassociatedHistory: () -> Unit,
-) {
-    var selectedDir by rememberSaveable(hub.hubUrl) { mutableStateOf<String?>(null) }
-    var watchSessionId by remember { mutableStateOf<String?>(null) }
-    var newWindowTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
-    watchSessionId?.let { id -> TaskWatchDialog(hub.hubUrl, id, null) { watchSessionId = null } }
-    newWindowTarget?.let { (mId, path, name) ->
-        QuickNewWindowSheet(
-            hub = hub,
-            initialMachineId = mId,
-            initialDirectory = path,
-            initialDisplayName = name,
-            onDismiss = { newWindowTarget = null },
-            onCreated = onOpenSession,
-        )
-    }
-    DirectoriesTab(
-        hub = hub,
-        searchQuery = "",
-        selectedDirectoryKey = selectedDir,
-        onSelectDirectoryKey = { selectedDir = it },
-        onOpenSession = onOpenSession,
-        onWatchSession = { watchSessionId = it },
-        onNewWindowInDirectory = { mId, path, name -> newWindowTarget = Triple(mId, path, name) },
-    )
 }
