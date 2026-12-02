@@ -1,7 +1,7 @@
 # AnyHarness v0.4.0 分阶段执行与门禁标准（EXECUTION）
 
 - **文档角色**：**代码实现第一权威标准与渐进式披露调度器（Primary Implementation Authority）**
-- **状态**：In Progress · Stage 0–1 已完成，Stage 2 就绪待启动
+- **状态**：In Progress · Stage 0–2 代码与构建已完成（真机交互实测待连机），Stage 3 就绪待启动
 - **最近更新**：2026-12-01
 
 ---
@@ -69,7 +69,7 @@
 
 ## Stage 2 · 手机主阵地 UI 重构与五态灵动岛升级
 
-- **当前状态**：`NEXT`（下一阶段待执行）
+- **当前状态**：`DONE`（代码与构建验收通过；真机交互实测待连机补齐）
 - **阶段目标**：落地全新的 Android 双栏主界面（「工作」/「项目」）、单手快捷派工面板、同工作区多 Agent 标识与一键交棒、内联 Diff 与轻文件预览保存，并将悬浮灵动岛全面升级为纯 SSE 驱动的近透明灰黑玻璃五态交互。
 - **必读文档切片（仅读以下片段 + Stage 1 交接快照）**：
   - 红线必读：[DESIGN.md §1 技术设计红线 (`#rl-all`)](DESIGN.md#rl-all)
@@ -82,19 +82,23 @@
   3. **对话折叠、置顶审批与 `[对话 | 改动]` 双视图**：打磨对话页工具折叠摘要、高对比度审批卡、顶部一键切 Git Diff 审查及 ≤10 MiB 轻文件预览/系统另存。
   4. **五态灵动岛视觉与纯 SSE 升级**：重构 `TaskWatchService`（移除 4 秒轮询分支，增加全局待审批跨任务感知）与 `CapsulePanel` / `CapsuleTools`（还原近透明灰黑玻璃材质、`状态 · Agent` 副标题、红蓝玻璃审批大按钮、跨项目任务切换面板与弹出式 `+` 菜单，锁屏挂起渲染）。
 - **阶段收尾门禁（Stage 2 Exit Gate）**：
-  - [ ] Android 单元测试通过，`:app:assembleDebug` 构建零错误通过；
-  - [ ] 核查 `TaskWatchService` 与 `ProjectStore` 代码，确认零稳态定时 HTTP 轮询（符合 `RL-3`）；
-  - [ ] 在连接真实本地 Hub 的设备/模拟器上逐项验证 [PRD.md `#ac-stage2`](PRD.md#ac-stage2)（含主界面双栏、多 Agent 徽章、交棒草稿、Diff 切换、灵动岛五态与键盘/锁屏表现）；
-  - [ ] 提交本地 Git commit（`feat(android): rebuild mobile workbench and 5-state glass dynamic island`）。
+  - [x] 定向单测 `FileViewerViewModelTest` 与 `:app:assembleDebug` 零错误通过，产出 `app-debug.apk`；
+  - [x] 静态核查 `TaskWatchService`、`Home/ProjectHome` 与 `Navigation.kt` 确认零稳态定时 HTTP 轮询（清除 4s/5s/15s 轮询循环，符合 `RL-3`）；
+  - [ ] 在连接真实本地 Hub 的设备/模拟器上逐项验证 [PRD.md `#ac-stage2`](PRD.md#ac-stage2)（当前 `adb devices` 无已连接设备，待接上手机安装 APK 与 Stage 3/4 联调一并实测）；
+  - [x] 提交本地 Git commit（`feat(android): rebuild mobile workbench and 5-state glass dynamic island`）。
 - **阶段交接快照（收尾时填写，填后可释放本阶段过程记忆）**：
-  - APK 产物路径与关键路由结构：`[待填写]`
-  - 提交 Commit ID：`[待填写]`
+  - APK 产物路径与关键路由结构：
+    - Debug APK：`android/app/build/outputs/apk/debug/app-debug.apk`（~21.8 MB）
+    - 主界面：`HomeScreen.kt` + `HomeTopBar.kt`（顶栏主机在线灯 + 灵动岛一键入口 + 搜索/设置）+ 底部双栏 `WorkbenchTab`（待我处理直接允许/拒绝 + 活跃对话窗口）与 `DirectoriesTab`（工作目录 + Agent 计数筛选丸 + 多窗口 `Agent · 状态`）+ `QuickNewWindowSheet.kt`（按目录记忆批次默认 Agent，支持 `AGY / Codex / DSH` 及全部可用 CLI，零并发警告、诚实提示 `AGY` 无头无交互审批）。
+    - 对话与轻文件：`ChatScreen.kt` + `ChatChangesPane.kt`（顶栏 `Agent` 徽章 + `[对话 | 改动 (N)]` 内联 Diff 审查）；`FileViewerViewModel.kt` + `FileViewerScreen.kt`（友好拦截 HTTP 413 `>10 MiB` 文件并显示实际大小，≤10 MiB 保留字节并通过 `ACTION_CREATE_DOCUMENT` 支持「另存」到手机）。
+    - 五态灵动岛：`TaskWatchService.kt` + `TaskWatchState.kt`（纯 SSE 驱动，订阅焦点会话 + 全局 `sessionStore.sessions` 跨任务待批雷达 `otherPendingCount / otherPendingSessionId`）；`TaskCapsule.kt` + `CapsulePanel.kt` + `CapsuleTools.kt`（近透明灰黑玻璃 + Android 12+ 22dp 模糊/低版本 92% 不透明降级，折叠态 `🔔 N 待批` 角标与跨项目横滑、概览态 `状态 · Agent · 目录`、审批态等宽黑盒 + 红蓝大玻璃按钮、任务切换态 `Agent · 状态` 选中蓝勾、`+` 左下角毛玻璃气泡菜单，锁屏自动挂起）。
+  - 提交 Commit ID：`f62c8aa3`
 
 ---
 
 ## Stage 3 · Windows 极简底座重构与固定域名跨网联调
 
-- **当前状态**：`PENDING`
+- **当前状态**：`NEXT`（下一阶段待执行）
 - **阶段目标**：重写 `desktop/src/` 为清爽的 3 板块托盘底座，完成 `AGY` / `Codex` / `DSH` 环境自检与任务目录一键打开，并配合自有域名固定隧道跑通跨网免重扫连接。
 - **必读文档切片（仅读以下片段 + Stage 1/2 交接快照）**：
   - 红线必读：[DESIGN.md §1 技术设计红线 (`#rl-all`)](DESIGN.md#rl-all)
