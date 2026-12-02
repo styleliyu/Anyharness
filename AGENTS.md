@@ -2,11 +2,12 @@
 
 ## AnyHarness Primary Entrypoint (Progressive Disclosure)
 
-This workspace develops **AnyHarness** (mobile-first multi-CLI agent workbench + Windows minimal host) on top of HAPI in a **local-only Git repository** (no GitHub/remote push; `archive/v0.3.0-pi` preserves the prior Pi snapshot; `base/hapi-upstream` marks the upstream fork point).
+This workspace develops **AnyHarness** (mobile-first multi-CLI agent workbench + Windows minimal host) on top of HAPI in a **local-only Git repository** (no GitHub/remote push; `anyharness/v0.4.0` marks the released & archived v0.4.0 baseline; `archive/v0.3.0-pi` preserves the prior Pi snapshot; `base/hapi-upstream` marks the upstream fork point).
 
-- **Implementation First Standard**: Always start at [docs/anyharness/versions/v0.4.0/EXECUTION.md](docs/anyharness/versions/v0.4.0/EXECUTION.md) and inspect **only** the currently active `Stage`.
-- **Slice-Only Reading**: Load only the `#anchor` slices of `PRD.md` and `DESIGN.md` listed in that active stage (always including [Technical Red Lines `#rl-all`](docs/anyharness/versions/v0.4.0/DESIGN.md#rl-all)). Do not preload other stages or historical archives.
-- **Stage Exit Gate & Memory Pruning**: Complete the active stage's Exit Gate checks, record the Handoff Snapshot in `EXECUTION.md`, so prior stage working memory can be safely discarded between stages.
+- **Docs Index & Active Version**: Start at [docs/anyharness/README.md](docs/anyharness/README.md) and [docs/anyharness/ROADMAP.md](docs/anyharness/ROADMAP.md) to locate the active version (`v0.4.0` is released & archived under `docs/anyharness/versions/v0.4.0/`).
+- **Implementation First Standard**: For any active version, always start at that version's `EXECUTION.md` and inspect **only** the currently active `Stage`.
+- **Slice-Only Reading**: Load only the `#anchor` slices of that version's `PRD.md` and `DESIGN.md` listed in the active stage (always including Technical Red Lines `#rl-all`). Do not preload other stages or archived version specs.
+- **Stage Exit Gate & Memory Pruning**: Complete the active stage's Exit Gate checks, record the Handoff Snapshot in `EXECUTION.md`, and archive the version's `PRD.md` / `DESIGN.md` / `EXECUTION.md` as read-only upon final sign-off.
 
 HAPI is a local-first platform for running coding agents with remote control via web/phone.
 CLI wraps agents → hub (Socket.IO) → web/native clients (REST + SSE).
@@ -25,7 +26,7 @@ Start with the task's files; read only relevant sections of these references, no
 
 | Task area | Entry points |
 |-----------|--------------|
-| AnyHarness specs, stages, desktop host | [EXECUTION (1st standard)](docs/anyharness/versions/v0.4.0/EXECUTION.md), [PRODUCT](docs/anyharness/PRODUCT.md), [desktop/README.md](desktop/README.md) |
+| AnyHarness specs, stages, desktop host | [Docs Index](docs/anyharness/README.md), [ROADMAP](docs/anyharness/ROADMAP.md), [PRODUCT](docs/anyharness/PRODUCT.md), [desktop/README.md](desktop/README.md) |
 | Product, setup, supported agents | [README.md](README.md), [agent guide](docs/guide/agents.md) |
 | Agent wrappers, CLI commands, runner | [cli/README.md](cli/README.md); for bootstrap/handoff changes, [session lifecycle invariants](cli/README.md#session-lifecycle-invariants) |
 | Hub APIs, auth, sync, notifications | [hub/README.md](hub/README.md) |

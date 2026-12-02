@@ -1,7 +1,7 @@
 # AnyHarness v0.4.0 产品需求规格（PRD）
 
 - **文档角色**：需求规格与收尾验收基准（What, Why & Acceptance Criteria）
-- **状态**：Approved Baseline · v0.4.0
+- **状态**：Archived · Released · v0.4.0（已封版只读归档，不回改历史规格）
 - **最近更新**：2026-12-01
 - **实施入口说明**：本文按模块化锚点组织，供 [EXECUTION.md](EXECUTION.md) 按阶段渐进式引用，无需在单次开发任务中通读全文。
 

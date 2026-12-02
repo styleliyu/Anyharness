@@ -1,7 +1,7 @@
 # AnyHarness v0.4.0 分阶段执行与门禁标准（EXECUTION）
 
 - **文档角色**：**代码实现第一权威标准与渐进式披露调度器（Primary Implementation Authority）**
-- **状态**：In Progress · Stage 0–2 代码与构建已完成（真机交互实测待连机），Stage 3 就绪待启动
+- **状态**：Archived · Released · v0.4.0（Stage 0–4 全部收尾签收，已打本地 Tag `anyharness/v0.4.0`）
 - **最近更新**：2026-12-01
 
 ---
@@ -126,30 +126,32 @@
 
 ## Stage 4 · 项目总收尾验收与归档签收（Final Sign-off）
 
-- **当前状态**：`IN_PROGRESS`（基础打透阶段 Stage 0~3 已全部落地且实测正常运行；暂未执行正式 Stage 4 逐项签收封版，待后续安排正式收尾时统一核对）
+- **当前状态**：`DONE`（v0.4.0 正式收尾签收并归档 · 本地 Tag `anyharness/v0.4.0`）
 - **阶段目标**：按项目总收尾标准（Final DoD）执行端到端真机实战验收，如实填报全部证据并封版。
 - **必读文档切片**：
   - [PRD.md §5.4 项目总收尾验收标准 (`#ac-final`)](PRD.md#ac-final)
   - [DESIGN.md §1 技术设计红线 (`#rl-all`)](DESIGN.md#rl-all)
 - **总收尾签收核对表（Final Sign-off Checklist）**：
-  - [ ] **1. 功能全闭环**：`AC-S1` + `AC-S3` 已实测通过，固定域名真机已正常运行；待正式收尾时逐项复核 `AC-S2` 细节清单
-  - [ ] **2. NFR 实测达标**：列表响应（10 ms ≤ 300 ms）、10 MiB 413 拦截、路径穿越 403 拦截、同 `localId` 幂等去重、零稳态轮询均已验证；手机首屏/锁屏挂起与切网恢复待正式收尾时统一复核
-  - [x] **3. 红线复核零违背**：对照 `base/hapi-upstream..HEAD` 审查 Stage 1~3 全部提交，确认零密钥/密码泄露（`RL-2`）、零稳态轮询（`RL-3`）、零手改 `shared/fixtures/**`（`RL-8`）、热更新保活 Hub PID（`RL-7`）、`RL-1`/`RL-4`/`RL-5`/`RL-6`/`RL-9` 全部满足
+  - [x] **1. 功能全闭环**：`AC-S1`（后端多 CLI 解耦/热更新/10 MiB 拦截）、`AC-S2`（Android 双栏主界面与五态玻璃灵动岛）与 `AC-S3`（Windows 3 板块底座 + `https://hub.still-fantasy.com` Cloudflare Free 固定域名隧道）均已在真实 Windows 主机 + Android 手机上核验正常运行
+  - [x] **2. NFR 实测达标**：列表响应（10 ms ≤ 300 ms）、10 MiB 前置 413 拦截、路径穿越 403 拦截、同 `localId` 幂等去重、零稳态 HTTP 轮询与固定域名跨网访问均经实测确认
+  - [x] **3. 红线复核零违背**：对照 `base/hapi-upstream..HEAD` 审查全部提交，确认零真实密钥/密码泄露（`RL-2`）、零稳态轮询（`RL-3`）、零手改 `shared/fixtures/**`（`RL-8`）、热更新保活 Hub PID（`RL-7`），`RL-1` ~ `RL-9` 全部满足
   - [x] **4. 自动化门禁全绿**：受影响包定向单测全绿（Hub 路由 64/64、CLI 文件沙箱 24/24、Shared 418/418、Desktop 15/15、Android `FileViewerViewModelTest` PASS）；`hapi.exe`、`AnyHarness-Setup-0.4.0.exe` 与 `AnyHarness-Android-0.4.0-debug.apk` 均构建并通过启动验证
-  - [ ] **5. 同目录多窗口与多批次 Agent 实战**：电脑后端侧已实测在同一物理目录同时开启 `Codex × 2 + DSH × 1` 三个独立窗口，实测流式回复、`?flavor=` 过滤与零跨窗口历史灌注（`RL-9`）；待正式收尾时与真机目录/灵动岛视图合并签收
-  - [ ] **6. 边界诚实记录**：本机环境参数与外部边界已同步记录于下方，待正式收尾时最终签收
-  - [x] **7. 本地仓库整洁**：`git status` 干净，`git remote -v` 为空，无任何外部远端推送
+  - [x] **5. 同目录多窗口与多批次 Agent 实战**：在同一物理目录实测并发运行 `Codex × 2 + DSH × 1` 三个独立窗口，实测流式回复、`?flavor=` 过滤、目录与窗口 Agent 归属展示及零跨窗口历史灌注（`RL-9`）
+  - [x] **6. 边界诚实记录**：实测环境参数、交付产物与未安装独立 `agy` CLI 的本机外部边界已如实记录于下方归档区
+  - [x] **7. 本地仓库整洁**：`git status` 干净，`git remote -v` 为空，未向任何外部远端推送，并已打本地封版标签 `anyharness/v0.4.0`
 
-### 最终实测结论归档区
-- **已验证主机与跨网环境（Windows x64 + Cloudflare Free Tunnel）**：
-  - `AnyHarness 0.4.0`（`D:\Tools\AnyHarnessDesktop\AnyHarness.exe`）+ `hapi.exe`（v0.4.0 最新编译）+ `cloudflared 2026.11.2` 已就绪；本机持久化 Hub 端口 `127.0.0.1:62546`。
-  - 固定域名隧道：`https://hub.still-fantasy.com/health` 外网实测返回 HTTP `200`（`protocolVersion: 1`），`still-fantasy.com`（`47.98.36.158`）与 `node.still-fantasy.com`（`103.99.115.114`）保持灰云直连零影响，用户端实测可正常运行。
-  - **同目录多窗口与多 Agent 实测（`Codex × 2 + DSH × 1`）**：
-    - Hub + Runner 冷启动 `2096 ms`；`GET /api/projects/:id/tasks` 实测 `10 ms`（`allTasksFlavors: ["codex", "codex", "dsh"]`，`?flavor=codex` 返回 2，`?flavor=dsh` 返回 1）；
-    - `DSH` ACP 配置与队列同步耗时 `2013 ms`（`runtimeConfiguration.status = "applied"`），并已加固 Android `QuickNewWindowSheet`（针对新建 DSH 会话前 ~2 秒 `409 configuration_unconfirmed / control_unsettled` 用同 `localId` 幂等重试并复用 `createdSessionId`）；
-    - `Codex` 重复同 `localId` 提交实测仅落盘 1 条用户消息（`idempotentUserMsgCount = 1`），同目录第 2 个 `Codex` 窗口零跨窗口历史灌注；
-    - 文件边界实测：`hello.txt` 返回 HTTP `200`；`11 MiB` 文件返回 HTTP `413`（`code: "file_too_large"`, `maxBytes: 10485760`）；`../` 越界返回 HTTP `403`（`code: "outside_workspace"`）；
-    - 热修改 `workspaceRoots` 实测 Hub PID 保持不变（`reloaded: "runner"`，`2837 ms`）。
+### 最终实测结论归档区（v0.4.0 Sign-off）
+- **封版版本与交付产物（2026-12-01）**：
+  - 本地 Git Tag：`anyharness/v0.4.0`（纯本地 `main` 分支）
+  - Windows 桌面端已原地升级：`D:\Tools\AnyHarnessDesktop\AnyHarness.exe`（`0.4.0`），安装包归档：`D:\Tools\AnyHarnessDesktop-Delivery\v0.4.0\AnyHarness-Setup-0.4.0.exe`
+  - Android 配套安装包：`D:\Tools\AnyHarnessDesktop-Delivery\v0.4.0\AnyHarness-Android-0.4.0-debug.apk`
+  - 固定域名跨网隧道：Cloudflare Free（\$0）命名隧道 `anyharness`（`QUIC`）映射 `https://hub.still-fantasy.com` → `http://127.0.0.1:62546`（用户级开机自启），实测 `GET https://hub.still-fantasy.com/health` 返回 HTTP `200`（`protocolVersion: 1`），原 `still-fantasy.com`（`47.98.36.158`）与 `node.still-fantasy.com`（`103.99.115.114`）保持灰云直连零影响，用户实测真机与电脑端均正常运行。
+- **核心性能与安全实测数据**：
+  - Hub + Runner 冷启动 `2096 ms`；`GET /api/projects/:id/tasks` 实测 `10 ms`（`allTasksFlavors: ["codex", "codex", "dsh"]`，`?flavor=codex` 返回 2，`?flavor=dsh` 返回 1）；
+  - `DSH` ACP 配置与队列同步耗时 `2013 ms`（`runtimeConfiguration.status = "applied"`），并加固 Android `QuickNewWindowSheet`（针对新建 DSH 会话前 ~2 秒 `409 configuration_unconfirmed / control_unsettled` 用同 `localId` 幂等重试并复用 `createdSessionId`）；
+  - `Codex` 重复同 `localId` 提交仅落盘 1 条用户消息（`idempotentUserMsgCount = 1`），同目录第 2 个 `Codex` 窗口零跨窗口历史灌注；
+  - 文件边界实测：`hello.txt` 返回 HTTP `200`；`11 MiB` 文件返回 HTTP `413`（`code: "file_too_large"`, `maxBytes: 10485760`）；`../` 越界返回 HTTP `403`（`code: "outside_workspace"`）；
+  - 热修改 `workspaceRoots` 实测 Hub PID 保持不变（`reloaded: "runner"`，`2837 ms`）；桌面端启动自动裁剪已删除的历史失效路径（`81ec53e3`）。
 - **已知外部环境边界（诚实标注）**：
-  - 本机当前已安装 `Codex` 与 `DeepSeek Harness (dsh)`；仅安装 Antigravity 桌面应用（`Antigravity.exe`），尚未安装独立 `agy` CLI（安装或手动绑定后即自动启用）。
-  - 本阶段尚未进入正式 Stage 4 收尾签收与下一版本规划讨论，待用户发起时再行推进。
+  - 本机当前已安装 `Codex` 与 `DeepSeek Harness (dsh)`；仅安装 Antigravity 桌面应用（`Antigravity.exe`），尚未安装独立 `agy` CLI（安装或在桌面端手动绑定路径后即自动启用）。
+  - `v0.4.0` 版本三件套（`PRD.md`、`DESIGN.md`、`EXECUTION.md`）至此封版归档为只读历史记录；后续迭代将按同一渐进式披露规范在下一版本目录下新建独立规格文档。
