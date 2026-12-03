@@ -180,6 +180,7 @@ class AppGraph(context: Context) {
      * `POST /api/auth`) — no interceptors: there are no credentials yet.
      */
     private val pairingHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(app.hapi.data.net.CleartextLanOnlyInterceptor())
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

@@ -515,7 +515,6 @@ fun HapiNavigation() {
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
-                onOpenScratchlist = null,
                 task = task,
                 onOpenProjectTask = { item -> item.sessionId?.let { navController.navigate(Routes.chat(it)) } },
                 onOpenRequestSession = { id -> navController.navigate(Routes.chat(id)) },
@@ -675,7 +674,7 @@ fun HapiNavigation() {
 
                 QrScanScreen(
                     state = state,
-                    onPairLink = { link -> viewModel.pair(link.hubUrl, link.accessToken) },
+                    onPairLink = { link -> viewModel.pair(link.hubUrl, link.accessToken, link.lanUrl) },
                     onManualEntry = { navController.navigate(Routes.PAIRING_MANUAL) },
                     onBack = { navController.popBackStack() },
                     onDismissError = viewModel::dismissError,
@@ -689,7 +688,7 @@ fun HapiNavigation() {
 
                 ManualEntryScreen(
                     state = state,
-                    onPair = viewModel::pair,
+                    onPair = { url, token -> viewModel.pair(url, token) },
                     onBack = { navController.popBackStack() },
                     onDismissError = viewModel::dismissError,
                 )
@@ -802,7 +801,6 @@ private class ChatViewModelHolder(
         syncTargets = hubGraph.syncTargets,
         scope = scope,
         drafts = hubGraph.chatDrafts,
-        scratchlist = hubGraph.scratchlistStore,
     )
 
     /**

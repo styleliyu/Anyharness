@@ -279,11 +279,8 @@
     <!-- Chat screen chrome (B-M2c/B-M3, extracted in B-M5a) -->
     <string name="chat_back">Back</string>
     <string name="chat_open_files">Session files</string>
-    <string name="chat_open_scratchlist">Scratchlist</string>
-    <string name="chat_open_scratchlist_count">Scratchlist (%1$d)</string>
     <string name="chat_open_settings">Session settings</string>
     <string name="chat_session_actions">Session actions</string>
-    <string name="chat_scratchlist_badge">Scratchlist</string>
     <string name="chat_inactive_bar">Session inactive — send to resume, or</string>
     <string name="chat_retry">Retry</string>
     <string name="chat_loading_messages">Loading messages…</string>
@@ -301,9 +298,6 @@
     <string name="chat_notice_camera_permission">Camera permission is needed to take a photo</string>
     <string name="chat_notice_attachment_too_large">%1$s is over the 50 MB upload limit</string>
     <string name="chat_notice_attachment_unreadable">Couldn’t read %1$s</string>
-    <string name="chat_notice_draft_parked">Draft parked to scratchlist</string>
-    <string name="chat_notice_scratchlist_full">Scratchlist is full (200 entries)</string>
-    <string name="chat_notice_park_failed">Couldn’t park the draft — check the hub connection</string>
     <string name="chat_notice_attachments_uploading">Attachments are still uploading — wait, or retry/remove the failed ones</string>
     <string name="chat_notice_resume_failed">Session is inactive and could not be resumed</string>
     <string name="chat_notice_abort_failed">Failed to abort</string>
@@ -533,46 +527,6 @@
     <string name="files_viewer_binary">Binary file — no preview available</string>
     <string name="files_viewer_image_unsupported">Preview not available for this image format</string>
 
-    <!-- Scratchlist workbench (B-M4d) -->
-    <string name="scratchlist_back">Back</string>
-    <string name="scratchlist_title">Scratchlist</string>
-    <string name="scratchlist_count_none">No notes</string>
-    <string name="scratchlist_count_one">1 note</string>
-    <string name="scratchlist_count_many">%1$d notes</string>
-    <string name="scratchlist_new_note">New note</string>
-    <string name="scratchlist_edit_note">Edit note</string>
-    <string name="scratchlist_to_composer">To composer</string>
-    <string name="scratchlist_attachment_only">Attachment only</string>
-    <string name="scratchlist_placeholder">Note, draft, parking-lot idea…</string>
-    <string name="scratchlist_add_photo">Add photo</string>
-    <string name="scratchlist_delete">Delete</string>
-    <string name="scratchlist_cancel">Cancel</string>
-    <string name="scratchlist_save">Save</string>
-    <string name="scratchlist_action_move_up">Move note up</string>
-    <string name="scratchlist_action_move_down">Move note down</string>
-    <string name="scratchlist_action_copy">Copy text to clipboard (not images)</string>
-    <string name="scratchlist_action_copied">Copied!</string>
-    <string name="scratchlist_confirm_delete">Delete this scratchlist entry? This cannot be undone.</string>
-    <string name="scratchlist_retry">Retry</string>
-    <string name="scratchlist_load_failed">Couldn’t load the scratchlist</string>
-    <string name="scratchlist_check_connection">Check the connection to your hub and try again.</string>
-    <string name="scratchlist_empty_title">No notes yet</string>
-    <string name="scratchlist_empty_hint">Park drafts from the composer, or tap + to jot a note for this session.</string>
-    <string name="scratchlist_notice_full_delete_first">Scratchlist is full (200 entries) — delete one first</string>
-    <string name="scratchlist_notice_full">Scratchlist is full (200 entries)</string>
-    <string name="scratchlist_notice_needs_content">A note needs text or an attachment — use Delete to remove it</string>
-    <string name="scratchlist_notice_save_failed">Couldn’t save the note — check the hub connection</string>
-    <string name="scratchlist_notice_delete_failed">Couldn’t delete the note — check the hub connection</string>
-    <string name="scratchlist_notice_attach_failed">Couldn’t attach the file — check the hub connection</string>
-    <string name="scratchlist_notice_remove_attachment_failed">Couldn’t remove the attachment — check the hub connection</string>
-    <string name="scratchlist_notice_too_large">That file is over the hub’s per-file size limit</string>
-    <string name="scratchlist_notice_upload_failed">Upload failed — check the hub connection</string>
-    <string name="scratchlist_reject_unreadable">Couldn’t read the selected file</string>
-    <string name="scratchlist_reject_image_too_large">Image is too large even after compression</string>
-    <string name="scratchlist_reject_max_attachments">A note can hold at most %1$d attachments</string>
-    <string name="scratchlist_reject_type">That file type isn’t allowed for scratchlist attachments</string>
-    <string name="scratchlist_reject_file_too_large">That file is over the %1$d MB limit</string>
-    <string name="scratchlist_reject_budget">This note’s attachment budget is used up</string>
 
     <!-- Pairing errors (PairingViewModel semantic errors, B-M1d) -->
     <string name="pairing_error_invalid_url">Enter a valid HTTPS hub URL, like https://hub.example.com.</string>

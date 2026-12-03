@@ -919,9 +919,9 @@ class HapiApi internal constructor(
     }
 
     private companion object {
-        fun requireHttpsBaseUrl(raw: String): HttpUrl = HubUrls.normalize(raw)
+        fun requireHttpsBaseUrl(raw: String): HttpUrl = HubUrls.normalizeAllowedHubUrl(raw)
             ?.toHttpUrl()
-            ?: throw IllegalArgumentException("Invalid HTTPS hub URL: $raw")
+            ?: throw IllegalArgumentException("Invalid hub URL (must be HTTPS or private RFC1918 LAN HTTP): $raw")
 
         val JSON_MEDIA_TYPE = "application/json".toMediaType()
 

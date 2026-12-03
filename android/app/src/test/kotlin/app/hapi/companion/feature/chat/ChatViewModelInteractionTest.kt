@@ -18,14 +18,7 @@ import app.hapi.data.sse.TransportEvent
 import app.hapi.data.store.LastSeenStore
 import app.hapi.data.store.MachineListStore
 import app.hapi.data.store.MessageWindowStores
-import app.hapi.data.store.ScratchlistAttachmentDeleteResult
-import app.hapi.data.store.ScratchlistCreateResult
-import app.hapi.data.store.ScratchlistEntryOps
-import app.hapi.data.store.ScratchlistMoveDirection
-import app.hapi.data.store.ScratchlistSessionState
-import app.hapi.data.store.ScratchlistUploadResult
 import app.hapi.data.store.SessionDetailStore
-import app.hapi.data.store.SessionScratchlist
 import app.hapi.data.store.StoreSyncTargets
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.window.MessageStatus
@@ -398,58 +391,9 @@ private fun bashRequest(command: String = "rm -rf build") = AgentStateRequest(
     arguments = buildJsonObject { put("command", command) },
 )
 
-/** Recording [SessionScratchlist] fake for the park/badge seam (B-M4d). */
-private class FakeScratchlist : SessionScratchlist {
-    val created = mutableListOf<Pair<String, String>>()
-    var createResult: (String) -> ScratchlistCreateResult = { text ->
-        ScratchlistCreateResult.Created(
-            app.hapi.protocol.wire.ScratchlistEntry(entryId = "hub-1", text = text, createdAt = 1, updatedAt = 2)
-        )
-    }
-    val sessionState = MutableStateFlow(ScratchlistSessionState())
-
-    override fun state(sessionId: String): Flow<ScratchlistSessionState> = sessionState
-    override fun currentState(sessionId: String): ScratchlistSessionState = sessionState.value
-    override fun open(sessionId: String) = Unit
-    override fun release(sessionId: String) = Unit
-    override suspend fun refresh(sessionId: String) = Unit
-    override suspend fun createEntry(
-        sessionId: String,
-        text: String,
-        attachments: List<app.hapi.protocol.wire.ScratchlistAttachment>,
-    ): ScratchlistCreateResult {
-        created += sessionId to text.trim()
-        return createResult(text)
-    }
-    override suspend fun updateEntry(
-        sessionId: String,
-        entryId: String,
-        text: String?,
-        attachments: List<app.hapi.protocol.wire.ScratchlistAttachment>?,
-    ): Boolean = true
-    override suspend fun deleteEntry(sessionId: String, entryId: String): Boolean = true
-    override fun moveEntry(sessionId: String, entryId: String, direction: ScratchlistMoveDirection) {
-        sessionState.value = sessionState.value.copy(
-            entries = ScratchlistEntryOps.moveEntry(sessionState.value.entries, entryId, direction)
-        )
-    }
-    override suspend fun uploadAttachment(
-        sessionId: String,
-        filename: String,
-        bytes: ByteArray,
-        mimeType: String,
-    ): ScratchlistUploadResult = ScratchlistUploadResult.Failed("unused")
-    override suspend fun deleteAttachment(
-        sessionId: String,
-        attachmentId: String,
-    ): ScratchlistAttachmentDeleteResult = ScratchlistAttachmentDeleteResult.Removed
-    override suspend fun limits(sessionId: String) = app.hapi.protocol.wire.ScratchlistAttachmentLimits.DEFAULT
-}
-
 private class InteractionHarness(
     testScope: TestScope,
     detail: Session = detail(),
-    val scratchlist: FakeScratchlist? = null,
     val drafts: FakeDrafts = FakeDrafts(),
 ) {
     val api = RecordingChatApi()
@@ -477,7 +421,6 @@ private class InteractionHarness(
         syncTargets = StoreSyncTargets(sessionStore, InteractionMachineStore(), scope, messageWindows),
         scope = scope,
         drafts = drafts,
-        scratchlist = scratchlist,
         pipelineDispatcher = StandardTestDispatcher(testScope.testScheduler),
         uiDispatcher = StandardTestDispatcher(testScope.testScheduler),
         draftSaveDebounceMs = 10,
@@ -2100,40 +2043,9 @@ class ChatViewModelInteractionTest {
         harness.viewModel.composer.first { it.text == "fix the bug and add tests" }
     }
 
-    // ---------------------------------------------------------- scratchlist --
-
-    @Test
-    fun `park moves the draft to the scratchlist and clears the composer`() = runTest {
-        val scratch = FakeScratchlist()
-        val harness = InteractionHarness(this, scratchlist = scratch)
-
-        harness.viewModel.setComposerText("try the cursor approach instead")
-        harness.viewModel.composer.first { it.text.isNotEmpty() }
-        harness.viewModel.parkComposerDraft()
-
-        harness.viewModel.composer.first { it.text.isEmpty() }
-        assertEquals(listOf(IX_SESSION to "try the cursor approach instead"), scratch.created)
-    }
-
-    @Test
-    fun `park at the cap keeps the draft and notifies`() = runTest {
-        val scratch = FakeScratchlist().apply { createResult = { ScratchlistCreateResult.AtCap } }
-        val harness = InteractionHarness(this, scratchlist = scratch)
-        val notice = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
-            harness.viewModel.events.filterIsInstance<ChatEvent.Notice>().first()
-        }
-
-        harness.viewModel.setComposerText("do not lose me")
-        harness.viewModel.composer.first { it.text.isNotEmpty() }
-        harness.viewModel.parkComposerDraft()
-
-        assertEquals(ChatNotice.ScratchlistFull, notice.await().notice)
-        assertEquals("do not lose me", harness.viewModel.composer.value.text)
-    }
-
     @Test
     fun `insertComposerText sets an empty composer and appends on a new line otherwise`() = runTest {
-        val harness = InteractionHarness(this, scratchlist = FakeScratchlist())
+        val harness = InteractionHarness(this)
 
         harness.viewModel.insertComposerText("first note")
         harness.viewModel.composer.first { it.text == "first note" }
@@ -2143,18 +2055,22 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
-    fun `scratchlist entry count feeds the top-bar badge`() = runTest {
-        val scratch = FakeScratchlist()
-        val harness = InteractionHarness(this, scratchlist = scratch)
+    fun `scheduleCooldownResume submits Hub scheduledAt message without clearing current draft`() = runTest {
+        val harness = InteractionHarness(this)
+        harness.viewModel.start()
+        harness.viewModel.setComposerText("unfinished draft")
+        harness.viewModel.composer.first { it.text == "unfinished draft" }
 
-        scratch.sessionState.value = ScratchlistSessionState(
-            entries = listOf(
-                app.hapi.protocol.wire.ScratchlistEntry("e1", "one", 1, 1),
-                app.hapi.protocol.wire.ScratchlistEntry("e2", "two", 2, 2),
-            ),
-            loaded = true,
-        )
+        val delayMs = 5 * 3_600_000L
+        assertTrue(harness.viewModel.scheduleCooldownResume(delayMs, "继续"))
+        val calls = harness.api.sendCalls.first { it.isNotEmpty() }
 
-        harness.viewModel.scratchlistCount.first { it == 2 }
+        val sent = calls.last().second
+        assertEquals("继续", sent.text)
+        assertEquals(1_000L + delayMs, sent.scheduledAt)
+        assertEquals("queue", sent.deliveryMode)
+        // User's unsent composer draft stays completely untouched
+        assertEquals("unfinished draft", harness.viewModel.composer.value.text)
+        harness.viewModel.stop()
     }
 }

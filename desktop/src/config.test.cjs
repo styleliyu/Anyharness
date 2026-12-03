@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { validateConfig, writeJson, ensureToken, buildEnvironment, loadConfig } = require('./config.cjs');
 const { Controller } = require('./controller.cjs');
-const { discoverAgents } = require('./discovery.cjs');
+const { discoverAgents } = require('./services/discovery.cjs');
 const directories = [];
 function temporary() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anyharness-desktop-')); directories.push(dir); return dir; }
 afterEach(() => { for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true }); });
@@ -225,11 +225,11 @@ describe('persistent desktop configuration', () => {
         const controller = new Controller(home, 'hapi.exe');
         controller.port = 45678;
         controller.phase = 'running';
-        controller.publicUrl = 'https://hub.still-fantasy.com';
-        controller.config.publicUrl = 'https://hub.still-fantasy.com';
+        controller.publicUrl = 'https://hub.example.com';
+        controller.config.publicUrl = 'https://hub.example.com';
 
-        const okResult = await controller.probePublicEndpoint('https://hub.still-fantasy.com', async (url) => {
-            expect(url).toBe('https://hub.still-fantasy.com/health');
+        const okResult = await controller.probePublicEndpoint('https://hub.example.com', async (url) => {
+            expect(url).toBe('https://hub.example.com/health');
             return {
                 ok: true,
                 status: 200,
@@ -241,17 +241,17 @@ describe('persistent desktop configuration', () => {
         expect(controller.snapshot().linkState).toBe('ready');
 
         // Plain HTML homepage (e.g., main site) must be classified as wrong_target
-        const htmlResult = await controller.probePublicEndpoint('https://still-fantasy.com', async () => ({
+        const htmlResult = await controller.probePublicEndpoint('https://example.com', async () => ({
             ok: true,
             status: 200,
             headers: { get: () => 'text/html; charset=utf-8' },
             json: async () => { throw new Error('not json'); }
         }));
         expect(htmlResult).toMatchObject({ ok: false, state: 'wrong_target' });
-        expect(htmlResult.hint).toContain('hub.still-fantasy.com');
+        expect(htmlResult.hint).toContain('hub.example.com');
 
         // 502 from reverse proxy -> upstream_unreachable mentioning local port
-        const badGateway = await controller.probePublicEndpoint('https://hub.still-fantasy.com', async () => ({
+        const badGateway = await controller.probePublicEndpoint('https://hub.example.com', async () => ({
             ok: false,
             status: 502,
             headers: { get: () => 'text/plain' }
@@ -261,7 +261,7 @@ describe('persistent desktop configuration', () => {
         expect(controller.snapshot().linkState).toBe('unreachable');
 
         // DNS failure
-        const dnsErr = await controller.probePublicEndpoint('https://hub.still-fantasy.com', async () => {
+        const dnsErr = await controller.probePublicEndpoint('https://hub.example.com', async () => {
             const err = new Error('getaddrinfo ENOTFOUND');
             err.cause = { code: 'ENOTFOUND' };
             throw err;
@@ -269,7 +269,7 @@ describe('persistent desktop configuration', () => {
         expect(dnsErr).toMatchObject({ ok: false, state: 'dns_error' });
 
         // Rejects non-HTTPS
-        const invalid = await controller.probePublicEndpoint('http://still-fantasy.com');
+        const invalid = await controller.probePublicEndpoint('http://example.com');
         expect(invalid).toMatchObject({ ok: false, state: 'invalid_url' });
     });
 
@@ -283,7 +283,7 @@ describe('persistent desktop configuration', () => {
 
         const controller = new Controller(home, 'hapi.exe');
         controller.save({ projects: [], workspaceRoots: [root], agents: {}, relay: false });
-        controller.log('hapicompanion://bind?hub=https://hub.still-fantasy.com&code=one-time-pair-code-xyz');
+        controller.log('hapicompanion://bind?hub=https://hub.example.com&code=one-time-pair-code-xyz');
         const snap = JSON.stringify(controller.snapshot());
         expect(snap).not.toContain('one-time-pair-code-xyz');
 
@@ -296,14 +296,25 @@ describe('persistent desktop configuration', () => {
         expect(diag.items.map(i => i.id)).toEqual(['hub', 'runner', 'remote', 'workspace', 'agents']);
     });
 
-    test('desktop UI adopts 4-panel Claude Editorial architecture with zero legacy clutter (RL-5)', () => {
-        const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-        const css = fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
-        const js = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
-        const mainCjs = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
+    test('desktop UI adopts 4-panel Claude Editorial architecture with modular ES modules and zero legacy clutter (RL-5)', () => {
+        const html = fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8');
+        const css = fs.readFileSync(path.join(__dirname, 'ui', 'style.css'), 'utf8');
+        const js = [
+            fs.readFileSync(path.join(__dirname, 'ui', 'renderer.js'), 'utf8'),
+            fs.readFileSync(path.join(__dirname, 'ui', 'store.js'), 'utf8'),
+            fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'connect.js'), 'utf8'),
+            fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'workspaces.js'), 'utf8'),
+            fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'agents.js'), 'utf8'),
+            fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'settings.js'), 'utf8')
+        ].join('\n');
+        const mainCjs = fs.readFileSync(path.join(__dirname, 'main', 'main.cjs'), 'utf8');
+        const preloadCjs = fs.readFileSync(path.join(__dirname, 'main', 'preload.cjs'), 'utf8');
+        const ipcCjs = fs.readFileSync(path.join(__dirname, 'main', 'ipc.cjs'), 'utf8');
         const controllerCjs = fs.readFileSync(path.join(__dirname, 'controller.cjs'), 'utf8');
+        const probeCjs = fs.readFileSync(path.join(__dirname, 'health', 'endpoint-probe.cjs'), 'utf8');
         const navMatches = [...html.matchAll(/data-page="([^"]+)"/g)].map(m => m[1]);
         expect(navMatches).toEqual(['connect', 'workspaces', 'agents', 'settings']);
+        expect(html).toContain('type="module"');
         expect(mainCjs).toContain("titleBarStyle: 'hidden'");
         expect(mainCjs).toContain('titleBarOverlay');
         expect(css).toContain('#F5EFE6');
@@ -311,10 +322,14 @@ describe('persistent desktop configuration', () => {
         expect(css).toContain('#B85C3D');
         expect(html).not.toContain('<textarea');
         expect(html).not.toContain('<details');
-        expect(html + js).not.toContain('still-fantasy.com');
+        expect(html + js + controllerCjs + probeCjs).not.toContain('still-fantasy.com');
         expect(html + js + controllerCjs).not.toContain('icacls');
         for (const forbidden of ['model-import', 'role-import', 'model-services', 'prepared-pi', 'auth-sessions']) {
             expect(js).not.toContain(forbidden);
+        }
+        for (const removedIpc of ['preview-projects', 'import-projects', 'patch-project', 'relink-project', 'choose-projects', 'scan-projects', 'choose-directory']) {
+            expect(preloadCjs).not.toContain(removedIpc);
+            expect(ipcCjs).not.toContain(removedIpc);
         }
     });
 
@@ -375,7 +390,7 @@ describe('persistent desktop configuration', () => {
         });
         expect(byId.codex.credentialsReady).toBe(true);
         expect(JSON.stringify(discovered)).not.toContain('super-secret-codex-oauth-token');
-        const { extractDirFromExecutableHint } = require('./discovery.cjs');
+        const { extractDirFromExecutableHint } = require('./services/discovery.cjs');
         expect(extractDirFromExecutableHint('C:\\Users\\dev\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe,0'))
             .toBe('C:\\Users\\dev\\AppData\\Local\\Programs\\antigravity');
     });
@@ -384,7 +399,7 @@ describe('persistent desktop configuration', () => {
         const { EventEmitter } = require('node:events');
         const { Database } = require('bun:sqlite');
         const { pathToFileURL } = require('node:url');
-        const { discoverAgentWorkspaces, clearWorkspaceDiscoveryCache } = require('./projects.cjs');
+        const { discoverAgentWorkspaces, clearWorkspaceDiscoveryCache } = require('./services/projects.cjs');
 
         clearWorkspaceDiscoveryCache();
         const home = temporary();
@@ -510,5 +525,27 @@ describe('persistent desktop configuration', () => {
         expect(hubProc.killed).toBe(false);
         expect(controller.config.workspaceRoots).toHaveLength(2);
         expect(controller.config.hiddenWorkspaces).toHaveLength(0);
+    });
+
+    test('caches discoverAsync/workspaces and persists theme asynchronously without blocking or reloading processes', async () => {
+        const home = temporary();
+        const controller = new Controller(home, 'hapi.exe');
+        // Fast async theme toggle writes desktop.json without touching phase/apply
+        const t0 = performance.now();
+        const resDark = await controller.setTheme('dark');
+        const elapsedTheme = performance.now() - t0;
+        expect(resDark).toEqual({ theme: 'dark' });
+        expect(controller.config.theme).toBe('dark');
+        expect(loadConfig(home).theme).toBe('dark');
+        expect(elapsedTheme).toBeLessThan(200);
+
+        // Warm discoverAsync cache and verify second call hits memory cache instantaneously
+        const first = await controller.discoverAsync();
+        expect(Array.isArray(first)).toBe(true);
+        const t1 = performance.now();
+        const second = await controller.discoverAsync();
+        const elapsedWarm = performance.now() - t1;
+        expect(second).toBe(first);
+        expect(elapsedWarm).toBeLessThan(20);
     });
 });

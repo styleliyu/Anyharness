@@ -3,9 +3,12 @@ package app.hapi.data.store
 import app.hapi.data.api.MessagesApi
 import app.hapi.protocol.window.MessageWindowLogic
 import app.hapi.protocol.window.HISTORY_WINDOW_SIZE
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Per-hub registry of per-session [MessageWindowStore]s — the analogue of the
@@ -22,11 +25,11 @@ class MessageWindowStores(
     private val historyRetentionLimit: Int = HISTORY_WINDOW_SIZE,
 ) {
     private val mutex = Mutex()
-    private val stores = HashMap<String, MessageWindowStore>()
+    private val stores = ConcurrentHashMap<String, MessageWindowStore>()
 
     /** The session's store, hydrating from its snapshot on first open. */
     suspend fun open(sessionId: String): MessageWindowStore {
-        mutex.withLock { stores[sessionId] }?.let { return it }
+        stores[sessionId]?.let { return it }
         // Hydrate outside the lock (disk I/O), then race-tolerantly install.
         val hydrated = snapshots?.load(sessionId)?.let { MessageWindowLogic.hydrate(sessionId, it) }
         return mutex.withLock {
@@ -43,9 +46,42 @@ class MessageWindowStores(
         }
     }
 
+    /** Non-suspending read of an already-hydrated store for 0ms first-frame rendering. */
+    fun peekSync(sessionId: String): MessageWindowStore? = stores[sessionId]
+
+    /**
+     * Pure local disk pre-hydration (zero network calls): warms in-memory
+     * stores for sessions that already have a persisted snapshot on disk so
+     * opening a task window renders immediately without a loading flash.
+     */
+    suspend fun preloadFromDisk(sessionIds: Collection<String>) {
+        val snapshotStore = snapshots ?: return
+        val pending = sessionIds.distinct().filter { it.isNotEmpty() && !stores.containsKey(it) }
+        if (pending.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            for (sessionId in pending) {
+                if (stores.containsKey(sessionId)) continue
+                val persisted = snapshotStore.load(sessionId) ?: continue
+                val hydrated = MessageWindowLogic.hydrate(sessionId, persisted)
+                mutex.withLock {
+                    stores.putIfAbsent(
+                        sessionId,
+                        MessageWindowStore(
+                            sessionId = sessionId,
+                            api = api,
+                            scope = scope,
+                            snapshots = snapshots,
+                            initialState = hydrated,
+                            historyRetentionLimit = historyRetentionLimit,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
     /** Already-open store, if any (no hydration). */
-    suspend fun peek(sessionId: String): MessageWindowStore? =
-        mutex.withLock { stores[sessionId] }
+    suspend fun peek(sessionId: String): MessageWindowStore? = stores[sessionId]
 
     /** Web `seedMessageWindowFromSession` for resume/reopen id migration. */
     suspend fun seed(fromSessionId: String, toSessionId: String) {

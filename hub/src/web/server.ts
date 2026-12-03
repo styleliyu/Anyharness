@@ -3,9 +3,6 @@ import { Hono } from 'hono'
 import { compress } from 'hono/compress'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
-import { join } from 'node:path'
-import { existsSync } from 'node:fs'
-import { serveStatic } from 'hono/bun'
 import { getConfiguration } from '../configuration'
 import { PROTOCOL_VERSION } from '@hapi/protocol'
 import { buildGeminiLiveSetupMessage, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
@@ -47,8 +44,6 @@ import { acceptsGzip } from './sseCompression'
 import type { Server as SocketEngine } from '@socket.io/bun-engine'
 import { jwtVerify } from 'jose'
 import type { WebSocketData } from '@socket.io/bun-engine'
-import { loadEmbeddedAssetMap, type EmbeddedWebAsset } from './embeddedAssets'
-import { isBunCompiled } from '../utils/bunCompiled'
 import type { Store } from '../store'
 
 // Normalise upstream close codes before forwarding to the browser client.
@@ -190,40 +185,6 @@ function createGeminiProxyWebSocketHandler() {
 // (requires Authorization header). Implementation extracted to `./qwenProxyHandler` so
 // the ack-gating behaviour is unit-testable; `createQwenProxyWebSocketHandler` is imported above.
 
-function findWebappDistDir(): { distDir: string; indexHtmlPath: string } {
-    const candidates = [
-        join(process.cwd(), '..', 'web', 'dist'),
-        join(import.meta.dir, '..', '..', '..', 'web', 'dist'),
-        join(process.cwd(), 'web', 'dist')
-    ]
-
-    for (const distDir of candidates) {
-        const indexHtmlPath = join(distDir, 'index.html')
-        if (existsSync(indexHtmlPath)) {
-            return { distDir, indexHtmlPath }
-        }
-    }
-
-    const distDir = candidates[0]
-    return { distDir, indexHtmlPath: join(distDir, 'index.html') }
-}
-
-function serveEmbeddedAsset(asset: EmbeddedWebAsset): Response {
-    const headers: Record<string, string> = {
-        'Content-Type': asset.mimeType
-    }
-
-    if (asset.path === '/sw.js') {
-        headers['Cache-Control'] = 'no-store, no-cache, must-revalidate'
-        headers['CDN-Cache-Control'] = 'no-store'
-        headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
-    }
-
-    return new Response(Bun.file(asset.sourcePath), {
-        headers
-    })
-}
-
 function createWebApp(options: {
     getSyncEngine: () => SyncEngine | null
     getSseManager: () => SSEManager | null
@@ -232,7 +193,6 @@ function createWebApp(options: {
     store: Store
     vapidPublicKey: string
     corsOrigins?: string[]
-    embeddedAssetMap: Map<string, EmbeddedWebAsset> | null
     relayMode?: boolean
     officialWebUrl?: string
 }): Hono<WebAppEnv> {
@@ -329,104 +289,25 @@ function createWebApp(options: {
     // Path is intentionally NOT `/api/events` — that route is the SSE stream.
     app.route('/api', createWorkGraphRoutes(options.store))
 
-    // Skip static serving in relay mode, show helpful message on root
-    if (options.relayMode) {
-        const officialUrl = options.officialWebUrl || 'https://app.hapi.run'
-        app.get('/', (c) => {
-            return c.html(`<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>HAPI Hub</title></head>
-<body style="font-family: system-ui; padding: 2rem; max-width: 600px;">
-<h1>HAPI Hub</h1>
-<p>This hub is running in relay mode. Please use the official web app:</p>
-<p><a href="${officialUrl}">${officialUrl}</a></p>
-<details>
-<summary>Why am I seeing this?</summary>
-<p style="margin-top: 0.5rem; color: #666;">
-When relay mode is enabled, all traffic flows through our relay infrastructure with end-to-end encryption.
-To reduce bandwidth and improve performance, the frontend is served separately
-from GitHub Pages instead of through the relay tunnel.
-</p>
-</details>
+    app.get('/', (c) => {
+        if (c.req.header('Accept')?.includes('application/json')) {
+            return c.json({
+                service: 'AnyHarness Hub',
+                status: 'ok',
+                protocolVersion: PROTOCOL_VERSION,
+                relayMode: Boolean(options.relayMode),
+                message: 'Headless Hub API is running. Connect with AnyHarness Windows Desktop or Android Companion.'
+            })
+        }
+        return c.html(`<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>AnyHarness Hub</title></head>
+<body style="font-family: system-ui, -apple-system, sans-serif; background: #FAF9F5; color: #141413; padding: 2.5rem; max-width: 560px; line-height: 1.6;">
+<h1 style="font-size: 1.35rem; margin: 0 0 0.75rem;">AnyHarness Hub</h1>
+<p style="margin: 0 0 0.75rem; color: #5C5953;">本地中枢服务运行正常（Protocol v${PROTOCOL_VERSION}）。</p>
+<p style="margin: 0; color: #5C5953;">请使用 <strong>AnyHarness Windows 底座</strong> 生成配对二维码，并通过 <strong>Android 原生客户端</strong> 扫码连接。</p>
 </body>
 </html>`)
-        })
-        return app
-    }
-
-    if (options.embeddedAssetMap) {
-        const embeddedAssetMap = options.embeddedAssetMap
-        const indexHtmlAsset = embeddedAssetMap.get('/index.html')
-
-        if (!indexHtmlAsset) {
-            app.get('*', (c) => {
-                return c.text(
-                    'Embedded Mini App is missing index.html. Rebuild the executable after running bun run build:web.',
-                    503
-                )
-            })
-            return app
-        }
-
-        app.use('*', async (c, next) => {
-            if (c.req.path.startsWith('/api')) {
-                return await next()
-            }
-
-            if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
-                return await next()
-            }
-
-            const asset = embeddedAssetMap.get(c.req.path)
-            if (asset) {
-                return serveEmbeddedAsset(asset)
-            }
-
-            return await next()
-        })
-
-        app.get('*', async (c, next) => {
-            if (c.req.path.startsWith('/api')) {
-                await next()
-                return
-            }
-
-            return serveEmbeddedAsset(indexHtmlAsset)
-        })
-
-        return app
-    }
-
-    const { distDir, indexHtmlPath } = findWebappDistDir()
-
-    if (!existsSync(indexHtmlPath)) {
-        app.get('/', (c) => {
-            return c.text(
-                'Mini App is not built.\n\nRun:\n  cd web\n  bun install\n  bun run build\n',
-                503
-            )
-        })
-        return app
-    }
-
-    app.use('/assets/*', serveStatic({ root: distDir }))
-
-    app.use('*', async (c, next) => {
-        if (c.req.path.startsWith('/api')) {
-            await next()
-            return
-        }
-
-        return await serveStatic({ root: distDir })(c, next)
-    })
-
-    app.get('*', async (c, next) => {
-        if (c.req.path.startsWith('/api')) {
-            await next()
-            return
-        }
-
-        return await serveStatic({ root: distDir, path: 'index.html' })(c, next)
     })
 
     return app
@@ -444,8 +325,6 @@ export async function startWebServer(options: {
     relayMode?: boolean
     officialWebUrl?: string
 }): Promise<BunServer<WebSocketData>> {
-    const isCompiled = isBunCompiled()
-    const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
     const app = createWebApp({
         getSyncEngine: options.getSyncEngine,
         getSseManager: options.getSseManager,
@@ -454,7 +333,6 @@ export async function startWebServer(options: {
         store: options.store,
         vapidPublicKey: options.vapidPublicKey,
         corsOrigins: options.corsOrigins,
-        embeddedAssetMap,
         relayMode: options.relayMode,
         officialWebUrl: options.officialWebUrl
     })

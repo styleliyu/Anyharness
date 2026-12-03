@@ -1,8 +1,8 @@
 # AnyHarness v0.5.0 分阶段实施与验收标准（EXECUTION）
 
 - **版本号**：`v0.5.0`
-- **文档角色**：代码实现唯一第一权威标准（Implementation First Authority）
-- **当前活跃阶段（Active Stage）**：**Stage 5 · 灵动岛彻底重修与 Windows + Android 双端打包封版签收**
+- **文档角色**：代码实现唯一第一权威标准（Implementation First Authority · **已归档只读**）
+- **当前状态**：**Archived · Read-Only（Stage 1–5 及真机体验后性能热修已完成；新一轮开发转入 [v0.6.0](../v0.6.0/EXECUTION.md)）**
 - **最近更新**：2026-12-02
 
 > **渐进式披露执行铁律（Agent 必读）**  
@@ -20,7 +20,7 @@
 | **Stage 2** | Windows 电脑端应用全面重构与 Claude Editorial 美学焕新 | 沉浸式同色标题栏、四板块（连接与设备 / 工作目录与窗口 / Agent 环境 / 设置）重绘、五维自检默认收起、托盘升级与旧残留清理 | **Done（已签收）** |
 | **Stage 3** | 手机端主界面、导航重构与统一全局「设置」中心 | Claude Editorial 双色主题、底部三栏导航、「工作台」与「工作目录（按 Agent 分组）」重绘、完整全局设置（保留 `Token 用量`）、版本号与旧 Pi / `草稿夹` 清理 | **Done（已签收）** |
 | **Stage 4** | 手机端对话窗口「三层控制归位」、路径胶囊美学与文件秒开缓存 | 输入框内联胶囊栏 + 矢量 `+` 菜单、右上角紧凑窗口浮窗、圆润 File Pill 与表格横滑、长按划词复制/引用、打回附言、`FileViewer` 本地缓存秒开 | **Done（已签收）** |
-| **Stage 5** | 灵动岛彻底重修与 Windows + Android 双端打包封版签收 | 根除静默幽灵框与黑字撞黑底、同心圆角胶囊输入条、App 前后台自动避让接力、`✕`/拖底随时关闭、精简 `+` 菜单、双端安装包构建与封版归档 | **Ready for Sign-Off（待真机签收）** |
+| **Stage 5** | 灵动岛彻底重修、双端性能热修与封版归档 | 根除静默幽灵框与黑字撞黑底、同心圆角胶囊输入条、App 前后台自动避让接力、`✕`/拖底随时关闭、精简 `+` 菜单；补充修复桌面端主进程阻塞与 Android 窗口重复读取问题，正式归档 | **Done（已归档）** |
 
 ---
 
@@ -212,3 +212,7 @@
   - 自动化测试：`shared`（418 pass）、`desktop/src/config.test.cjs`（17 pass）、`cli`/`hub` 核心新增与回归套件全绿；Android `:core:protocol:test`、`:core:data:testDebugUnitTest`、`:app:testDebugUnitTest`（`files` / `chat` / `taskwatch` / `home` / `ui` 含新增 `FilePreviewCacheTest` 与 `TaskWatchRuntimeTest`）及 `:app:lintDebug` 全部 `BUILD SUCCESSFUL`。
   - Android Debug APK：`android/app/build/outputs/apk/debug/app-debug.apk`（`v0.5.0`，`versionCode = 5`，同时内嵌于桌面端 `updates/android.apk`）。
   - Windows 安装包：`desktop/dist/AnyHarness-Setup-0.5.0.exe`（内嵌新版 `hapi.exe` + `web` 静态资源 + 配套 `v0.5.0` APK）。
+- **真机实测后性能热修补充（已验证，待随 `v0.6.0` 一并打包）**：
+  - **桌面端主进程阻塞与 UI 卡顿根治**：`desktop/src/{discovery,controller,main,renderer}.*` 切换异步非阻塞 `discoverAgentsAsync` + TTL 缓存 + 并发去重，主题/自检/兼容列表/`⋯` 菜单改为纯本地 0ms DOM 切换，后台轮询降为 12s 轻量刷新；实测 `warmDiscoverMs: 0.01ms`、`setThemeMs: 1.07ms`、`warmWsMs: 0.82ms`、`diagWarmMs: 0.78ms`（`config.test.cjs` 18/18 pass）。
+  - **Android 窗口第 0 帧缓存直出**：`HubGraph` 磁盘快照扩容至 `maxSessions = 64` 且后台主动 `flushPersistence()`；`MessageWindowStores` 新增同步 `peekSync()` 与纯本地 `preloadFromDisk()`；`SessionStore` 详情缓存改为 32 条有界 LRU；`ChatViewModel` 第 0 帧直接水合已缓存消息与真实标题、跳过空队列二次 `syncTail`；`ChatScreen` 变更页按需拉取 `git status`（`:core:data` 272/272 + `:app` 回归测试与 `:app:lintDebug` 全绿）。
+- **归档结论**：`v0.5.0` 文档已正式归档为只读；后续架构清理与第二轮核心功能转入 [v0.6.0](../v0.6.0/EXECUTION.md)。

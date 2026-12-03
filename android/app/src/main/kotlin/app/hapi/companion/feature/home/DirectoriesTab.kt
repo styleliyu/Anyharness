@@ -1,0 +1,605 @@
+package app.hapi.companion.feature.home
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.hapi.companion.di.HubGraph
+import app.hapi.companion.ui.theme.HapiTypography
+import app.hapi.data.store.LastSeenStore
+import app.hapi.protocol.wire.HarnessProject
+import app.hapi.protocol.wire.HarnessProjectImportEntry
+import app.hapi.protocol.wire.HarnessProjectImportRequest
+import app.hapi.protocol.wire.Machine
+import app.hapi.protocol.wire.SessionSummary
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.launch
+
+private data class DirectoryItem(
+    val key: String,
+    val machineId: String,
+    val path: String,
+    val displayName: String,
+    val project: HarnessProject?,
+)
+
+private val PRIMARY_FLAVOR_ORDER = listOf("agy", "codex", "dsh")
+
+/**
+ * Working Directories tab:
+ * - Deduplicated workspace cards aligned with Desktop auto-discovery
+ * - Inside a directory: single clean header, active & local CLI/GUI windows
+ *   grouped by Agent (AGY / Codex / DSH), and stopped historical sessions folded below.
+ */
+@Composable
+internal fun DirectoriesTab(
+    hub: HubGraph,
+    searchQuery: String,
+    selectedDirectoryKey: String?,
+    onSelectDirectoryKey: (String?) -> Unit,
+    onOpenSession: (String) -> Unit,
+    onWatchSession: (String) -> Unit,
+    onNewWindowInDirectory: (machineId: String, path: String, displayName: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by hub.projectStore.state.collectAsState()
+    val sessions by hub.sessionStore.sessions.collectAsState()
+    val machines by hub.machineStore.machines.collectAsState()
+    val readState by hub.lastSeenStore.state.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var importing by rememberSaveable(hub.hubUrl) { mutableStateOf(false) }
+    var importMachineId by rememberSaveable(hub.hubUrl) { mutableStateOf<String?>(null) }
+    var importPath by rememberSaveable(hub.hubUrl) { mutableStateOf<String?>(null) }
+    var subDirectories by remember { mutableStateOf<List<String>>(emptyList()) }
+    var browsing by remember { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var importingOperationId by rememberSaveable(hub.hubUrl) { mutableStateOf<String?>(null) }
+    var showStoppedHistory by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf(false) }
+
+    val offline = machines.isNotEmpty() && machines.none { it.active }
+
+    LaunchedEffect(hub) {
+        val syncedAt = state.snapshot.syncedAt
+        if (syncedAt == null || System.currentTimeMillis() - syncedAt > 30_000L) {
+            hub.projectStore.refresh()
+        }
+    }
+
+    LaunchedEffect(importMachineId, importPath, importing) {
+        actionError = null
+        subDirectories = emptyList()
+        val machineId = importMachineId
+        val path = importPath
+        if (!importing || machineId == null || path == null) return@LaunchedEffect
+        browsing = true
+        try {
+            val result = hub.session.api.listMachineDirectory(machineId, path)
+            if (!result.success) error(result.error ?: "无法读取目录")
+            val separator = if (path.contains('\\')) "\\" else "/"
+            subDirectories = result.entries.orEmpty()
+                .filter { it.type == "directory" }
+                .map { path.trimEnd('/', '\\') + separator + it.name }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            actionError = failure.message
+        } finally {
+            browsing = false
+        }
+    }
+
+    BackHandler(enabled = importing || selectedDirectoryKey != null) {
+        if (importing) {
+            importing = false
+            importMachineId = null
+            importPath = null
+        } else {
+            onSelectDirectoryKey(null)
+        }
+    }
+
+    val directoryItems = remember(state.snapshot.projects, sessions) {
+        val map = LinkedHashMap<String, DirectoryItem>()
+        state.snapshot.projects.forEach { proj ->
+            val key = "${proj.machineId}::${proj.path.replace('\\', '/').trimEnd('/').lowercase()}"
+            map[key] = DirectoryItem(key, proj.machineId, proj.path, proj.displayName, proj)
+        }
+        sessions.filter(::isSubstantiveSession).forEach { row ->
+            val mId = row.metadata?.machineId ?: return@forEach
+            val path = sessionDirectoryPath(row) ?: return@forEach
+            val key = "$mId::${path.replace('\\', '/').trimEnd('/').lowercase()}"
+            if (key !in map && map.values.none { it.machineId == mId && isPathWithinDirectory(path, it.path) }) {
+                val name = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
+                map[key] = DirectoryItem(key, mId, path, name, null)
+            }
+        }
+        map.values.toList()
+    }
+
+    val sessionsByDir = remember(directoryItems, sessions) {
+        val substantive = sessions.filter(::isSubstantiveSession)
+        directoryItems.associate { dir ->
+            val matched = substantive.filter { row ->
+                row.metadata?.machineId == dir.machineId &&
+                    sessionDirectoryPath(row)?.let { isPathWithinDirectory(it, dir.path) } == true
+            }.sortedWith(
+                compareByDescending<SessionSummary> { it.pinned == true }
+                    .thenBy { sessionDisplayStatus(it, offline).priority }
+                    .thenByDescending { it.updatedAt },
+            )
+            dir.key to matched
+        }
+    }
+
+    val selectedDir = directoryItems.find { it.key == selectedDirectoryKey }
+    val selectedDirPreloadIds = remember(selectedDir?.key, sessionsByDir) {
+        selectedDir?.let { dir -> sessionsByDir[dir.key].orEmpty().take(12).map { it.id } }.orEmpty()
+    }
+    LaunchedEffect(hub, selectedDir?.key, selectedDirPreloadIds) {
+        if (selectedDirPreloadIds.isNotEmpty()) {
+            hub.messageWindows.preloadFromDisk(selectedDirPreloadIds)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        if ((state.loading && directoryItems.isEmpty()) || browsing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        (actionError ?: state.error)?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+
+        if (importing) {
+            ImportDirectoryBrowser(
+                machines = machines,
+                importMachineId = importMachineId,
+                importPath = importPath,
+                subDirectories = subDirectories,
+                browsing = browsing,
+                actionError = actionError,
+                onSelectMachine = { importMachineId = it },
+                onSelectPath = { importPath = it; importingOperationId = null },
+                onCancel = { importing = false; importMachineId = null; importPath = null },
+                onConfirmImport = { machineId, path ->
+                    scope.launch {
+                        try {
+                            val operationId = importingOperationId ?: UUID.randomUUID().toString().also { importingOperationId = it }
+                            val response = hub.session.api.importProjects(
+                                HarnessProjectImportRequest(operationId, machineId, listOf(HarnessProjectImportEntry("0", path))),
+                            )
+                            val item = response.items.singleOrNull()
+                            if (response.operation.state in listOf("failed", "partial")) importingOperationId = null
+                            val imported = item?.project ?: error(item?.error ?: "导入目录失败，请重试")
+                            importingOperationId = null
+                            hub.projectStore.refresh()
+                            importing = false
+                            importPath = null
+                            importMachineId = null
+                            onSelectDirectoryKey("${imported.machineId}::${imported.path.replace('\\', '/').trimEnd('/').lowercase()}")
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            actionError = failure.message
+                        }
+                    }
+                },
+            )
+        } else if (selectedDir == null) {
+            val filteredDirs = remember(directoryItems, searchQuery) {
+                val q = searchQuery.trim()
+                if (q.isEmpty()) directoryItems
+                else directoryItems.filter { it.displayName.contains(q, true) || it.path.contains(q, true) }
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (filteredDirs.isEmpty() && !state.loading) {
+                    item(key = "empty-dirs") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("暂未同步到开放目录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Windows 底座启动后会自动同步本机 AGY / Codex / DSH 的项目目录；也可手动补充一个电脑目录。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TextButton(onClick = { importing = true; actionError = null; importingOperationId = null }) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("手动补充目录")
+                                }
+                            }
+                        }
+                    }
+                }
+                items(filteredDirs, key = { it.key }) { dir ->
+                    val dirSessions = sessionsByDir[dir.key].orEmpty()
+                    val pendingCount = dirSessions.sumOf { if (it.active) it.pendingRequestsCount else 0 }
+                    val runningCount = dirSessions.count { it.active && it.thinking }
+                    val flavors = dirSessions.mapNotNull { it.metadata?.flavor?.lowercase() }.distinct()
+                        .sortedBy { val idx = PRIMARY_FLAVOR_ORDER.indexOf(it); if (idx == -1) 99 else idx }
+                        .take(4)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable { onSelectDirectoryKey(dir.key) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            0.9.dp,
+                            if (pendingCount > 0) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    dir.displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (pendingCount > 0) {
+                                    Text("$pendingCount 待批", color = MaterialTheme.colorScheme.tertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                } else if (runningCount > 0) {
+                                    Text("$runningCount 执行中", color = AnyHarnessColors.Sage, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                } else {
+                                    Text("${dirSessions.size} 窗口", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                }
+                            }
+                            Text(
+                                dir.path,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.MiddleEllipsis,
+                            )
+                            if (flavors.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    flavors.forEach { flavor -> AgentFlavorBadge(flavor) }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (filteredDirs.isNotEmpty()) {
+                    item(key = "manual-add-dir-link") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            TextButton(onClick = { importing = true; actionError = null; importingOperationId = null }) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("手动补充其他目录")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            val allDirSessions = sessionsByDir[selectedDir.key].orEmpty()
+            val q = searchQuery.trim()
+            val matchingSessions = remember(allDirSessions, q) {
+                if (q.isEmpty()) allDirSessions
+                else allDirSessions.filter { sessionShortTitle(it).contains(q, ignoreCase = true) }
+            }
+            val currentSessions = remember(matchingSessions) {
+                matchingSessions.filter {
+                    it.active || it.metadata?.sessionOrigin == "local-gui" || it.metadata?.sessionOrigin == "local-cli"
+                }
+            }
+            val stoppedHistory = remember(matchingSessions, currentSessions) {
+                val currentIds = currentSessions.map { it.id }.toSet()
+                matchingSessions.filter { it.id !in currentIds }
+            }
+            val groupedByAgent = remember(currentSessions) {
+                currentSessions
+                    .groupBy { it.metadata?.flavor?.lowercase() ?: "other" }
+                    .entries
+                    .sortedBy { (flavor, _) ->
+                        val idx = PRIMARY_FLAVOR_ORDER.indexOf(flavor)
+                        if (idx == -1) 99 else idx
+                    }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { onSelectDirectoryKey(null) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回工作目录")
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = buildAnnotatedString {
+                                append(selectedDir.displayName)
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.tertiary)) { append(".") }
+                            },
+                            style = HapiTypography.editorialTitle.copy(fontSize = 20.sp, lineHeight = 24.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            selectedDir.path,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                        )
+                    }
+                    Button(
+                        onClick = { onNewWindowInDirectory(selectedDir.machineId, selectedDir.path, selectedDir.displayName) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("新窗口", fontSize = 13.sp)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (groupedByAgent.isEmpty() && stoppedHistory.isEmpty()) {
+                    item(key = "empty-dir-sessions") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("该目录下还没有对话窗口", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "点击右上角「＋ 新窗口」发起任务，或在电脑端用 AGY / Codex / DSH 打开此目录后自动归组至此。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                groupedByAgent.forEach { (flavor, groupSessions) ->
+                    item(key = "agent-header-$flavor") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                        ) {
+                            AgentFlavorBadge(flavor)
+                            Text(
+                                text = "${groupSessions.size} 个活跃 / 本地窗口",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    items(groupSessions, key = { it.id }) { row ->
+                        SessionWindowRow(
+                            session = row,
+                            unread = LastSeenStore.isUnread(row, readState),
+                            offline = offline,
+                            showDirectory = false,
+                            onOpen = { onOpenSession(row.id) },
+                            onWatch = { onWatchSession(row.id) },
+                            onTogglePin = {
+                                scope.launch {
+                                    runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                        .onFailure { actionError = it.message }
+                                }
+                            },
+                            onArchive = {
+                                scope.launch {
+                                    runCatching { hub.sessionStore.archiveSession(row.id) }
+                                        .onFailure { actionError = it.message }
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (stoppedHistory.isNotEmpty()) {
+                    item(key = "stopped-history-toggle") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .clickable { showStoppedHistory = !showStoppedHistory },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "已停止历史窗口 (${stoppedHistory.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    if (showStoppedHistory) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (showStoppedHistory) {
+                        items(stoppedHistory, key = { "hist-${it.id}" }) { row ->
+                            SessionWindowRow(
+                                session = row,
+                                unread = LastSeenStore.isUnread(row, readState),
+                                offline = offline,
+                                showDirectory = false,
+                                onOpen = { onOpenSession(row.id) },
+                                onWatch = { onWatchSession(row.id) },
+                                onTogglePin = {
+                                    scope.launch {
+                                        runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                            .onFailure { actionError = it.message }
+                                    }
+                                },
+                                onArchive = {
+                                    scope.launch {
+                                        runCatching { hub.sessionStore.archiveSession(row.id) }
+                                            .onFailure { actionError = it.message }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportDirectoryBrowser(
+    machines: List<Machine>,
+    importMachineId: String?,
+    importPath: String?,
+    subDirectories: List<String>,
+    browsing: Boolean,
+    actionError: String?,
+    onSelectMachine: (String) -> Unit,
+    onSelectPath: (String?) -> Unit,
+    onCancel: () -> Unit,
+    onConfirmImport: (machineId: String, path: String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("补充电脑工作目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        TextButton(onClick = onCancel) { Text("取消") }
+    }
+    val machine = machines.find { it.id == importMachineId }
+    if (machine == null) {
+        LazyColumn {
+            items(machines, key = { it.id }) { value ->
+                ListItem(
+                    headlineContent = { Text(value.metadata?.displayName ?: value.metadata?.host ?: value.id) },
+                    supportingContent = { Text(if (value.active) "点击浏览电脑开放目录" else "电脑离线") },
+                    modifier = Modifier.clickable(enabled = value.active) { onSelectMachine(value.id) },
+                )
+            }
+            if (machines.isEmpty()) {
+                item { Text("没有已连接的电脑，请先在电脑启动底座并配对。", Modifier.padding(16.dp)) }
+            }
+        }
+    } else {
+        val roots = machine.metadata?.workspaceRoots.orEmpty()
+        if (roots.isEmpty()) {
+            Text("电脑尚未开放可浏览目录，请在 Windows 底座的「工作目录与窗口」中确认。", Modifier.padding(16.dp))
+        } else if (importPath == null) {
+            LazyColumn {
+                items(roots, key = { it }) { root ->
+                    ListItem(headlineContent = { Text(root) }, modifier = Modifier.clickable { onSelectPath(root) })
+                }
+            }
+        } else {
+            Text(importPath, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = {
+                    val trimmed = importPath.trimEnd('/', '\\')
+                    val parent = trimmed.substringBeforeLast(if (trimmed.contains('\\')) '\\' else '/', "")
+                    val next = if (trimmed in roots.map { it.trimEnd('/', '\\') }) null
+                    else roots.find { it.trimEnd('/', '\\') == parent } ?: parent.takeIf { it.isNotEmpty() }
+                    onSelectPath(next)
+                }) { Text("上一层") }
+                Button(enabled = machine.active && !browsing && actionError == null, onClick = { onConfirmImport(machine.id, importPath) }) {
+                    Text("添加此目录")
+                }
+            }
+            Text("仅关联电脑已有目录，不复制任何文件。", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyColumn {
+                items(subDirectories, key = { it }) { path ->
+                    ListItem(
+                        headlineContent = { Text(path.substringAfterLast(if (path.contains('\\')) '\\' else '/')) },
+                        modifier = Modifier.clickable { onSelectPath(path) },
+                    )
+                }
+            }
+        }
+    }
+}

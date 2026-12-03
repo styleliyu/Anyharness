@@ -121,6 +121,8 @@ fun ChatComposer(
     onTakePhoto: (() -> Unit)? = null,
     onPickFiles: (() -> Unit)? = null,
     onInsertMention: (() -> Unit)? = null,
+    /** 5th `+` menu item: 5h cooldown auto-continue mini-plugin (PRD #fr-2). */
+    onOpenCooldownResume: (() -> Unit)? = null,
 ) {
     if (compact) {
         CompactChatComposer(state, onTextChange, onSend, onAbort, attachments,
@@ -132,7 +134,7 @@ fun ChatComposer(
     // Do not replay an old focus intent when returning from an inspector.
     var handledFocusRequest by remember { mutableLongStateOf(state.focusRequest) }
     var plusMenuOpen by remember { mutableStateOf(false) }
-    val hasInlinePlusMenu = onPickPhotos != null || onTakePhoto != null || onPickFiles != null || onInsertMention != null
+    val hasInlinePlusMenu = onPickPhotos != null || onTakePhoto != null || onPickFiles != null || onInsertMention != null || onOpenCooldownResume != null
     LaunchedEffect(state.focusRequest) {
         if (state.focusRequest != handledFocusRequest) {
             handledFocusRequest = state.focusRequest
@@ -298,6 +300,16 @@ fun ChatComposer(
                                                     insertMention()
                                                     focusRequester.requestFocus()
                                                     keyboard?.show()
+                                                },
+                                            )
+                                        }
+                                        onOpenCooldownResume?.let { openCooldown ->
+                                            DropdownMenuItem(
+                                                text = { Text("限流续跑", style = MaterialTheme.typography.bodyMedium) },
+                                                leadingIcon = { Icon(CooldownTimerGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    plusMenuOpen = false
+                                                    openCooldown()
                                                 },
                                             )
                                         }

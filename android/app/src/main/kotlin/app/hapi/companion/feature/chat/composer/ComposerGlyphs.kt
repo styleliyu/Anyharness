@@ -100,6 +100,15 @@ internal val WindowStatusGlyph: ImageVector by lazy {
     )
 }
 
+/** Linear stopwatch / timer — 5h cooldown auto-continue mini-plugin (RL-5). */
+internal val CooldownTimerGlyph: ImageVector by lazy {
+    strokeIcon(
+        "HapiCooldownTimer",
+        "M9.5 3 h5 M12 3 v2.2 M12 13 l2.8 -2.8 M19 13 a7 7 0 1 1 -14 0 a7 7 0 0 1 14 0",
+        1.7f,
+    )
+}
+
 /** Git branch / diff icon — workspace changes indicator. */
 internal val GitBranchGlyph: ImageVector by lazy {
     strokeIcon(

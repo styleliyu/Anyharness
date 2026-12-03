@@ -789,4 +789,44 @@ class ChatViewModelTest {
             harness.viewModel.stop()
         }
     }
+
+    @Test
+    fun `reopening a warm or preloaded window renders cached blocks synchronously at frame 0`() = runTest {
+        val harness = Harness(this, ScriptedTransport(listOf("ok")))
+        harness.api.tailResponses += MessagesResponse(
+            messages = listOf(
+                agentMessage("a-1", seq = 1, at = 1000, text = "Cached reply one"),
+                agentMessage("a-2", seq = 2, at = 2000, text = "Cached reply two"),
+            ),
+            page = page("latest", hasMore = false, nextBeforeAt = 1000, nextBeforeSeq = 1),
+        )
+        harness.sessionStore.summaries.value = listOf(summary(updatedAt = 2000))
+
+        // First open warms the hub-scoped MessageWindowStores.
+        harness.viewModel.start()
+        harness.viewModel.uiState.first { it.blocks.size == 2 }
+        harness.viewModel.stop()
+
+        // Second open creates a fresh ChatViewModel against the same hub stores:
+        // blocks and header must already be hydrated BEFORE start() or any network call.
+        val reopened = ChatViewModel(
+            sessionId = SESSION_ID,
+            api = harness.api,
+            sessionStore = harness.sessionStore,
+            machineStore = FakeMachineStore(),
+            lastSeenStore = harness.lastSeenStore,
+            messageWindows = harness.messageWindows,
+            sseEngine = harness.engine,
+            syncTargets = StoreSyncTargets(harness.sessionStore, FakeMachineStore(), backgroundScope, harness.messageWindows),
+            scope = backgroundScope,
+            pipelineDispatcher = StandardTestDispatcher(testScheduler),
+            uiDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val frame0 = reopened.uiState.value
+        assertEquals(false, frame0.isInitialLoading)
+        assertEquals(2, frame0.blocks.size)
+        assertEquals("Chat session", frame0.header.title)
+        assertEquals("codex", frame0.flavor)
+        assertEquals("/repo/app", frame0.basePath)
+    }
 }

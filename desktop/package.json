@@ -5,7 +5,7 @@
     "description": "AnyHarness desktop workbench and companion service manager",
     "author": "AnyHarness contributors",
     "license": "AGPL-3.0-only",
-    "main": "src/main.cjs",
+    "main": "src/main/main.cjs",
     "scripts": {
         "dev": "node scripts/dev.cjs",
         "test": "bun test src/*.test.cjs",

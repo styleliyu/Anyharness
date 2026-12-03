@@ -81,7 +81,7 @@ class HubRegistry(private val storage: HubRegistryStorage) {
      * when [hubUrl] is not a valid HTTPS URL.
      */
     suspend fun addHub(hubUrl: String, makeActive: Boolean = true): String? {
-        val normalized = HubUrls.normalize(hubUrl) ?: return null
+        val normalized = HubUrls.normalizeAllowedHubUrl(hubUrl) ?: return null
         mutate { current ->
             val hubs = if (normalized in current.hubs) current.hubs else current.hubs + normalized
             val active = when {
@@ -98,7 +98,7 @@ class HubRegistry(private val storage: HubRegistryStorage) {
      * remaining hub becomes active. Returns true when something was removed.
      */
     suspend fun removeHub(hubUrl: String): Boolean {
-        val normalized = HubUrls.normalize(hubUrl) ?: hubUrl
+        val normalized = HubUrls.normalizeAllowedHubUrl(hubUrl) ?: hubUrl
         var removed = false
         mutate { current ->
             if (normalized !in current.hubs) return@mutate current
@@ -112,7 +112,7 @@ class HubRegistry(private val storage: HubRegistryStorage) {
 
     /** Makes [hubUrl] active; false when it is not in the roster. */
     suspend fun setActiveHub(hubUrl: String): Boolean {
-        val normalized = HubUrls.normalize(hubUrl) ?: hubUrl
+        val normalized = HubUrls.normalizeAllowedHubUrl(hubUrl) ?: hubUrl
         var applied = false
         mutate { current ->
             if (normalized !in current.hubs) return@mutate current
@@ -131,11 +131,11 @@ class HubRegistry(private val storage: HubRegistryStorage) {
         }
     }
 
-    /** Restores the invariant: HTTPS-only, normalized/deduped hubs; active ∈ hubs. */
+    /** Restores the invariant: HTTPS or private-LAN-only normalized/deduped hubs; active ∈ hubs. */
     private fun sanitize(state: HubRegistryState): HubRegistryState {
-        val hubs = state.hubs.mapNotNull(HubUrls::normalize).distinct()
+        val hubs = state.hubs.mapNotNull(HubUrls::normalizeAllowedHubUrl).distinct()
         val active = state.activeHubUrl
-            ?.let(HubUrls::normalize)
+            ?.let(HubUrls::normalizeAllowedHubUrl)
             ?.takeIf { it in hubs }
             ?: hubs.firstOrNull()
         return HubRegistryState(hubs = hubs, activeHubUrl = active)

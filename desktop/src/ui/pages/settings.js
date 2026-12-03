@@ -1,0 +1,239 @@
+import {
+    api,
+    state,
+    $,
+    setHtmlIfChanged,
+    setTextIfChanged,
+    escapeHtml,
+    showToast
+} from '../store.js';
+
+function syncIngressModeUi(mode) {
+    const active = mode === 'cloudflared' || mode === 'custom' ? mode : 'auto';
+    for (const btn of document.querySelectorAll('[data-ingress-mode]')) {
+        btn.classList.toggle('active', btn.dataset.ingressMode === active);
+    }
+    $('ingress-cloudflared-box')?.classList.toggle('hidden', active !== 'cloudflared');
+    $('ingress-custom-box')?.classList.toggle('hidden', active !== 'custom');
+}
+
+export function renderSettingsPage() {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const cfg = snap.config ?? {};
+    const mode = cfg.ingressMode || (cfg.publicUrl ? 'custom' : 'auto');
+
+    syncIngressModeUi(mode);
+
+    if (!state.urlInputDirty) {
+        $('public-url-input').value = cfg.publicUrl || '';
+    }
+    if (!state.cloudflaredDirty) {
+        $('cloudflared-bin-input').value = cfg.cloudflaredBin || '';
+        $('cloudflared-token-input').value = cfg.cloudflaredToken || '';
+    }
+
+    $('sw-lan').setAttribute('aria-checked', String(cfg.lanEnabled !== false));
+    const lanInfo = snap.ingress?.lan;
+    const lanSub = lanInfo?.ready
+        ? `当前局域网入口：${lanInfo.url}（${lanInfo.interfaceName || '物理网卡'}）`
+        : cfg.lanEnabled !== false
+            ? '启动服务后自动识别本机私有局域网 IPv4（跳过虚拟网卡）'
+            : '已关闭局域网监听，仅通过公网通道访问';
+    setTextIfChanged($('settings-lan-sub'), lanSub);
+
+    const net = snap.networkHealth;
+    const probe = snap.endpointProbe;
+    const lanProbe = snap.lanProbe;
+    const pill = $('settings-probe-pill');
+    const feedback = $('probe-feedback');
+    if (net?.bestLatencyMs != null) {
+        pill.textContent = `${net.gradeLabel} · ${net.bestLatencyMs}ms`;
+        pill.className = `pill ${net.grade === 'degraded' ? 'pill-warn' : 'pill-sage'}`;
+    } else if (probe) {
+        pill.textContent = probe.ok ? `可达 · ${probe.latencyMs}ms` : '未连通';
+        pill.className = `pill ${probe.ok ? 'pill-sage' : 'pill-terra'}`;
+    } else {
+        pill.textContent = mode === 'cloudflared' ? 'cloudflared 模式' : mode === 'custom' ? '待检测' : '双通道自动';
+        pill.className = 'pill pill-muted';
+    }
+
+    const lines = [];
+    if (lanProbe) lines.push(`局域网：${lanProbe.message}`);
+    if (probe) lines.push(`公网：${probe.message}`);
+    if (snap.ingress?.tunnel?.error && mode === 'cloudflared') lines.push(`cloudflared：${snap.ingress.tunnel.error}`);
+    if (lines.length) {
+        const ok = Boolean(lanProbe?.ok || probe?.ok);
+        feedback.className = `probe-feedback ${ok ? 'ok' : 'error'}`;
+        feedback.innerHTML = lines.map(l => `<div><strong>${escapeHtml(l)}</strong></div>`).join('')
+            + (probe?.hint ? `<div class="tiny-note" style="margin-top:3px">${escapeHtml(probe.hint)}</div>` : '');
+    } else {
+        feedback.classList.add('hidden');
+    }
+
+    const port = snap.port || 62546;
+    $('proxy-snippet').textContent = [
+        `# Cloudflare Tunnel / Nginx / Caddy 转发目标：`,
+        `http://127.0.0.1:${port}`,
+        ``,
+        `# 需透传路径：/health、/api/*、/cli/*（Socket.IO）与 SSE 长连接（禁用 proxy_buffering）`
+    ].join('\n');
+
+    $('sw-relay').setAttribute('aria-checked', String(cfg.relay !== false));
+    $('sw-tcp').setAttribute('aria-checked', String(cfg.relayForceTcp !== false));
+    $('sw-autostart').setAttribute('aria-checked', String(Boolean(cfg.startOnLogin)));
+
+    const hiddenList = $('settings-hidden-list');
+    const hiddenDirs = state.workspaces.filter(w => w.hidden || !w.visible);
+    const hiddenHtml = !hiddenDirs.length
+        ? '<div class="empty-inline">当前所有自动发现目录均已对手机开放。</div>'
+        : hiddenDirs.map(item => `
+            <div class="hidden-row">
+                <div>
+                    <div class="pref-title">${escapeHtml(item.name)}</div>
+                    <div class="ws-path">${escapeHtml(item.path)}</div>
+                </div>
+                <button type="button" class="btn btn-secondary btn-xs" data-ws-toggle="${escapeHtml(item.path)}" data-next-visible="true">恢复开放</button>
+            </div>
+        `).join('');
+    setHtmlIfChanged(hiddenList, hiddenHtml);
+
+    setTextIfChanged($('log-output'), (snap.logs && snap.logs.length) ? snap.logs.join('\n') : '暂无日志输出');
+}
+
+export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage }) {
+    for (const btn of document.querySelectorAll('[data-ingress-mode]')) {
+        btn.addEventListener('click', async () => {
+            const nextMode = btn.dataset.ingressMode;
+            syncIngressModeUi(nextMode);
+            if (!state.snapshot?.config) return;
+            if (nextMode === 'auto') {
+                try {
+                    await api.apply({ ...state.snapshot.config, ingressMode: 'auto', publicUrl: '' });
+                    state.urlInputDirty = false;
+                    showToast('已切换至默认自动双通道（局域网直连 + 内置中继）');
+                    await refreshAll();
+                } catch (error) {
+                    showToast(error.message || '切换接入模式失败', true);
+                }
+            }
+        });
+    }
+
+    $('cloudflared-bin-input').addEventListener('input', () => { state.cloudflaredDirty = true; });
+    $('cloudflared-token-input').addEventListener('input', () => { state.cloudflaredDirty = true; });
+
+    $('pick-cloudflared-btn').addEventListener('click', async () => {
+        const chosen = await api['choose-program']();
+        if (chosen) {
+            $('cloudflared-bin-input').value = chosen;
+            state.cloudflaredDirty = true;
+        }
+    });
+
+    $('save-cloudflared-btn').addEventListener('click', async () => {
+        if (!state.snapshot?.config) return;
+        const cloudflaredBin = $('cloudflared-bin-input').value.trim();
+        const cloudflaredToken = $('cloudflared-token-input').value.trim();
+        try {
+            await api.apply({
+                ...state.snapshot.config,
+                ingressMode: 'cloudflared',
+                cloudflaredBin,
+                cloudflaredToken
+            });
+            state.cloudflaredDirty = false;
+            showToast('已保存并启用 cloudflared 托管隧道');
+            await refreshAll();
+        } catch (error) {
+            showToast(error.message || '启用 cloudflared 失败', true);
+        }
+    });
+
+    $('probe-channels-btn').addEventListener('click', async () => {
+        try {
+            await api['probe-channels']();
+            await refreshAll();
+            showToast('已完成双通道延迟探测');
+        } catch (error) {
+            showToast(error.message || '探测失败', true);
+        }
+    });
+
+    $('proxy-guide-toggle').addEventListener('click', () => {
+        state.proxyGuideExpanded = !state.proxyGuideExpanded;
+        $('proxy-guide-toggle').setAttribute('aria-expanded', String(state.proxyGuideExpanded));
+        $('proxy-guide-body').classList.toggle('hidden', !state.proxyGuideExpanded);
+    });
+
+    $('logs-toggle').addEventListener('click', () => {
+        state.logsExpanded = !state.logsExpanded;
+        $('logs-toggle').setAttribute('aria-expanded', String(state.logsExpanded));
+        $('logs-body').classList.toggle('hidden', !state.logsExpanded);
+    });
+
+    $('public-url-input').addEventListener('input', () => { state.urlInputDirty = true; });
+
+    $('save-remote-btn').addEventListener('click', async () => {
+        if (!state.snapshot?.config) return;
+        const publicUrl = $('public-url-input').value.trim();
+        const ingressMode = publicUrl ? 'custom' : 'auto';
+        try {
+            await api.apply({ ...state.snapshot.config, ingressMode, publicUrl });
+            state.urlInputDirty = false;
+            showToast(publicUrl ? '固定 HTTPS 域名已保存并生效' : '已切回自动内置中继');
+            await refreshAll();
+            if (publicUrl) {
+                await api['probe-endpoint'](publicUrl);
+                await refreshAll();
+            }
+        } catch (error) {
+            showToast(error.message || '保存远端地址失败', true);
+        }
+    });
+
+    $('probe-remote-btn').addEventListener('click', async () => {
+        const target = $('public-url-input').value.trim() || state.snapshot?.publicUrl || '';
+        try {
+            const result = await api['probe-endpoint'](target);
+            if (state.snapshot) state.snapshot.endpointProbe = result;
+            renderSettingsPage();
+            renderConnectPage();
+            showToast(result.ok ? `远端入口可达 (${result.latencyMs}ms)` : (result.message || '远端入口暂不可达'), !result.ok);
+        } catch (error) {
+            showToast(error.message || '连通性检测失败', true);
+        }
+    });
+
+    const bindPrefSwitch = (id, key) => {
+        $(id).addEventListener('click', async () => {
+            if (!state.snapshot?.config) return;
+            const prevVal = $(id).getAttribute('aria-checked') === 'true';
+            const nextVal = !prevVal;
+            $(id).setAttribute('aria-checked', String(nextVal));
+            try {
+                await api.apply({ ...state.snapshot.config, [key]: nextVal });
+                state.snapshot.config[key] = nextVal;
+                showToast('设置已更新');
+                void refreshLight();
+            } catch (error) {
+                $(id).setAttribute('aria-checked', String(prevVal));
+                showToast(error.message || '更新设置失败', true);
+            }
+        });
+    };
+    bindPrefSwitch('sw-lan', 'lanEnabled');
+    bindPrefSwitch('sw-relay', 'relay');
+    bindPrefSwitch('sw-tcp', 'relayForceTcp');
+    bindPrefSwitch('sw-autostart', 'startOnLogin');
+
+    $('open-data-btn').addEventListener('click', () => api['open-data']());
+    $('rotate-creds-btn').addEventListener('click', async () => {
+        try {
+            await api.rotate();
+            await refreshAll();
+        } catch (error) {
+            showToast(error.message || '请先停止服务再更换凭据', true);
+        }
+    });
+}

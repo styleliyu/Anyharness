@@ -147,17 +147,6 @@ class SessionStore(
     /** All cached details; per-id observation via [sessionDetail]. */
     val details: StateFlow<Map<String, Session>> = _details.asStateFlow()
 
-    private val _scratchlistInvalidations = MutableSharedFlow<String>(extraBufferCapacity = 64)
-
-    /**
-     * Session ids whose SSE patch carried `scratchlistUpdatedAt` — a bare
-     * refetch trigger for that session's scratchlist query (the timestamp is
-     * the signal, not data; `sse.md`). `ScratchlistStore` collects this and
-     * refetches observed sessions (the web twin invalidates the React-Query
-     * key in `useSSE.ts`).
-     */
-    val scratchlistInvalidations: SharedFlow<String> = _scratchlistInvalidations.asSharedFlow()
-
     private val refreshMutex = Mutex()
     private val refreshQueued = AtomicBoolean(false)
 
@@ -168,15 +157,39 @@ class SessionStore(
 
     override suspend fun loadSessionDetail(sessionId: String): Session {
         val session = api.getSession(sessionId).session
-        _details.update { current -> current + (sessionId to session.copy(
-            contentRevision = listOfNotNull(current[sessionId]?.contentRevision, session.contentRevision).maxOrNull(),
-            readState = SessionReadState.merge(current[sessionId]?.readState, session.readState),
-        )) }
+        _details.update { current ->
+            val merged = session.copy(
+                contentRevision = listOfNotNull(current[sessionId]?.contentRevision, session.contentRevision).maxOrNull(),
+                readState = SessionReadState.merge(current[sessionId]?.readState, session.readState),
+            )
+            // Keep most-recently-opened details warm in insertion order (bounded LRU).
+            val next = LinkedHashMap<String, Session>(current.size + 1)
+            for ((k, v) in current) {
+                if (k != sessionId) next[k] = v
+            }
+            next[sessionId] = merged
+            while (next.size > MAX_CACHED_DETAILS) {
+                val eldest = next.keys.firstOrNull() ?: break
+                if (eldest == sessionId) break
+                next.remove(eldest)
+            }
+            next
+        }
         return _details.value[sessionId] ?: session
     }
 
     override fun releaseDetail(sessionId: String) {
-        _details.update { it - sessionId }
+        // Keep recently visited session details warm in a bounded LRU so
+        // re-opening a task window renders header/model/permissions at 0ms.
+        _details.update { current ->
+            if (current.size <= MAX_CACHED_DETAILS) return@update current
+            val next = LinkedHashMap(current)
+            while (next.size > MAX_CACHED_DETAILS) {
+                val eldest = next.keys.firstOrNull() ?: break
+                next.remove(eldest)
+            }
+            next
+        }
     }
 
     override fun updateDetailLocal(sessionId: String, transform: (Session) -> Session) {
@@ -392,11 +405,6 @@ class SessionStore(
                 // Row not in the list yet (fresh spawn raced the refetch).
                 scheduleRefresh()
             }
-            // Bare refetch trigger for the scratchlist query (never applied
-            // to session state — matching the reference client).
-            if (patch.scratchlistUpdatedAt != null) {
-                _scratchlistInvalidations.tryEmit(sessionId)
-            }
             return
         }
         // Absent or unparseable payload → REST fallback.
@@ -489,6 +497,8 @@ class SessionStore(
     private companion object {
         /** `INVALIDATION_BATCH_MS` in the web reference. */
         const val REFRESH_BATCH_MS: Long = 16
+        /** Bounded LRU cap for warm session details across directory/window switches. */
+        const val MAX_CACHED_DETAILS: Int = 32
     }
 }
 

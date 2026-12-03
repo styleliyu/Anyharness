@@ -8,6 +8,7 @@ import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthEvents
 import app.hapi.data.auth.CredentialStore
 import app.hapi.data.auth.JwtPeek
+import app.hapi.data.net.EndpointRouter
 import app.hapi.data.sse.GlobalSsePipe
 import app.hapi.data.sse.AndroidNetworkMonitor
 import app.hapi.data.sse.OkHttpSseTransport
@@ -20,7 +21,6 @@ import app.hapi.data.sse.VisibilityReporter
 import app.hapi.data.store.LastSeenStore
 import app.hapi.data.store.MachineStore
 import app.hapi.data.store.MessageWindowStores
-import app.hapi.data.store.ScratchlistStore
 import app.hapi.data.store.SessionStore
 import app.hapi.data.store.StoreSyncTargets
 import app.hapi.data.store.WindowSnapshots
@@ -61,14 +61,33 @@ class HubGraph(
     /** Child of nothing on purpose: cancelled explicitly in [close]. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    private val storedCredentials = credentialStore.get(hubUrl)
+
+    @Volatile
+    private var lastRouteIsWifi: Boolean = false
+
+    @Volatile
+    private var sseEngineRef: SseEngine? = null
+
+    /**
+     * Dual-endpoint router (LAN direct vs Public relay/tunnel). Switching endpoints
+     * never alters [hubUrl] or [snapshotDir], preserving all window caches seamlessly.
+     */
+    val endpointRouter: EndpointRouter = EndpointRouter(
+        primaryUrl = hubUrl,
+        lanUrl = storedCredentials?.lanUrl,
+        onRouteSwitched = { sseEngineRef?.switchEndpoint() },
+    )
+
     val session: HubSession = HubSession(
         hubUrl = hubUrl,
         credentialStore = credentialStore,
         authEvents = authEvents,
         imageCacheDir = File(File(context.cacheDir, "hub-images"), dirNameFor(hubUrl)),
+        endpointRouter = endpointRouter,
     )
 
-    /** Normalized origin (via [HubSession]'s own normalization). */
+    /** Normalized canonical origin (via [HubSession]'s own normalization). */
     val hubUrl: String get() = session.hubUrl
 
     val sseEngine: SseEngine = SseEngine(
@@ -76,24 +95,19 @@ class HubGraph(
         transport = OkHttpSseTransport(),
         tokenProvider = SessionTokenProvider(session, credentialStore),
         scope = scope,
-    )
+        baseUrlProvider = endpointRouter::currentBaseUrl,
+    ).also { sseEngineRef = it }
 
-    private val networkMonitor = AndroidNetworkMonitor(context, sseEngine::networkChanged)
+    private val networkMonitor = AndroidNetworkMonitor(context) { route ->
+        lastRouteIsWifi = route.isWifi
+        sseEngine.networkChanged(route)
+        scope.launch { endpointRouter.selectBestEndpoint(isWifi = route.isWifi) }
+    }
 
     /** Per-hub snapshot root (filesDir — survives cache pressure). */
     private val snapshotDir: File = File(File(context.filesDir, "hubs"), dirNameFor(session.hubUrl))
 
     val sessionStore: SessionStore = SessionStore(session.api, scope, snapshotDir)
-
-    /**
-     * Per-session scratchlist cache (B-M4d), refetched when a session patch
-     * carries the `scratchlistUpdatedAt` trigger.
-     */
-    val scratchlistStore: ScratchlistStore = ScratchlistStore(
-        api = session.api,
-        scope = scope,
-        invalidations = sessionStore.scratchlistInvalidations,
-    )
 
     val machineStore: MachineStore = MachineStore(session.api, scope, snapshotDir)
     private val readNamespace = credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
@@ -117,7 +131,7 @@ class HubGraph(
     val messageWindows: MessageWindowStores = MessageWindowStores(
         api = session.api,
         scope = scope,
-        snapshots = WindowSnapshots(File(snapshotDir, "windows")),
+        snapshots = WindowSnapshots(File(snapshotDir, "windows"), maxSessions = 64),
         historyRetentionLimit = app.hapi.protocol.window.OLDER_LOAD_WINDOW_SIZE,
     )
 
@@ -181,7 +195,12 @@ class HubGraph(
         sseEngine.setLifecycleForeground(foreground)
         visibilityReporter.setForeground(foreground)
         lastSeenStore.setForeground(foreground)
-        if (foreground) configureReadState()
+        if (foreground) {
+            configureReadState()
+            scope.launch { endpointRouter.selectBestEndpoint(isWifi = lastRouteIsWifi) }
+        } else {
+            scope.launch { sessionStore.flushPersistence() }
+        }
     }
 
     /**
@@ -196,10 +215,6 @@ class HubGraph(
     /** Absolute URL of a generated image, for [imageLoader]. */
     fun generatedImageUrl(sessionId: String, imageId: String): String =
         "${session.hubUrl}/api/sessions/$sessionId/generated-images/$imageId"
-
-    /** Absolute URL of a scratchlist attachment's raw bytes, for [imageLoader]. */
-    fun scratchlistAttachmentUrl(sessionId: String, attachmentId: String): String =
-        "${session.hubUrl}/api/sessions/$sessionId/scratchlist/attachments/$attachmentId"
 
     /** Per-session composer drafts, keyed under this hub (process-wide DataStore). */
     val chatDrafts: ChatDrafts = DataStoreChatDrafts(context.chatDraftsDataStore, hubKey = session.hubUrl)

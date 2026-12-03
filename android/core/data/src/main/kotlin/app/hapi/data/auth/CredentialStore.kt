@@ -16,7 +16,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class HubCredentials(
-    /** Normalized hub origin, e.g. `https://hub.example:8443`. */
+    /** Normalized hub origin, e.g. `https://hub.example:8443` or `http://192.168.1.10:62546`. */
     val hubUrl: String,
     /** Opaque pairing secret (`CLI_API_TOKEN[:namespace]`). */
     val accessToken: String,
@@ -24,6 +24,8 @@ data class HubCredentials(
     val jwt: String? = null,
     /** Epoch ms when [jwt] was obtained, or null. */
     val jwtObtainedAtMs: Long? = null,
+    /** Optional RFC1918 private LAN origin for automatic Wi-Fi direct connect. */
+    val lanUrl: String? = null,
 )
 
 /**
@@ -44,7 +46,7 @@ interface CredentialStore {
 }
 
 /** Normalized storage key for [hubUrl]; falls back to the raw string. */
-internal fun credentialKey(hubUrl: String): String = HubUrls.normalize(hubUrl) ?: hubUrl
+internal fun credentialKey(hubUrl: String): String = HubUrls.normalizeAllowedHubUrl(hubUrl) ?: hubUrl
 
 /** Hermetic in-memory [CredentialStore] for tests and previews. */
 class InMemoryCredentialStore : CredentialStore {

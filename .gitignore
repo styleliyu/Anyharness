@@ -3,10 +3,10 @@
 
 # Build output
 **/dist/
-**/.vitepress/cache/
 **/dist-exe/
+desktop/.runtime/
+**/*.blockmap
 **/*.tsbuildinfo
-hub/src/web/embeddedAssets.generated.ts
 hub/src/generated/
 
 # Downloaded tools (fetched at build time)
@@ -19,6 +19,7 @@ shared/tools/tunwg/*.exe
 **/.env*.local
 
 # Logs
+logs/
 **/*.log
 **/*-debug.log
 **/*-error.log

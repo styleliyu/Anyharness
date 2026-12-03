@@ -279,11 +279,8 @@
     <!-- Chat screen chrome (B-M2c/B-M3, extracted in B-M5a) -->
     <string name="chat_back">Назад</string>
     <string name="chat_open_files">Файлы сессии</string>
-    <string name="chat_open_scratchlist">Заметки</string>
-    <string name="chat_open_scratchlist_count">Заметки (%1$d)</string>
     <string name="chat_open_settings">Настройки сессии</string>
     <string name="chat_session_actions">Действия с сессией</string>
-    <string name="chat_scratchlist_badge">Заметки</string>
     <string name="chat_inactive_bar">Сессия неактивна — отправьте сообщение, чтобы возобновить, или</string>
     <string name="chat_retry">Повторить</string>
     <string name="chat_loading_messages">Загрузка сообщений…</string>
@@ -301,9 +298,6 @@
     <string name="chat_notice_camera_permission">Для фото нужен доступ к камере</string>
     <string name="chat_notice_attachment_too_large">%1$s превышает лимит загрузки 50 МБ</string>
     <string name="chat_notice_attachment_unreadable">Не удалось прочитать %1$s</string>
-    <string name="chat_notice_draft_parked">Черновик отложен в заметки</string>
-    <string name="chat_notice_scratchlist_full">Заметки заполнены (200 записей)</string>
-    <string name="chat_notice_park_failed">Не удалось отложить черновик — проверьте подключение к хабу</string>
     <string name="chat_notice_attachments_uploading">Вложения ещё загружаются — подождите либо повторите или удалите неудачные</string>
     <string name="chat_notice_resume_failed">Сессия неактивна, и её не удалось возобновить</string>
     <string name="chat_notice_abort_failed">Не удалось прервать</string>
@@ -533,46 +527,6 @@
     <string name="files_viewer_binary">Двоичный файл — предпросмотр недоступен</string>
     <string name="files_viewer_image_unsupported">Предпросмотр для этого формата изображения недоступен</string>
 
-    <!-- Scratchlist workbench (B-M4d) -->
-    <string name="scratchlist_back">Назад</string>
-    <string name="scratchlist_title">Заметки</string>
-    <string name="scratchlist_count_none">Нет заметок</string>
-    <string name="scratchlist_count_one">1 заметка</string>
-    <string name="scratchlist_count_many">Заметки: %1$d</string>
-    <string name="scratchlist_new_note">Новая заметка</string>
-    <string name="scratchlist_edit_note">Редактировать заметку</string>
-    <string name="scratchlist_to_composer">В поле ввода</string>
-    <string name="scratchlist_attachment_only">Только вложение</string>
-    <string name="scratchlist_placeholder">Заметка, черновик, идея на потом…</string>
-    <string name="scratchlist_add_photo">Добавить фото</string>
-    <string name="scratchlist_delete">Удалить</string>
-    <string name="scratchlist_cancel">Отмена</string>
-    <string name="scratchlist_save">Сохранить</string>
-    <string name="scratchlist_action_move_up">Переместить заметку выше</string>
-    <string name="scratchlist_action_move_down">Переместить заметку ниже</string>
-    <string name="scratchlist_action_copy">Скопировать текст в буфер обмена (без изображений)</string>
-    <string name="scratchlist_action_copied">Скопировано!</string>
-    <string name="scratchlist_confirm_delete">Удалить эту запись? Это действие нельзя отменить.</string>
-    <string name="scratchlist_retry">Повторить</string>
-    <string name="scratchlist_load_failed">Не удалось загрузить заметки</string>
-    <string name="scratchlist_check_connection">Проверьте подключение к хабу и попробуйте снова.</string>
-    <string name="scratchlist_empty_title">Заметок пока нет</string>
-    <string name="scratchlist_empty_hint">Откладывайте черновики из поля ввода или нажмите +, чтобы записать заметку для этой сессии.</string>
-    <string name="scratchlist_notice_full_delete_first">Заметки заполнены (200 записей) — сначала удалите одну</string>
-    <string name="scratchlist_notice_full">Заметки заполнены (200 записей)</string>
-    <string name="scratchlist_notice_needs_content">У заметки должен быть текст или вложение — используйте «Удалить», чтобы убрать её</string>
-    <string name="scratchlist_notice_save_failed">Не удалось сохранить заметку — проверьте подключение к хабу</string>
-    <string name="scratchlist_notice_delete_failed">Не удалось удалить заметку — проверьте подключение к хабу</string>
-    <string name="scratchlist_notice_attach_failed">Не удалось прикрепить файл — проверьте подключение к хабу</string>
-    <string name="scratchlist_notice_remove_attachment_failed">Не удалось убрать вложение — проверьте подключение к хабу</string>
-    <string name="scratchlist_notice_too_large">Этот файл превышает лимит размера файла на хабе</string>
-    <string name="scratchlist_notice_upload_failed">Ошибка загрузки — проверьте подключение к хабу</string>
-    <string name="scratchlist_reject_unreadable">Не удалось прочитать выбранный файл</string>
-    <string name="scratchlist_reject_image_too_large">Изображение слишком большое даже после сжатия</string>
-    <string name="scratchlist_reject_max_attachments">Максимум вложений в заметке: %1$d</string>
-    <string name="scratchlist_reject_type">Этот тип файла не разрешён для вложений в заметки</string>
-    <string name="scratchlist_reject_file_too_large">Этот файл превышает лимит %1$d МБ</string>
-    <string name="scratchlist_reject_budget">Бюджет вложений этой заметки исчерпан</string>
 
     <!-- Pairing errors (PairingViewModel semantic errors, B-M1d) -->
     <string name="pairing_error_invalid_url">Введите корректный HTTPS-URL хаба, например https://hub.example.com.</string>

@@ -30,8 +30,6 @@
     "typecheck": "tsc --noEmit",
     "build:exe": "bun run scripts/build-executable.ts",
     "build:exe:all": "bun run scripts/build-executable.ts --all",
-    "build:exe:allinone": "bun run scripts/build-executable.ts --with-web-assets",
-    "build:exe:allinone:all": "bun run scripts/build-executable.ts --with-web-assets --all",
     "prepare-npm-packages": "bun run scripts/prepare-npm-packages.ts",
     "prepack": "bun run prepare-npm-packages",
     "tools:unpack": "bun run scripts/unpack-tools.ts",

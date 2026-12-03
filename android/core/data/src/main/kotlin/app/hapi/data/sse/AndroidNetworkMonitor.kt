@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import java.io.Closeable
 
 /** One monitor per active hub; no internet-validation or metering gate. */
@@ -11,12 +12,19 @@ class AndroidNetworkMonitor(context: Context, private val onRoute: (NetworkRoute
     private val manager = context.getSystemService(ConnectivityManager::class.java)
     private var current: Network? = manager.activeNetwork
 
+    private fun isWifiNetwork(network: Network?): Boolean {
+        val caps = network?.let { runCatching { manager.getNetworkCapabilities(it) }.getOrNull() }
+        return caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+    }
+
     private fun publish(network: Network?, properties: LinkProperties? = network?.let(manager::getLinkProperties)) {
         onRoute(NetworkRoute(
             networkId = network?.networkHandle,
             interfaceName = properties?.interfaceName,
             routes = properties?.routes?.map { it.toString() }?.toSet().orEmpty(),
             addresses = properties?.linkAddresses?.map { it.toString() }?.toSet().orEmpty(),
+            isWifi = isWifiNetwork(network),
         ))
     }
 

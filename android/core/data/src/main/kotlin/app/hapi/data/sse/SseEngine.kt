@@ -105,6 +105,7 @@ class SseEngine(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val random: Random = Random.Default,
+    private val baseUrlProvider: () -> String = { baseUrl },
 ) {
     private val lock = Any()
     private val subscriptions = mutableMapOf<String, Subscription>()
@@ -170,6 +171,15 @@ class SseEngine(
             if (previous == null) return
             subscriptions.values.filter { it.job?.isActive == true }.forEach { sub ->
                 publishState(sub, ConnectionState.Phase.Backoff)
+                sub.reconnectRevision.value += 1
+            }
+        }
+    }
+
+    /** Seamlessly reconnects active SSE streams onto the updated preferred endpoint, preserving cursors. */
+    fun switchEndpoint() {
+        synchronized(lock) {
+            subscriptions.values.filter { it.job?.isActive == true }.forEach { sub ->
                 sub.reconnectRevision.value += 1
             }
         }
@@ -340,7 +350,7 @@ class SseEngine(
         state.lastActivityAtMs = nowMs()
         val cursor = cursorFor(key)
         val url = buildEventsUrl(
-            baseUrl = baseUrl,
+            baseUrl = baseUrlProvider(),
             token = token,
             subscription = key,
             visibility = if (foreground.value) "visible" else "hidden",

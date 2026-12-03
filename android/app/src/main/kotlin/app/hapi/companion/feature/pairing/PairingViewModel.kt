@@ -54,6 +54,8 @@ data class BindPrefill(
     val accessToken: String,
     /** True when this hub is already in the roster (offer switch/re-pair). */
     val alreadyPaired: Boolean,
+    /** Optional RFC1918 private LAN origin for automatic Wi-Fi direct connect. */
+    val lanUrl: String? = null,
 )
 
 /**
@@ -82,15 +84,17 @@ class PairingViewModel(
 
     /** Loads a deep link into the confirm card (replacing any previous one). */
     fun prefillFromLink(link: BindLink) {
-        val normalized = HubUrls.normalize(link.hubUrl)
+        val normalized = HubUrls.normalizeAllowedHubUrl(link.hubUrl)
         if (normalized == null) {
             mutableState.value = PairingUiState.Error(PairingError.InvalidUrl)
             return
         }
+        val normalizedLan = link.lanUrl?.let(HubUrls::normalizeLanUrl)
         mutablePrefill.value = BindPrefill(
             hubUrl = normalized,
             accessToken = link.accessToken,
             alreadyPaired = normalized in registry.state.value.hubs,
+            lanUrl = normalizedLan,
         )
     }
 
@@ -100,7 +104,7 @@ class PairingViewModel(
 
     /** Confirm the deep link: full pairing (also the "re-pair" choice). */
     fun pairFromPrefill() {
-        prefill.value?.let { pair(it.hubUrl, it.accessToken) }
+        prefill.value?.let { pair(it.hubUrl, it.accessToken, it.lanUrl) }
     }
 
     /** "Already paired / switch hub" choice: keep credentials, just activate. */
@@ -117,10 +121,15 @@ class PairingViewModel(
     }
 
     /** Starts a pairing attempt; no-op while one is already validating. */
-    fun pair(hubUrl: String, accessToken: String) {
+    fun pair(hubUrl: String, accessToken: String, lanUrl: String? = null) {
         if (mutableState.value == PairingUiState.Validating) return
-        val normalized = HubUrls.normalize(hubUrl)
+        val normalized = HubUrls.normalizeAllowedHubUrl(hubUrl)
         if (normalized == null) {
+            mutableState.value = PairingUiState.Error(PairingError.InvalidUrl)
+            return
+        }
+        val normalizedLan = lanUrl?.let(HubUrls::normalizeLanUrl)?.takeIf { it != normalized }
+        if (lanUrl != null && lanUrl.isNotBlank() && normalizedLan == null && HubUrls.normalizeLanUrl(lanUrl) == null) {
             mutableState.value = PairingUiState.Error(PairingError.InvalidUrl)
             return
         }
@@ -133,7 +142,7 @@ class PairingViewModel(
         }
         mutableState.value = PairingUiState.Validating
         viewModelScope.launch {
-            mutableState.value = runPairing(normalized, token)
+            mutableState.value = runPairing(normalized, token, normalizedLan)
         }
     }
 
@@ -144,25 +153,35 @@ class PairingViewModel(
         }
     }
 
-    private suspend fun runPairing(hubUrl: String, accessToken: String): PairingUiState {
-        val client = clientFactory.create(hubUrl)
+    private suspend fun runPairing(hubUrl: String, accessToken: String, lanUrl: String?): PairingUiState {
+        // When both LAN and Public endpoints are present, try primary first and fall back to LAN
+        // if primary is unreachable during initial pairing, while always storing canonical hubUrl.
+        val probeOrder = listOfNotNull(hubUrl, lanUrl).distinct()
+        var activeClient: PairingClient? = null
+        var lastError: PairingError? = null
 
-        val health = try {
-            client.health()
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: IOException) {
-            return PairingUiState.Error(PairingError.Unreachable(hubUrl))
-        } catch (_: Exception) {
-            // Non-2xx or a body that is not the health schema: something
-            // answered, but it does not look like a HAPI hub.
-            return PairingUiState.Error(PairingError.NotAHub(hubUrl))
+        for (candidate in probeOrder) {
+            val client = clientFactory.create(candidate)
+            val health = try {
+                client.health()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: IOException) {
+                lastError = PairingError.Unreachable(candidate)
+                continue
+            } catch (_: Exception) {
+                lastError = PairingError.NotAHub(candidate)
+                continue
+            }
+            if (health.protocolVersion != SUPPORTED_PROTOCOL_VERSION) {
+                return PairingUiState.Error(
+                    PairingError.ProtocolMismatch(health.protocolVersion, SUPPORTED_PROTOCOL_VERSION),
+                )
+            }
+            activeClient = client
+            break
         }
-        if (health.protocolVersion != SUPPORTED_PROTOCOL_VERSION) {
-            return PairingUiState.Error(
-                PairingError.ProtocolMismatch(health.protocolVersion, SUPPORTED_PROTOCOL_VERSION),
-            )
-        }
+        val client = activeClient ?: return PairingUiState.Error(lastError ?: PairingError.Unreachable(hubUrl))
 
         val auth = try {
             client.authenticate(accessToken)
@@ -187,6 +206,7 @@ class PairingViewModel(
                     accessToken = auth.deviceAccessToken ?: accessToken,
                     jwt = auth.token,
                     jwtObtainedAtMs = nowMs(),
+                    lanUrl = lanUrl,
                 )
             )
         }

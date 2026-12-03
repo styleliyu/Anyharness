@@ -21,6 +21,8 @@ import java.net.URLDecoder
 data class BindLink(
     val hubUrl: String,
     val accessToken: String,
+    /** Optional RFC1918 private LAN HTTP origin (`http://192.168.x.x:port`) for same-Wi-Fi direct connect. */
+    val lanUrl: String? = null,
 ) {
     companion object {
         const val SCHEME: String = "hapicompanion"
@@ -31,7 +33,8 @@ data class BindLink(
          *
          * Returns null on any malformed input: unparseable URI, wrong scheme or
          * host, missing/blank `hub` or `code` parameter, invalid percent escapes,
-         * or a `hub` value that is not an HTTPS URL.
+         * a `hub` value that is neither HTTPS nor a private RFC1918 LAN HTTP URL,
+         * or a `lan` parameter that is not a private RFC1918 LAN HTTP URL (RL-7).
          */
         fun parse(raw: String): BindLink? {
             val uri = try {
@@ -46,8 +49,12 @@ data class BindLink(
             val params = parseFormQuery(uri.rawQuery ?: return null) ?: return null
             val hub = params["hub"]?.takeIf { it.isNotBlank() } ?: return null
             val code = params["code"]?.takeIf { it.isNotBlank() } ?: return null
-            if (!isHttpsUrl(hub)) return null
-            return BindLink(hubUrl = hub, accessToken = code)
+            if (!isHttpsUrl(hub) && !isPrivateLanHttpUrl(hub)) return null
+
+            val rawLan = params["lan"]?.takeIf { it.isNotBlank() }
+            if (rawLan != null && !isPrivateLanHttpUrl(rawLan)) return null
+
+            return BindLink(hubUrl = hub, accessToken = code, lanUrl = rawLan)
         }
 
         /**
@@ -89,6 +96,39 @@ data class BindLink(
             val scheme = uri.scheme?.lowercase() ?: return false
             if (scheme != "https") return false
             return !(uri.host ?: uri.authority).isNullOrBlank()
+        }
+
+        /**
+         * RL-7: Cleartext HTTP is permitted ONLY for RFC1918 private LAN IPv4 addresses
+         * (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) with no credentials/query/path.
+         */
+        fun isPrivateLanHttpUrl(value: String): Boolean {
+            val uri = try {
+                URI(value.trim())
+            } catch (_: URISyntaxException) {
+                return false
+            }
+            if (uri.scheme?.lowercase() != "http") return false
+            if (!uri.userInfo.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null) return false
+            val path = uri.rawPath.orEmpty()
+            if (path.isNotEmpty() && path != "/") return false
+            val host = uri.host ?: return false
+            return isPrivateIpv4(host)
+        }
+
+        fun isPrivateIpv4(host: String): Boolean {
+            val parts = host.split('.')
+            if (parts.size != 4) return false
+            val octets = parts.map { part ->
+                if (part.isEmpty() || part.length > 3 || !part.all { it.isDigit() }) return false
+                part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+            }
+            return when (octets[0]) {
+                10 -> true
+                172 -> octets[1] in 16..31
+                192 -> octets[1] == 168
+                else -> false
+            }
         }
     }
 }

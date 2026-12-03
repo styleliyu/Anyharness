@@ -111,7 +111,6 @@ internal class TaskCapsule(
         hub.syncTargets,
         scope,
         drafts = hub.chatDrafts,
-        scratchlist = hub.scratchlistStore,
     )
 
     private var closed = false

@@ -1,7 +1,7 @@
 # AnyHarness v0.5.0 技术架构与视觉设计规范（DESIGN）
 
 - **版本号**：`v0.5.0`
-- **状态**：Active · Baseline Approved
+- **状态**：**Archived · Read-Only（已完成并归档；当前活跃版本已转入 [v0.6.0](../v0.6.0/EXECUTION.md)）**
 - **最近更新**：2026-12-02
 - **阅读规范**：请严格遵循 [EXECUTION.md](EXECUTION.md) 当前活跃 `Stage` 所列出的 `#anchor` 切片按需读取（每次必含 `#rl-all`），切勿一次性跨阶段全量加载。
 

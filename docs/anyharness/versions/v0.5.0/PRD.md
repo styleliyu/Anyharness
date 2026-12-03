@@ -1,7 +1,7 @@
 # AnyHarness v0.5.0 产品需求文档（PRD）
 
 - **版本号**：`v0.5.0`（第一轮：桌面 Agent GUI 手机化重构、本机目录/会话同源聚合与 Claude Editorial 双端美学焕新）
-- **状态**：Active · Baseline Approved
+- **状态**：**Archived · Read-Only（已完成并归档；当前活跃版本已转入 [v0.6.0](../v0.6.0/EXECUTION.md)）**
 - **最近更新**：2026-12-02
 - **权威实施入口**：[EXECUTION.md](EXECUTION.md)（按阶段标注的 `#anchor` 切片按需读取本文对应小节，禁止跨阶段全量预加载）
 - **上位总纲**：[PRODUCT.md](../../PRODUCT.md) · [ROADMAP.md](../../ROADMAP.md)

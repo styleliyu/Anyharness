@@ -47,7 +47,6 @@ internal fun ChatHost(
     dictation: DictationController?,
     onOpenFiles: () -> Unit,
     onOpenFile: (String, Int?) -> Unit,
-    onOpenScratchlist: (() -> Unit)?,
     task: app.hapi.protocol.wire.HarnessTask? = null,
     hub: app.hapi.companion.di.HubGraph? = null,
     onOpenProjectTask: (app.hapi.protocol.wire.HarnessTask) -> Unit = {},
@@ -137,7 +136,6 @@ internal fun ChatHost(
                     ChatScreen(
                         viewModel, media, onBack, snackbarHostState = snackbar,
                         dictation = dictation, onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
-                        onOpenScratchlist = onOpenScratchlist?.let { open -> { pauseReading(); open() } },
                         transcriptList = transcriptList, readingState = reading,
                         task = latestTask, hub = hub,
                         onOpenProjectTask = { item ->

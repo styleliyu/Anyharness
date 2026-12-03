@@ -43,9 +43,7 @@ import app.hapi.data.store.MachineListStore
 import app.hapi.data.store.MessageWindowStore
 import app.hapi.data.store.MessageWindowStores
 import app.hapi.data.store.ChatHistoryPagingState
-import app.hapi.data.store.ScratchlistCreateResult
 import app.hapi.data.store.SessionDetailStore
-import app.hapi.data.store.SessionScratchlist
 import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.catalog.Flavors
 import app.hapi.protocol.catalog.ModelCatalog
@@ -280,9 +278,6 @@ sealed interface ChatEvent {
  * behavior).
  */
 sealed interface ChatNotice {
-    data object DraftParked : ChatNotice
-    data object ScratchlistFull : ChatNotice
-    data object ScratchlistParkFailed : ChatNotice
     data object AttachmentsUploading : ChatNotice
     data object ResumeFailed : ChatNotice
     data object QueuedEditKeptDraft : ChatNotice
@@ -412,8 +407,6 @@ class ChatViewModel(
     syncTargets: SyncTargets,
     private val scope: CoroutineScope,
     private val drafts: ChatDrafts? = null,
-    /** null ⇒ scratchlist UI hidden (badge, park) — tests/previews without a store. */
-    private val scratchlist: SessionScratchlist? = null,
     private val pipelineDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val pipelineIntervalMs: Long = PIPELINE_INTERVAL_MS,
     private val draftSaveDebounceMs: Long = DRAFT_SAVE_DEBOUNCE_MS,
@@ -577,7 +570,7 @@ class ChatViewModel(
     private val router = SyncEventRouter(syncTargets)
     private val subscriptionKey = SseSubscriptionKey.Session(sessionId)
 
-    private val windowStore = MutableStateFlow<MessageWindowStore?>(null)
+    private val windowStore = MutableStateFlow<MessageWindowStore?>(messageWindows.peekSync(sessionId))
     private val detailLoadFailed = MutableStateFlow(false)
 
     private var sseJob: Job? = null
@@ -840,7 +833,15 @@ class ChatViewModel(
         taskControlState,
     ) { detail, summary, models, _, _ ->
         buildConfigUi(detail, summary, models)
-    }.stateIn(scope, SharingStarted.Eagerly, buildConfigUi(null, null, CodexModels.Idle))
+    }.stateIn(
+        scope,
+        SharingStarted.Eagerly,
+        buildConfigUi(
+            sessionStore.currentDetail(sessionId),
+            sessionStore.sessions.value.firstOrNull { it.id == sessionId },
+            CodexModels.Idle,
+        ),
+    )
 
     /**
      * Slash-command dropdown rows (B-M3ce): non-empty only while the composer
@@ -912,18 +913,6 @@ class ChatViewModel(
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    /**
-     * Entry count for the top-bar scratchlist badge (B-M4d); stays 0 without
-     * a wired store. The store refetches on [start] (open) and on the
-     * `scratchlistUpdatedAt` SSE trigger.
-     */
-    val scratchlistCount: StateFlow<Int> =
-        (scratchlist?.state(sessionId)?.map { it.entries.size } ?: flowOf(0))
-            .stateIn(scope, SharingStarted.Eagerly, 0)
-
-    /** Whether a scratchlist store is wired — gates the badge and park affordances. */
-    val scratchlistEnabled: Boolean = scratchlist != null
-
     // ------------------------------------------------------------ lifecycle --
 
     /** Idempotent; the conversation host starts this, the holder calls [stop] on exit. */
@@ -974,18 +963,16 @@ class ChatViewModel(
             launch(workerContext) {
                 if (preservingHistory) return@launch
                 runCatching { store.syncTail() }
-                // Now that sends exist, verify optimistic queued rows against
-                // the hub on every chat open (web queued-state reconciliation).
-                runCatching { store.reconcileQueuedState() }
+                // Only run queued-state reconciliation when local queued/sending rows exist;
+                // otherwise reconcileQueuedState would trigger a redundant second syncTail RPC.
+                if (store.queuedReconcileCandidateLocalIds().isNotEmpty()) {
+                    runCatching { store.reconcileQueuedState() }
+                }
             }
             launch(workerContext) { restoreDraft() }
             withContext(workerContext) { loadDetail() }
             withContext(workerContext) { refreshTaskControl() }
         }
-
-        // Badge count + SSE-triggered refetches while this chat is on screen.
-        scratchlist?.open(sessionId)
-
     }
 
     /** Tears the session pipe down (engine keeps the resume cursor). */
@@ -1004,7 +991,6 @@ class ChatViewModel(
         flushPendingDraft()
         sseEngine.unsubscribe(subscriptionKey)
         sessionStore.releaseDetail(sessionId)
-        scratchlist?.release(sessionId)
     }
 
     /**
@@ -1321,42 +1307,10 @@ class ChatViewModel(
         setComposerText(appendTranscript(composerDraft.value.text, transcript))
     }
 
-    /**
-     * Scratchlist "Send to composer" (B-M4d): insert [text] into the composer
-     * — an empty composer takes it verbatim, an existing draft keeps its
-     * words and the entry lands on a new line (the entry itself stays on the
-     * scratchlist, like the web's promote-to-composer).
-     */
     fun insertComposerText(text: String) {
         if (text.isBlank()) return
         val current = composerDraft.value.text
         setComposerText(if (current.isBlank()) text else "${current.trimEnd()}\n$text")
-    }
-
-    /**
-     * Scratchlist "Park from composer" (B-M4d): the current draft becomes a
-     * scratchlist entry and the composer clears (store-optimistic; the
-     * composer clears only after the hub accepts, so a failed park cannot
-     * lose the draft).
-     */
-    fun parkComposerDraft() {
-        val store = scratchlist ?: return
-        val text = composerDraft.value.text
-        if (text.isBlank()) return
-        scope.launch {
-            when (val result = store.createEntry(sessionId, text)) {
-                is ScratchlistCreateResult.Created -> {
-                    // Clear only when the draft is still what we parked (the
-                    // operator may have kept typing while the POST ran).
-                    if (composerDraft.value.text == text) setComposerText("")
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.DraftParked))
-                }
-                ScratchlistCreateResult.AtCap ->
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistFull))
-                is ScratchlistCreateResult.Failed ->
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ScratchlistParkFailed))
-            }
-        }
     }
 
     /** Dropdown tap: replace the slash token with `/name ` ready for arguments. */
@@ -1480,6 +1434,29 @@ class ChatViewModel(
      */
     fun sendMessage(steer: Boolean = false) {
         sendMessageChecked(steer, false)
+    }
+
+    /**
+     * Arms a Hub-hosted auto-continue message for the 5h cooldown mini-plugin (PRD #fr-2)
+     * without touching or clearing the user's current unsent composer draft.
+     */
+    fun scheduleCooldownResume(delayMs: Long, prompt: String = "继续"): Boolean {
+        if (delayMs < 60_000L) return false
+        if (configOpPending.value || configurationBlocked(currentDetail())) return false
+        val cleanPrompt = prompt.trim().ifEmpty { "继续" }
+        val targetAt = now() + delayMs
+        scope.launch {
+            performSend(
+                text = cleanPrompt,
+                localId = localIdGenerator(),
+                createdAt = now(),
+                deliveryMode = "queue",
+                attachments = null,
+                scheduledAt = targetAt,
+                isRetry = false,
+            )
+        }
+        return true
     }
 
     private fun sendMessageChecked(steer: Boolean, referencesChecked: Boolean) {
@@ -2520,21 +2497,48 @@ class ChatViewModel(
 
     // ------------------------------------------------------------- pipeline --
 
-    private fun initialState() = ChatUiState(
-        sessionId = sessionId,
-        header = ChatHeaderUi(title = sessionId.take(8), subtitle = null, active = false, thinking = false),
-        flavor = null,
-        basePath = null,
-        blocks = emptyList(),
-        permissionOverrides = emptyMap(),
-        hasMore = false,
-        isLoadingOlder = false,
-        isSyncingTail = true,
-        isInitialLoading = true,
-        loadFailed = false,
-        warning = null,
-        tailRevision = 0,
-    )
+    private fun initialState(): ChatUiState {
+        val detail = sessionStore.currentDetail(sessionId)
+        val summary = sessionStore.sessions.value.firstOrNull { it.id == sessionId }
+        val machines = machineStore.machines.value
+        val cachedWindow = windowStore.value?.state?.value
+        if (cachedWindow != null && cachedWindow.messages.isNotEmpty()) {
+            return buildUiState(
+                PipelineInputs(
+                    window = cachedWindow,
+                    detail = detail,
+                    summary = summary,
+                    machines = machines,
+                    detailLoadFailed = false,
+                    permissionOverrides = emptyMap(),
+                ),
+            )
+        }
+        val placeholderInputs = PipelineInputs(
+            window = cachedWindow ?: app.hapi.protocol.window.MessageWindowLogic.createState(sessionId),
+            detail = detail,
+            summary = summary,
+            machines = machines,
+            detailLoadFailed = false,
+            permissionOverrides = emptyMap(),
+        )
+        return ChatUiState(
+            managedIdentity = detail?.metadata?.harnessTask,
+            sessionId = sessionId,
+            header = buildHeader(placeholderInputs),
+            flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor,
+            basePath = detail?.metadata?.path ?: summary?.metadata?.path,
+            blocks = emptyList(),
+            permissionOverrides = emptyMap(),
+            hasMore = false,
+            isLoadingOlder = false,
+            isSyncingTail = true,
+            isInitialLoading = true,
+            loadFailed = false,
+            warning = null,
+            tailRevision = 0,
+        )
+    }
 
     private fun buildUiState(inputs: PipelineInputs): ChatUiState {
         val window = inputs.window

@@ -110,6 +110,26 @@ function validateConfig(input, options = {}) {
         const url = new URL(publicUrl);
         if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('请输入无路径的 HTTPS Hub 地址');
     }
+    const rawIngressMode = typeof input.ingressMode === 'string' ? input.ingressMode.trim() : '';
+    const allowedModes = new Set(['auto', 'cloudflared', 'custom']);
+    let ingressMode = allowedModes.has(rawIngressMode)
+        ? rawIngressMode
+        : (publicUrl ? 'custom' : 'auto');
+    if (rawIngressMode && !allowedModes.has(rawIngressMode)) {
+        if (pruneMissing) { pruned?.push(`ingressMode:${rawIngressMode}`); ingressMode = publicUrl ? 'custom' : 'auto'; }
+        else throw new Error('网络接入模式无效');
+    }
+    let cloudflaredBin = String(input.cloudflaredBin ?? '').trim();
+    if (cloudflaredBin) {
+        let validBin = false;
+        try { validBin = path.isAbsolute(cloudflaredBin) && fs.statSync(cloudflaredBin).isFile(); } catch { validBin = false; }
+        if (!validBin) {
+            if (pruneMissing) { pruned?.push(`cloudflared:${cloudflaredBin}`); cloudflaredBin = ''; }
+            else throw new Error('cloudflared 可执行文件不存在');
+        }
+    }
+    const cloudflaredToken = String(input.cloudflaredToken ?? '').trim();
+    if (cloudflaredToken && /[\r\n\0]/.test(cloudflaredToken)) throw new Error('Cloudflare Tunnel Token 格式无效');
     return {
         projects,
         workspaceRoots,
@@ -119,6 +139,10 @@ function validateConfig(input, options = {}) {
         agents,
         relay: input.relay !== false,
         relayForceTcp: input.relayForceTcp !== false,
+        lanEnabled: input.lanEnabled !== false,
+        ingressMode,
+        cloudflaredBin,
+        cloudflaredToken,
         publicUrl,
         startOnLogin: input.startOnLogin === true,
         theme: input.theme === 'dark' ? 'dark' : 'light'
@@ -136,6 +160,10 @@ function loadConfig(home, pruned = null) {
         agents: {},
         relay: true,
         relayForceTcp: true,
+        lanEnabled: true,
+        ingressMode: 'auto',
+        cloudflaredBin: '',
+        cloudflaredToken: '',
         publicUrl: '',
         startOnLogin: false,
         theme: 'light'
@@ -160,12 +188,13 @@ function buildEnvironment(home, config, token, port, inherited = process.env) {
     for (const key of Object.keys(env)) {
         if (/^(HAPI_|CLI_API_TOKEN$|DSH_HOME$|DSH_PERMISSION_MODE$|COPILOT_CLI_PATH$)/.test(key)) delete env[key];
     }
+    const listenHost = config.lanEnabled !== false ? '0.0.0.0' : '127.0.0.1';
     Object.assign(env, { HAPI_HOME: path.join(home, 'hub'), HAPI_API_URL: `http://127.0.0.1:${port}`,
-        HAPI_LISTEN_HOST: '127.0.0.1', HAPI_LISTEN_PORT: String(port), CLI_API_TOKEN: token,
+        HAPI_LISTEN_HOST: listenHost, HAPI_LISTEN_PORT: String(port), CLI_API_TOKEN: token,
         HAPI_ANDROID_PUSH: 'off', HAPI_IOS_PUSH: 'off', TELEGRAM_NOTIFICATION: 'false', SERVERCHAN_NOTIFICATION: 'false',
         HAPI_WORKSPACE_ACCESS: 'scoped',
         DSH_HOME: path.join(home, 'dsh'), NO_PROXY: 'localhost,127.0.0.1,::1' });
-    if (config.publicUrl) env.HAPI_PUBLIC_URL = config.publicUrl;
+    if (config.publicUrl && (config.ingressMode === 'custom' || !config.ingressMode)) env.HAPI_PUBLIC_URL = config.publicUrl;
     if (config.relayForceTcp !== false) env.HAPI_RELAY_FORCE_TCP = '1';
     const directories = [];
     for (const [id, agent] of Object.entries(config.agents)) {

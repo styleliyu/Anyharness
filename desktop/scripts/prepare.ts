@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dir, '../..');
@@ -21,11 +21,7 @@ if (!existsSync(tool)) {
     mkdirSync(resolve(root, 'shared/tools/tunwg'), { recursive: true });
     writeFileSync(tool, new Uint8Array(await response.arrayBuffer()));
 }
-const viteBin = resolve(root, 'web/node_modules/vite/bin/vite.js');
-await run(['node', viteBin, 'build'], resolve(root, 'web'));
-copyFileSync(resolve(root, 'web/dist/index.html'), resolve(root, 'web/dist/404.html'));
-await run([process.execPath, 'run', 'generate:embedded-web-assets'], resolve(root, 'hub'));
-await run([process.execPath, 'run', 'scripts/build-executable.ts', '--target', 'bun-windows-x64', '--with-web-assets'], resolve(root, 'cli'));
+await run([process.execPath, 'run', 'scripts/build-executable.ts', '--target', 'bun-windows-x64'], resolve(root, 'cli'));
 await run([process.execPath, 'run', 'scripts/prepare-resources.ts'], resolve(root, 'desktop'));
 const { default: executableIntegrity } = await import('./artifact-integrity.cjs');
 executableIntegrity(resolve(root, 'cli/dist-exe/bun-windows-x64/hapi.exe'));

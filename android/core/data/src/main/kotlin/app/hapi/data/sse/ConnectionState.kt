@@ -54,6 +54,7 @@ data class NetworkRoute(
     val interfaceName: String? = null,
     val routes: Set<String> = emptySet(),
     val addresses: Set<String> = emptySet(),
+    val isWifi: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)

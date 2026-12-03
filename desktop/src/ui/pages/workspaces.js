@@ -1,0 +1,127 @@
+import {
+    api,
+    state,
+    $,
+    setHtmlIfChanged,
+    escapeHtml,
+    showToast,
+    formatRelativeTime,
+    isWithinDir,
+    agentShortLabel,
+    originLabel
+} from '../store.js';
+
+export function renderWorkspacesPage() {
+    const visible = state.workspaces.filter(w => w.visible);
+    const hidden = state.workspaces.filter(w => w.hidden || !w.visible);
+    const container = $('workspace-tree');
+
+    if (!visible.length) {
+        setHtmlIfChanged(container, '<div class="empty-block">暂未发现对手机开放的工作目录；可点击右上角「重新扫描目录与会话」或「手动补充目录」。</div>');
+    } else {
+        const flavorOrder = ['agy', 'codex', 'dsh'];
+        const wsHtml = visible.map(ws => {
+            const matchedSessions = state.sessions.filter(s => isWithinDir(s.basePath || s.path, ws.path));
+            const grouped = new Map();
+            for (const sess of matchedSessions) {
+                const key = String(sess.flavor || 'unknown').toLowerCase();
+                if (!grouped.has(key)) grouped.set(key, []);
+                grouped.get(key).push(sess);
+            }
+            const sortedGroups = Array.from(grouped.entries()).sort(([a], [b]) => {
+                const ia = flavorOrder.indexOf(a);
+                const ib = flavorOrder.indexOf(b);
+                return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+            });
+
+            const sourcePills = (ws.sources ?? []).map(src =>
+                `<span class="pill pill-muted">${escapeHtml(agentShortLabel(src))}</span>`
+            ).join('') + (ws.manual ? '<span class="pill pill-terra">手动补充</span>' : '');
+            const branchPill = ws.gitBranch
+                ? `<span class="pill pill-sage">${escapeHtml(ws.gitBranch)}</span>`
+                : '';
+
+            const sessionsHtml = sortedGroups.length
+                ? `<div class="ws-sessions-wrap">${sortedGroups.map(([flavor, rows]) => `
+                    <div class="agent-group-box">
+                        <div class="agent-group-head">
+                            <span>${escapeHtml(agentShortLabel(flavor))}</span>
+                            <span>${rows.length} 个窗口</span>
+                        </div>
+                        ${rows.slice(0, 6).map(sess => {
+                            const dotCls = sess.pendingCount > 0 ? 'error' : (sess.active || sess.thinking) ? 'ok' : '';
+                            return `
+                                <div class="session-item">
+                                    <span class="status-dot ${dotCls}" style="margin-top:5px"></span>
+                                    <div class="session-item-main">
+                                        <div class="session-item-title">${escapeHtml(sess.title)}</div>
+                                        <div class="session-item-meta">
+                                            <span class="origin-tag">${escapeHtml(originLabel(sess.origin))}</span>
+                                            <span>${escapeHtml(sess.pendingCount > 0 ? `待审批 ${sess.pendingCount}` : sess.thinking ? '执行中' : sess.active ? '活跃' : '未归档')}</span>
+                                            <span>${escapeHtml(formatRelativeTime(sess.updatedAt))}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                `).join('')}</div>`
+                : '<div class="ws-empty-sessions">该目录下暂无未归档窗口；在手机或本机打开 Agent 后会自动归组至此。</div>';
+
+            return `
+                <article class="ws-card">
+                    <div class="ws-head">
+                        <div>
+                            <div class="ws-title-line">
+                                <span class="ws-name">${escapeHtml(ws.name)}</span>
+                                ${branchPill}
+                                ${sourcePills}
+                            </div>
+                            <div class="ws-path">${escapeHtml(ws.path)}</div>
+                        </div>
+                        <div class="ws-controls">
+                            <label class="switch-label">
+                                <span>对手机开放</span>
+                                <button type="button" class="switch" role="switch" aria-checked="true" data-ws-toggle="${escapeHtml(ws.path)}" data-next-visible="false"><span class="switch-thumb"></span></button>
+                            </label>
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-folder="${escapeHtml(ws.path)}">打开文件夹 ↗</button>
+                        </div>
+                    </div>
+                    ${sessionsHtml}
+                </article>
+            `;
+        }).join('');
+        setHtmlIfChanged(container, wsHtml);
+    }
+
+    const hiddenBanner = $('hidden-ws-banner');
+    if (hidden.length) {
+        $('hidden-ws-summary').textContent = `另有 ${hidden.length} 个工作目录当前已对手机隐藏。`;
+        hiddenBanner.classList.remove('hidden');
+    } else {
+        hiddenBanner.classList.add('hidden');
+    }
+}
+
+export function bindWorkspacesEvents({ switchPage, refreshWorkspacesAndSessions }) {
+    $('goto-hidden-settings').addEventListener('click', () => switchPage('settings'));
+    $('ws-rescan-btn').addEventListener('click', async () => {
+        try {
+            await api['reconcile-workspaces']();
+            showToast('已完成本机多 Agent 目录去重与本地会话同步');
+            await refreshWorkspacesAndSessions({ force: true });
+        } catch (error) {
+            showToast(error.message || '扫描目录失败', true);
+        }
+    });
+    $('ws-add-manual-btn').addEventListener('click', async () => {
+        try {
+            const res = await api['add-manual-workspace']();
+            if (!res) return;
+            showToast(`已补充开放目录：${res.path}`);
+            await refreshWorkspacesAndSessions({ force: true });
+        } catch (error) {
+            showToast(error.message || '添加目录失败', true);
+        }
+    });
+}

@@ -23,6 +23,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,15 +37,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.di.HubGraph
-import app.hapi.companion.feature.sessions.SessionDateRangePickerDialog
-import app.hapi.companion.feature.sessions.SessionFilterSheet
-import app.hapi.companion.feature.sessions.SessionListScreen
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.settings.UnifiedSettingsTab
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
 import app.hapi.data.auth.JwtPeek
 
-private enum class FilterDestination { Closed, Filters, Dates }
 private enum class HomeTab { Workbench, Directories, Settings }
 
 /**
@@ -70,9 +67,7 @@ fun HomeScreen(
     runnerSkewChrome: RunnerSkewChrome? = null,
     hubGraph: HubGraph? = null,
 ) {
-    val state by viewModel.uiState.collectAsState()
-    var searchExpanded by rememberSaveable(activeHubUrl) { mutableStateOf(state.searchQuery.isNotEmpty()) }
-    var filterDestination by rememberSaveable(activeHubUrl) { mutableStateOf(FilterDestination.Closed) }
+    var searchExpanded by rememberSaveable(activeHubUrl) { mutableStateOf(false) }
     var showSignOutConfirm by rememberSaveable(activeHubUrl) { mutableStateOf(false) }
     var currentTab by rememberSaveable(activeHubUrl) { mutableStateOf(HomeTab.Workbench) }
     var selectedDirectoryKey by rememberSaveable(activeHubUrl) { mutableStateOf<String?>(null) }
@@ -85,6 +80,13 @@ fun HomeScreen(
     val unifiedMode = hubGraph != null
     val sessions = hubGraph?.sessionStore?.sessions?.collectAsState()?.value.orEmpty()
     val machines = hubGraph?.machineStore?.machines?.collectAsState()?.value.orEmpty()
+
+    if (unifiedMode) {
+        DisposableEffect(viewModel) {
+            viewModel.start()
+            onDispose { viewModel.stop() }
+        }
+    }
 
     LaunchedEffect(hubGraph?.hubUrl) {
         deviceId = hubGraph?.session?.ensureFreshToken()?.let { JwtPeek.peek(it)?.deviceId }
@@ -121,24 +123,22 @@ fun HomeScreen(
                 HomeTopBar(
                     activeHubUrl = activeHubUrl,
                     pairedHubs = pairedHubs,
-                    hasActiveFilters = state.hasActiveFilters,
-                    connectionStatus = if (unifiedMode) null else state.connectionStatus,
+                    hasActiveFilters = false,
+                    connectionStatus = null,
                     searchExpanded = searchExpanded && currentTab != HomeTab.Settings,
-                    searchQuery = if (unifiedMode) homeSearchQuery else state.searchQuery,
+                    searchQuery = homeSearchQuery,
                     onOpenSearch = { searchExpanded = true },
-                    onSearchQueryChange = { q ->
-                        if (unifiedMode) homeSearchQuery = q else viewModel.setSearchQuery(q)
-                    },
+                    onSearchQueryChange = { q -> homeSearchQuery = q },
                     onCloseSearch = {
-                        if (unifiedMode) homeSearchQuery = "" else viewModel.setSearchQuery("")
+                        homeSearchQuery = ""
                         searchExpanded = false
                     },
-                    onOpenFilters = { filterDestination = FilterDestination.Filters },
+                    onOpenFilters = {},
                     onSwitchHub = onSwitchHub,
                     onPairAnotherHub = onPairAnotherHub,
                     onOpenSettings = onOpenSettings,
                     onSignOut = { showSignOutConfirm = true },
-                    projectMode = unifiedMode,
+                    projectMode = true,
                     editorialTitle = when (currentTab) {
                         HomeTab.Workbench -> "工作台"
                         HomeTab.Directories -> "工作目录"
@@ -268,13 +268,6 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-            } else {
-                SessionListScreen(
-                    viewModel = viewModel,
-                    onOpenSession = onOpenSession,
-                    modifier = Modifier.fillMaxSize(),
-                    onNewSession = onNewSession,
-                )
             }
         }
     }
@@ -297,28 +290,6 @@ fun HomeScreen(
         }
     }
 
-    if (filterDestination == FilterDestination.Filters) {
-        SessionFilterSheet(
-            state = state,
-            onSelectMachine = viewModel::setMachineFilter,
-            onOpenDates = { filterDestination = FilterDestination.Dates },
-            onClearDates = viewModel::clearDateRange,
-            onReset = viewModel::clearFilters,
-            onDismiss = { filterDestination = FilterDestination.Closed },
-        )
-    }
-    if (filterDestination == FilterDestination.Dates) {
-        SessionDateRangePickerDialog(
-            current = state.dateRange,
-            activityEpochDays = state.dateActivityEpochDays,
-            onApply = { startEpochDay, endEpochDay ->
-                viewModel.setDateRange(startEpochDay, endEpochDay)
-                filterDestination = FilterDestination.Filters
-            },
-            onClear = { viewModel.clearDateRange() },
-            onDismiss = { filterDestination = FilterDestination.Filters },
-        )
-    }
     if (showSignOutConfirm) {
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },

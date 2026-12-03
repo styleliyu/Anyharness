@@ -17,8 +17,7 @@
         "dev": "bun --watch run src/index.ts",
         "test": "bun test",
         "typecheck": "tsc --noEmit",
-        "build": "bun build src/index.ts --outdir dist --target bun",
-        "generate:embedded-web-assets": "bun run scripts/generate-embedded-web-assets.ts"
+        "build": "bun build src/index.ts --outdir dist --target bun"
     },
     "dependencies": {
         "@hapi/protocol": "workspace:*",

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RL-7 Multi-User Zero-Config Dual-Channel Network Policy:
+  Android's XML network-security-config does not support RFC1918 CIDR ranges
+  (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) in <domain> entries.
+  Therefore, system-level cleartext is permitted here ONLY so same-Wi-Fi LAN
+  direct connections (http://<private-ipv4>:<port>) are not blocked by OS,
+  while CleartextLanOnlyInterceptor + HubUrls + BindLink strictly block ALL
+  non-RFC1918 HTTP traffic in OkHttp before any socket is opened (public HTTPS-only).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

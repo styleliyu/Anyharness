@@ -6,6 +6,8 @@ import app.hapi.data.auth.AuthInterceptor
 import app.hapi.data.auth.CredentialStore
 import app.hapi.data.auth.HubUrls
 import app.hapi.data.auth.TokenAuthenticator
+import app.hapi.data.net.CleartextLanOnlyInterceptor
+import app.hapi.data.net.EndpointRouter
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -37,20 +39,25 @@ class HubSession internal constructor(
     /** Directory for the generated-image disk cache; null disables caching (tests). */
     imageCacheDir: File? = null,
     imageCacheMaxBytes: Long = DEFAULT_IMAGE_CACHE_BYTES,
+    private val endpointRouter: EndpointRouter? = null,
+    enforceCleartextLanOnly: Boolean = false,
 ) : Closeable {
-    /** Public production entry point: cleartext hub origins are rejected. */
+    /** Public production entry point: HTTPS or RFC1918 private LAN HTTP only (RL-7). */
     constructor(
         hubUrl: String,
         credentialStore: CredentialStore,
         authEvents: AuthEvents? = null,
         imageCacheDir: File? = null,
         imageCacheMaxBytes: Long = DEFAULT_IMAGE_CACHE_BYTES,
+        endpointRouter: EndpointRouter? = null,
     ) : this(
-        baseUrl = requireHttpsBaseUrl(hubUrl),
+        baseUrl = requireAllowedBaseUrl(hubUrl),
         credentialStore = credentialStore,
         authEvents = authEvents,
         imageCacheDir = imageCacheDir,
         imageCacheMaxBytes = imageCacheMaxBytes,
+        endpointRouter = endpointRouter,
+        enforceCleartextLanOnly = true,
     )
 
     private val baseUrl: HttpUrl = baseUrl.newBuilder()
@@ -59,10 +66,14 @@ class HubSession internal constructor(
         .fragment(null)
         .build()
 
-    /** Normalized hub origin. */
+    /** Normalized canonical hub origin (invariant across LAN / Public route switches). */
     val hubUrl: String = this.baseUrl.toString().removeSuffix("/")
 
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .apply {
+            endpointRouter?.let { addInterceptor(it.createRewriteInterceptor()) }
+            if (enforceCleartextLanOnly) addInterceptor(CleartextLanOnlyInterceptor())
+        }
         .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         // Reads must outlive the hub's 30 s RPC-relay timeout so RPC-wrapped
         // endpoints fail with the hub's JSON envelope, not a client timeout.
@@ -117,8 +128,8 @@ class HubSession internal constructor(
         private const val READ_TIMEOUT_SECONDS = 60L
         private const val WRITE_TIMEOUT_SECONDS = 60L
 
-        private fun requireHttpsBaseUrl(raw: String): HttpUrl = HubUrls.normalize(raw)
+        private fun requireAllowedBaseUrl(raw: String): HttpUrl = HubUrls.normalizeAllowedHubUrl(raw)
             ?.toHttpUrl()
-            ?: throw IllegalArgumentException("Invalid HTTPS hub URL: $raw")
+            ?: throw IllegalArgumentException("Invalid hub URL (must be HTTPS or private RFC1918 LAN HTTP): $raw")
     }
 }

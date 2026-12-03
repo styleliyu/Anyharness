@@ -79,6 +79,8 @@ import androidx.core.content.ContextCompat
 import app.hapi.companion.R
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.diff.SessionDiffPanel
+import app.hapi.companion.feature.diff.fetchSessionGitChanges
 import app.hapi.companion.feature.home.AgentFlavorBadge
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.home.taskStatusLabel
@@ -142,8 +144,6 @@ internal fun ChatScreen(
     onOpenFiles: () -> Unit = {},
     /** Markdown file citations → file viewer (full mode; optional line hint). */
     onOpenFile: (path: String, line: Int?) -> Unit = { _, _ -> },
-    /** null ⇒ no scratchlist top-bar entry (tests / previews). */
-    onOpenScratchlist: (() -> Unit)? = null,
     transcriptList: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
     readingState: TranscriptReadingState = rememberTranscriptReadingState(viewModel.sessionId),
     task: HarnessTask? = null,
@@ -171,6 +171,8 @@ internal fun ChatScreen(
     var watchDialogOpen by remember { mutableStateOf(false) }
     var projectTasksOpen by remember { mutableStateOf(false) }
     var resultsOpen by remember { mutableStateOf(false) }
+    var cooldownDialogOpen by remember { mutableStateOf(false) }
+    var dismissedCooldownHintBlockId by rememberSaveable(viewModel.sessionId) { mutableStateOf<String?>(null) }
     var showChangesTab by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
     var gitChanges by remember(viewModel.sessionId) { mutableStateOf<GitStatusFiles?>(null) }
     var gitChangesLoading by remember(viewModel.sessionId) { mutableStateOf(false) }
@@ -188,7 +190,9 @@ internal fun ChatScreen(
         watchTarget?.sessionId == viewModel.sessionId
     LaunchedEffect(effectiveHub, viewModel.sessionId, showChangesTab, gitRefreshTick) {
         val currentHub = effectiveHub ?: return@LaunchedEffect
-        if (!showChangesTab && gitChanges != null && gitRefreshTick == 0) return@LaunchedEffect
+        // Never fire a git-status RPC on initial chat open; fetch lazily only when viewing the Changes tab.
+        if (!showChangesTab) return@LaunchedEffect
+        if (gitChanges != null && gitRefreshTick == 0) return@LaunchedEffect
         gitChangesLoading = true
         val (status, err) = fetchSessionGitChanges(currentHub, viewModel.sessionId)
         gitChanges = status
@@ -499,8 +503,27 @@ internal fun ChatScreen(
                     if (!state.header.active && !state.isInitialLoading && !state.loadFailed) {
                         InactiveSessionBar(onReopen = viewModel::reopenSession)
                     }
+                    val scheduledCooldownRows = remember(queuedRows) { queuedRows.filter { it.scheduledAt != null } }
+                    val regularQueuedRows = remember(queuedRows) { queuedRows.filter { it.scheduledAt == null } }
+                    val cooldownHint = remember(state.blocks) {
+                        app.hapi.companion.feature.chat.composer.CooldownHintDetector.detectLatestHit(state.blocks)
+                    }
+                    if (scheduledCooldownRows.isNotEmpty()) {
+                        app.hapi.companion.feature.chat.composer.CooldownCountdownBar(
+                            rows = scheduledCooldownRows,
+                            onCancel = viewModel::cancelQueuedMessage,
+                        )
+                    } else if (cooldownHint != null && cooldownHint.blockId != dismissedCooldownHintBlockId) {
+                        app.hapi.companion.feature.chat.composer.CooldownAutoHintPill(
+                            onOpenPlugin = {
+                                dismissedCooldownHintBlockId = cooldownHint.blockId
+                                cooldownDialogOpen = true
+                            },
+                            onDismiss = { dismissedCooldownHintBlockId = cooldownHint.blockId },
+                        )
+                    }
                     QueuedMessagesBar(
-                        rows = queuedRows,
+                        rows = regularQueuedRows,
                         onSteer = viewModel::steerQueuedMessage,
                         onRetry = viewModel::retryIndeterminateMessage,
                         onEdit = viewModel::editQueuedMessage,
@@ -560,6 +583,7 @@ internal fun ChatScreen(
                             val next = "$current$prefix@"
                             viewModel.onComposerChange(next, next.length, next.length)
                         },
+                        onOpenCooldownResume = { cooldownDialogOpen = true },
                     )
                 }
             }
@@ -582,7 +606,7 @@ internal fun ChatScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 Box(modifier = Modifier.weight(1f)) {
                     if (showChangesTab && effectiveHub != null) {
-                        ChatChangesPane(
+                        SessionDiffPanel(
                             hub = effectiveHub,
                             sessionId = viewModel.sessionId,
                             status = gitChanges,
@@ -709,6 +733,15 @@ internal fun ChatScreen(
                 viewModel.deleteSession()
             },
             onDismiss = { deleteDialogOpen = false },
+        )
+    }
+    if (cooldownDialogOpen) {
+        app.hapi.companion.feature.chat.composer.CooldownResumeDialog(
+            onDismiss = { cooldownDialogOpen = false },
+            onConfirm = { delayMs, prompt ->
+                cooldownDialogOpen = false
+                viewModel.scheduleCooldownResume(delayMs, prompt)
+            },
         )
     }
     messageInfoBlock?.let { infoBlock ->
@@ -1149,9 +1182,6 @@ private fun EmptyChat() {
  * behavior — so hub-side wording is never mistranslated.
  */
 internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when (notice) {
-    ChatNotice.DraftParked -> context.getString(R.string.chat_notice_draft_parked)
-    ChatNotice.ScratchlistFull -> context.getString(R.string.chat_notice_scratchlist_full)
-    ChatNotice.ScratchlistParkFailed -> context.getString(R.string.chat_notice_park_failed)
     ChatNotice.AttachmentsUploading -> context.getString(R.string.chat_notice_attachments_uploading)
     ChatNotice.ResumeFailed -> context.getString(R.string.chat_notice_resume_failed)
     ChatNotice.QueuedEditKeptDraft -> context.getString(R.string.chat_notice_edit_kept_draft)
