@@ -2,6 +2,8 @@ package app.hapi.companion.di
 
 import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.core.app.NotificationManagerCompat
+import app.hapi.companion.fcm.PushNotifications
 import app.hapi.companion.fcm.RegisterDeviceWorker
 import app.hapi.companion.feature.newsession.DataStoreNewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionPrefs
@@ -9,10 +11,19 @@ import app.hapi.companion.feature.pairing.PairingClient
 import app.hapi.companion.feature.pairing.PairingClientFactory
 import app.hapi.companion.feature.settings.AppLanguage
 import app.hapi.companion.feature.settings.LanguagePrefs
+import app.hapi.companion.feature.settings.NotificationPreferences
+import app.hapi.companion.feature.settings.NotificationSettings
+import app.hapi.companion.feature.settings.QuickPromptPrefs
 import app.hapi.companion.feature.settings.ThemePrefs
 import app.hapi.companion.feature.share.ContentResolverShareReader
 import app.hapi.companion.feature.share.ShareInbox
 import app.hapi.companion.feature.share.SharedInput
+import app.hapi.companion.feature.taskwatch.KeepAliveDecision
+import app.hapi.companion.feature.taskwatch.KeepAlivePhase
+import app.hapi.companion.feature.taskwatch.KeepAlivePolicyController
+import app.hapi.companion.feature.taskwatch.LocalAlertEngine
+import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
+import app.hapi.companion.feature.taskwatch.TaskWatchService
 import java.io.File
 import app.hapi.data.push.EncryptedPrefsPushIdentityStore
 import app.hapi.data.push.PushIdentityManager
@@ -36,7 +47,9 @@ import app.hapi.protocol.wire.HubHealthResponse
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -44,6 +57,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -124,6 +139,28 @@ class AppGraph(context: Context) {
     /** Language choice (B-M5a: applied via per-app locales; Settings writes it). */
     val languagePrefs: LanguagePrefs = LanguagePrefs(appContext.hapiDataStore)
 
+    /** Keep-alive mode & per-category gentle notification settings (v0.9.0 Stage 0). */
+    val notificationPreferences: NotificationPreferences = NotificationPreferences(appContext.hapiDataStore)
+
+    val notificationSettings: StateFlow<NotificationSettings> = notificationPreferences.settings
+        .stateIn(scope, SharingStarted.Eagerly, NotificationSettings())
+
+    /** Editable one-handed quick reply phrases (v0.9.0 Stage 1 · FR-1.2). */
+    val quickPromptPrefs: QuickPromptPrefs = QuickPromptPrefs(appContext.hapiDataStore)
+
+    val quickPrompts: StateFlow<List<String>> = quickPromptPrefs.prompts
+        .stateIn(scope, SharingStarted.Eagerly, QuickPromptPrefs.DEFAULT_PROMPTS)
+
+    private val keepAliveController = KeepAlivePolicyController()
+    private val localAlertEngine = LocalAlertEngine()
+
+    private val mutableKeepAliveDecision = MutableStateFlow(
+        KeepAliveDecision(phase = KeepAlivePhase.STOPPED, shouldRunForegroundService = false),
+    )
+
+    /** Live smart on-demand keep-alive status (rendered in Settings & foreground notification). */
+    val keepAliveDecision: StateFlow<KeepAliveDecision> = mutableKeepAliveDecision.asStateFlow()
+
     /**
      * Eagerly-cached language for non-composable surfaces (B-M5a): FCM
      * notifications and WorkManager updates resolve strings from the
@@ -197,8 +234,19 @@ class AppGraph(context: Context) {
 
     // ------------------------------------------------------------ push (B-M4a) --
 
-    /** Authed per-hub API access for background push work (no HubGraph needed). */
-    val pushHubAccess: PushHubAccess = PushHubAccess(hubRegistry, credentialStore, authEvents)
+    /**
+     * Authed per-hub API access for notification actions. Prefers the live
+     * active [HubGraph] API (sharing its dual-channel `EndpointRouter` and pool)
+     * and falls back to an on-demand client when invoked from a cold worker.
+     */
+    val pushHubAccess: PushHubAccess = PushHubAccess(
+        registry = hubRegistry,
+        credentialStore = credentialStore,
+        authEvents = authEvents,
+        activeApiProvider = { hubUrl ->
+            mutableActiveHubGraph.value?.takeIf { it.hubUrl == hubUrl }?.session?.api
+        },
+    )
 
     /** Executes notification actions with active-hub-first resolution. */
     fun pushActionRunner(hubUrl: String): PushActionRunner = PushActionRunner(pushHubAccess, hubUrl)
@@ -259,10 +307,122 @@ class AppGraph(context: Context) {
             // Roster is loaded: the registrar's first emission re-registers
             // every persisted hub (cheap upsert), then fresh pairings as added.
             deviceRegistrar.start()
+            startKeepAliveAndLocalAlerts()
             hubRegistry.state
                 .map { it.activeHubUrl }
                 .distinctUntilChanged()
                 .collect { activeHubUrl -> swapActiveHub(activeHubUrl) }
+        }
+    }
+
+    /**
+     * Pure-local global SSE keep-alive & gentle notification coordinator
+     * (v0.9.0 Stage 0 · RL-3 / RL-4 / RL-5). Observes the active [HubGraph]'s
+     * shared `GlobalSsePipe`-backed stores with zero HTTP polling.
+     */
+    private fun startKeepAliveAndLocalAlerts() {
+        scope.launch {
+            var graceTimerJob: Job? = null
+            activeHubGraph.collectLatest { hub ->
+                graceTimerJob?.cancel()
+                graceTimerJob = null
+                localAlertEngine.reset()
+                if (hub == null) {
+                    keepAliveController.reset()
+                    mutableKeepAliveDecision.value = KeepAliveDecision(
+                        phase = KeepAlivePhase.STOPPED,
+                        shouldRunForegroundService = false,
+                    )
+                    TaskWatchService.releaseKeepAlive(appContext)
+                    return@collectLatest
+                }
+
+                // Error & rate-limit interrupt local alerts
+                launch {
+                    hub.sessionEndedEvents.collect { ended ->
+                        val alert = localAlertEngine.onSyncErrorEvent(
+                            hubUrl = hub.hubUrl,
+                            event = ended,
+                            settings = notificationSettings.value,
+                            isAppForeground = foreground,
+                            openChatSessionId = openChatSessionId.value,
+                        )
+                        if (alert != null) {
+                            PushNotifications.showLocalAlert(
+                                appContext.localizedForAppLanguage(appLanguage.value),
+                                alert,
+                            )
+                        }
+                    }
+                }
+                launch {
+                    hub.toasts.collect { toast ->
+                        val alert = localAlertEngine.onSyncErrorEvent(
+                            hubUrl = hub.hubUrl,
+                            event = toast,
+                            settings = notificationSettings.value,
+                            isAppForeground = foreground,
+                            openChatSessionId = openChatSessionId.value,
+                        )
+                        if (alert != null) {
+                            PushNotifications.showLocalAlert(
+                                appContext.localizedForAppLanguage(appLanguage.value),
+                                alert,
+                            )
+                        }
+                    }
+                }
+
+                // Local approval/completion alerts + smart on-demand keep-alive evaluation
+                combine(
+                    hub.sessionStore.sessions,
+                    notificationSettings,
+                    TaskWatchRuntime.target,
+                ) { sessions, settings, overlayTarget ->
+                    Triple(sessions, settings, overlayTarget)
+                }.collect { (sessions, settings, overlayTarget) ->
+                    val alerts = localAlertEngine.onSessionsSnapshot(
+                        hubUrl = hub.hubUrl,
+                        sessions = sessions,
+                        settings = settings,
+                        isAppForeground = foreground,
+                        openChatSessionId = openChatSessionId.value,
+                    )
+                    if (alerts.isNotEmpty()) {
+                        val localized = appContext.localizedForAppLanguage(appLanguage.value)
+                        alerts.forEach { PushNotifications.showLocalAlert(localized, it) }
+                    }
+
+                    fun applyDecision(nowMs: Long) {
+                        val decision = keepAliveController.evaluate(
+                            mode = settings.keepAliveMode,
+                            hasPairedHub = true,
+                            sessions = sessions,
+                            hasExplicitOverlay = overlayTarget != null,
+                            nowMs = nowMs,
+                        )
+                        mutableKeepAliveDecision.value = decision
+                        hub.setBackgroundKeepAlive(decision.shouldRunForegroundService)
+                        graceTimerJob?.cancel()
+                        graceTimerJob = null
+                        if (decision.shouldRunForegroundService) {
+                            if (NotificationManagerCompat.from(appContext).areNotificationsEnabled()) {
+                                TaskWatchService.ensureKeepAlive(appContext, hub.hubUrl)
+                            }
+                            decision.remainingGraceMs?.takeIf { it > 0L }?.let { waitMs ->
+                                graceTimerJob = launch {
+                                    delay(waitMs)
+                                    applyDecision(System.currentTimeMillis())
+                                }
+                            }
+                        } else if (overlayTarget == null) {
+                            TaskWatchService.releaseKeepAlive(appContext)
+                        }
+                    }
+
+                    applyDecision(System.currentTimeMillis())
+                }
+            }
         }
     }
 

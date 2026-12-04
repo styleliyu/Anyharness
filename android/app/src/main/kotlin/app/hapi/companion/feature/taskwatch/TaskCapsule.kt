@@ -136,7 +136,9 @@ internal class TaskCapsule(
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         @Suppress("DEPRECATION")
         softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        y = dp(10)
+        val saved = prefs.capsulePosition()
+        x = saved?.first ?: 0
+        y = saved?.second ?: dp(10)
     }
 
     private val dismissParams = WindowManager.LayoutParams().apply {
@@ -225,6 +227,8 @@ internal class TaskCapsule(
                             hideDismissZone()
                             if (shouldDismiss) {
                                 onStop()
+                            } else {
+                                prefs.saveCapsulePosition(layoutParams.x, layoutParams.y)
                             }
                         },
                     )

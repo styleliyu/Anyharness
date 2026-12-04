@@ -1,7 +1,122 @@
 const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
 const QRCode = require('qrcode');
 const { ipcMain, dialog, shell, clipboard } = require('electron');
 const { AGENTS } = require('../config.cjs');
+
+const ALLOWED_DEV_TOOLS = new Set(['vscode', 'antigravity', 'terminal']);
+
+function spawnDetached(command, args, cwd) {
+    return new Promise((resolve, reject) => {
+        try {
+            const child = spawn(command, args, {
+                cwd,
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: false
+            });
+            child.once('error', reject);
+            child.unref();
+            resolve();
+        } catch (error) {
+            reject(error);
+        }
+    });
+}
+
+async function openDirectoryInTool(directory, tool, controller) {
+    if (!ALLOWED_DEV_TOOLS.has(tool)) {
+        throw new Error('不支持的外部工具类型');
+    }
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const candidates = [];
+    if (tool === 'vscode') {
+        if (localAppData) {
+            const guiExe = path.join(localAppData, 'Programs', 'Microsoft VS Code', 'Code.exe');
+            if (fs.existsSync(guiExe)) candidates.push([guiExe, [directory]]);
+        }
+        candidates.push(['code.cmd', [directory]]);
+        candidates.push(['code', [directory]]);
+    } else if (tool === 'antigravity') {
+        const configuredAgy = controller?.config?.agents?.agy?.executable;
+        if (localAppData) {
+            const agyGui = path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe');
+            if (fs.existsSync(agyGui)) candidates.push([agyGui, [directory]]);
+        }
+        if (configuredAgy && fs.existsSync(configuredAgy)) {
+            candidates.push([configuredAgy, [directory]]);
+        }
+        candidates.push(['antigravity', [directory]]);
+        candidates.push(['agy', [directory]]);
+    } else if (tool === 'terminal') {
+        if (process.platform === 'win32') {
+            candidates.push(['wt.exe', ['-d', directory]]);
+            candidates.push(['pwsh.exe', ['-NoExit', '-WorkingDirectory', directory]]);
+            candidates.push(['powershell.exe', ['-NoExit']]);
+            candidates.push(['cmd.exe', ['/k']]);
+        } else {
+            candidates.push(['x-terminal-emulator', []]);
+        }
+    }
+
+    let lastError = null;
+    for (const [cmd, args] of candidates) {
+        try {
+            await spawnDetached(cmd, args, directory);
+            return { opened: directory, tool, command: cmd };
+        } catch (error) {
+            lastError = error;
+        }
+    }
+    throw new Error(`未能启动 ${tool}：${lastError?.message || '未找到可执行程序'}`);
+}
+
+async function readOtaUpdateInfo(controller) {
+    const updateDir = controller?.environment?.ANYHARNESS_UPDATE_DIR
+        || (controller?.resources ? path.join(controller.resources, 'updates') : '')
+        || path.resolve(__dirname, '..', '..', '..', 'android', 'app', 'build', 'outputs', 'apk', 'release');
+    const manifestPath = updateDir ? path.join(updateDir, 'manifest.json') : '';
+    const apkPath = updateDir ? path.join(updateDir, 'android.apk') : '';
+    let manifest = null;
+    if (manifestPath && fs.existsSync(manifestPath) && fs.existsSync(apkPath)) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            const stat = fs.statSync(apkPath);
+            if (parsed && parsed.versionName && stat.size === parsed.size) {
+                manifest = parsed;
+            }
+        } catch { /* ignore malformed manifest */ }
+    }
+    const baseUrl = controller?.ingress?.getLanUrl?.() || controller?.publicUrl || '';
+    const updateUrl = baseUrl ? `${baseUrl.replace(/\/$/, '')}/anyharness/update` : '';
+    if (!manifest) {
+        return {
+            available: false,
+            updateDir,
+            updateUrl,
+            reason: '尚未检测到配套 Android 安装包（manifest.json + android.apk）。'
+        };
+    }
+    const qrDataUrl = updateUrl
+        ? await QRCode.toDataURL(updateUrl, {
+            width: 200,
+            margin: 2,
+            color: { dark: '#1F2E28', light: '#FBF8F3' },
+            errorCorrectionLevel: 'M'
+        })
+        : '';
+    return {
+        available: true,
+        updateDir,
+        updateUrl,
+        qrDataUrl,
+        versionName: manifest.versionName,
+        versionCode: manifest.versionCode,
+        size: manifest.size,
+        buildType: manifest.buildType || 'release'
+    };
+}
 
 function openExternalHttps(url) {
     const parsed = new URL(url);
@@ -50,7 +165,7 @@ function registerIpcHandlers({
         const res = await controller.activeSessions();
         const activeCount = (res.items ?? []).filter(s => s.active).length;
         controller.updatePowerGuard(activeCount);
-        trayManager.updateCounts({ sessions: (res.items ?? []).length });
+        trayManager.observeSessions(res.items ?? []);
         return res;
     });
     handle('workspaces', async options => {
@@ -92,6 +207,16 @@ function registerIpcHandlers({
         const errorMessage = await shell.openPath(allowed);
         if (errorMessage) throw new Error(`打开目录失败：${errorMessage}`);
         return { opened: allowed };
+    });
+    handle('open-in-tool', async (directory, tool) => {
+        const allowed = controller.resolveAllowedDirectory(directory);
+        return openDirectoryInTool(allowed, String(tool || '').trim().toLowerCase(), controller);
+    });
+    handle('ota-info', () => readOtaUpdateInfo(controller));
+    handle('restart-runner', async () => {
+        await controller.reloadRunner(controller.config);
+        trayManager.refresh();
+        return { restarted: true };
     });
     handle('copy-text', text => {
         if (typeof text !== 'string' || !text.trim()) throw new Error('复制内容为空');

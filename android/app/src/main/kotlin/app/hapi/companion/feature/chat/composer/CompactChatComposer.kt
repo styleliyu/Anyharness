@@ -68,6 +68,10 @@ internal fun CompactChatComposer(
     slashSuggestions: List<SlashCommand>,
     onSlashCommandSelected: (SlashCommand) -> Unit,
     onRetry: ((String) -> Unit)? = null,
+    onSendSteer: (() -> Unit)? = null,
+    supportsSteer: Boolean = false,
+    quickPrompts: List<String> = emptyList(),
+    onSendQuickPrompt: ((String) -> Unit)? = null,
 ) {
     fun selection() = TextRange(
         state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length,
@@ -83,6 +87,32 @@ internal fun CompactChatComposer(
     val showAbort = !hasContent && state.canSteer
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (quickPrompts.isNotEmpty() && onSendQuickPrompt != null && state.text.isEmpty() && slashSuggestions.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                quickPrompts.forEach { phrase ->
+                    Surface(
+                        onClick = { onSendQuickPrompt(phrase) },
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFF282521),
+                        border = BorderStroke(0.5.dp, IslandInputBorder),
+                    ) {
+                        Text(
+                            text = phrase,
+                            color = IslandInputInk.copy(alpha = 0.9f),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
         if (slashSuggestions.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -208,6 +238,22 @@ internal fun CompactChatComposer(
                         }
                     },
                 )
+                if (supportsSteer && onSendSteer != null && state.canSteer && canSend) {
+                    Surface(
+                        onClick = onSendSteer,
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFF3A2821),
+                        border = BorderStroke(0.75.dp, IslandAccentTerracotta.copy(alpha = 0.7f)),
+                    ) {
+                        Text(
+                            text = "插队",
+                            color = IslandAccentTerracotta,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
+                }
                 val actionEnabled = !state.isSending && (canSend || showAbort)
                 Surface(
                     onClick = { if (showAbort) onAbort() else onSend() },

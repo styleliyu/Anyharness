@@ -36,6 +36,7 @@ export function renderSettingsPage() {
     }
 
     $('sw-lan').setAttribute('aria-checked', String(cfg.lanEnabled !== false));
+    $('sw-overlay-vpn')?.setAttribute('aria-checked', String(cfg.allowOverlayVpn === true));
     const lanInfo = snap.ingress?.lan;
     const lanSub = lanInfo?.ready
         ? `当前局域网入口：${lanInfo.url}（${lanInfo.interfaceName || '物理网卡'}）`
@@ -85,6 +86,7 @@ export function renderSettingsPage() {
     $('sw-tcp').setAttribute('aria-checked', String(cfg.relayForceTcp !== false));
     $('sw-autostart').setAttribute('aria-checked', String(Boolean(cfg.startOnLogin)));
     $('sw-prevent-sleep')?.setAttribute('aria-checked', String(cfg.preventSleep !== false));
+    $('sw-desktop-notifications')?.setAttribute('aria-checked', String(cfg.desktopNotifications !== false));
     $('sw-close-to-tray')?.setAttribute('aria-checked', String(cfg.closeToTray !== false));
     const powerInfo = snap.powerGuard;
     const powerSub = powerInfo?.blocking
@@ -113,6 +115,42 @@ export function renderSettingsPage() {
         state.logEntries = snap.structuredLogs.slice(-1000);
     }
     renderLogOutput();
+    renderOtaCard();
+}
+
+export function renderOtaCard() {
+    const info = state.otaInfo;
+    const qrWrap = $('ota-qr-wrap');
+    const qrImg = $('ota-qr-img');
+    const titleEl = $('ota-version-title');
+    const subEl = $('ota-version-sub');
+    const copyBtn = $('ota-copy-url-btn');
+    if (!titleEl || !subEl) return;
+    if (!info) {
+        setTextIfChanged(titleEl, 'Android 配套安装包（OTA）');
+        setTextIfChanged(subEl, '点击「刷新检测」读取本机已构建的 Android 安装包与局域网更新二维码');
+        qrWrap?.classList.add('hidden');
+        copyBtn?.classList.add('hidden');
+        return;
+    }
+    if (!info.available) {
+        setTextIfChanged(titleEl, 'Android 配套安装包（暂未配置）');
+        setTextIfChanged(subEl, info.reason || '尚未发现可分发的 Android APK。');
+        qrWrap?.classList.add('hidden');
+        copyBtn?.classList.add('hidden');
+        return;
+    }
+    const mb = (Number(info.size || 0) / (1024 * 1024)).toFixed(1);
+    setTextIfChanged(titleEl, `Android 配套包 v${info.versionName} (${info.versionCode}) · ${mb} MB`);
+    setTextIfChanged(subEl, info.updateUrl ? `手机扫码或浏览器访问：${info.updateUrl}` : '启动连接服务后即可生成局域网扫码安装入口');
+    if (info.qrDataUrl && qrImg && qrWrap) {
+        qrImg.src = info.qrDataUrl;
+        qrWrap.classList.remove('hidden');
+    } else {
+        qrWrap?.classList.add('hidden');
+    }
+    if (info.updateUrl && copyBtn) copyBtn.classList.remove('hidden');
+    else copyBtn?.classList.add('hidden');
 }
 
 export function renderLogOutput() {
@@ -295,11 +333,34 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
         });
     };
     bindPrefSwitch('sw-lan', 'lanEnabled');
+    bindPrefSwitch('sw-overlay-vpn', 'allowOverlayVpn');
     bindPrefSwitch('sw-relay', 'relay');
     bindPrefSwitch('sw-tcp', 'relayForceTcp');
     bindPrefSwitch('sw-autostart', 'startOnLogin');
     bindPrefSwitch('sw-prevent-sleep', 'preventSleep');
+    bindPrefSwitch('sw-desktop-notifications', 'desktopNotifications');
     bindPrefSwitch('sw-close-to-tray', 'closeToTray');
+
+    const refreshOta = async () => {
+        try {
+            state.otaInfo = await api['ota-info']();
+            renderOtaCard();
+        } catch (error) {
+            showToast(error.message || '检测 Android OTA 信息失败', true);
+        }
+    };
+    $('ota-refresh-btn')?.addEventListener('click', () => { void refreshOta(); });
+    $('ota-copy-url-btn')?.addEventListener('click', async () => {
+        const url = state.otaInfo?.updateUrl;
+        if (!url) return;
+        try {
+            await api['copy-text'](url);
+            showToast('已复制 Android OTA 下载页面链接');
+        } catch (error) {
+            showToast(error.message || '复制失败', true);
+        }
+    });
+    void refreshOta();
 
     $('open-data-btn').addEventListener('click', () => api['open-data']());
     $('rotate-creds-btn').addEventListener('click', async () => {

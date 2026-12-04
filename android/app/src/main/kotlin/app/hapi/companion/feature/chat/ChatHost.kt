@@ -298,7 +298,32 @@ private fun ToolReader(
     val path = getInputStringAny(tool.input, listOf("file_path", "path", "notebook_path"))
     val name = toolPresentationName(tool.name)
     val interactions = LocalChatInteractions.current
-    InspectionScaffold(stringResource(if (process) R.string.chat_agent_process else R.string.chat_tool_details), back, close) { padding ->
+    val permission = tool.permission
+    val showPendingApprovalBar = !inspected.stale && permission?.status == "pending" && interactions != null
+    InspectionScaffold(
+        title = stringResource(if (process) R.string.chat_agent_process else R.string.chat_tool_details),
+        back = back,
+        close = close,
+        bottomBar = {
+            if (showPendingApprovalBar && permission != null && interactions != null) {
+                Surface(
+                    tonalElevation = 2.dp,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    ReadingColumn(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        PendingPermissionFooter(
+                            tool,
+                            permission.id,
+                            interactions.flavor,
+                            interactions.permissionOverrides[permission.id],
+                            interactions.resolvePermission,
+                        )
+                    }
+                }
+            }
+        },
+    ) { padding ->
         ReadingColumn(Modifier.padding(padding)) {
             LazyColumn(Modifier.fillMaxSize().testTag("inspection-detail"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item("notice") { InspectionNotice(inspected.stale) }
@@ -310,11 +335,6 @@ private fun ToolReader(
                             TextButton(onClick = { openFile(path, null) }) { Text(stringResource(R.string.chat_view_current_file)) }
                         }
                         ToolCallBody(tool, basePath)
-                        val permission = tool.permission
-                        if (process && !inspected.stale && permission?.status == "pending" && interactions != null) {
-                            PendingPermissionFooter(tool, permission.id, interactions.flavor,
-                                interactions.permissionOverrides[permission.id], interactions.resolvePermission)
-                        }
                     }
                 }
                 if (process) items(block.children, key = { it.id }, contentType = { it.kind }) { child ->

@@ -215,4 +215,26 @@ describe('Stage 1 · multi-user zero-config network ingress & health monitor', (
             fs.rmSync(home, { recursive: true, force: true });
         }
     });
+
+    test('LanIngress blocks Tailscale/WireGuard by default and allows them only when allowOverlayVpn is enabled (RL-7)', () => {
+        const fakeIfaces = () => ({
+            Tailscale: [{ family: 'IPv4', internal: false, address: '100.88.12.34' }],
+            wg0: [{ family: 'IPv4', internal: false, address: '10.66.0.2' }],
+            'vEthernet (WSL)': [{ family: 'IPv4', internal: false, address: '172.20.0.1' }]
+        });
+
+        // Default: overlay VPN disabled -> returns empty
+        const lan = new LanIngress({ networkInterfaces: fakeIfaces });
+        const defaultStatus = lan.refresh({ port: 62546, enabled: true });
+        expect(defaultStatus.allowOverlayVpn).toBe(false);
+        expect(defaultStatus.ready).toBe(false);
+        expect(defaultStatus.candidates).toEqual([]);
+
+        // Explicitly enabled: accepts Tailscale CGNAT & WireGuard while still blocking WSL vEthernet
+        const enabledStatus = lan.refresh({ port: 62546, enabled: true, allowOverlayVpn: true });
+        expect(enabledStatus.allowOverlayVpn).toBe(true);
+        expect(enabledStatus.ready).toBe(true);
+        expect(enabledStatus.candidates.map(c => c.interfaceName)).toEqual(['Tailscale', 'wg0']);
+        expect(enabledStatus.candidates.every(c => c.overlayVpn === true)).toBe(true);
+    });
 });

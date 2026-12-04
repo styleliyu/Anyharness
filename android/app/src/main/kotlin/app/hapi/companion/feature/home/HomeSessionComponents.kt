@@ -36,9 +36,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.protocol.wire.SessionSummary
@@ -108,6 +111,7 @@ internal fun isSubstantiveSession(session: SessionSummary): Boolean =
 internal fun PendingApprovalCard(
     session: SessionSummary,
     busy: Boolean,
+    commandPreview: String? = null,
     onOpen: () -> Unit,
     onAllow: (() -> Unit)?,
     onDenyWithNote: ((String) -> Unit)?,
@@ -116,6 +120,11 @@ internal fun PendingApprovalCard(
     val dirName = sessionDirectoryName(session)
     val isInput = request?.kind == "input" || "input" in session.pendingRequestKinds
     var denyNote by remember(session.id, request?.id) { mutableStateOf("") }
+    val previewLine = when {
+        isInput -> "等待你的回答"
+        !commandPreview.isNullOrBlank() -> "${request?.tool ?: "工具"} · $commandPreview"
+        else -> "请求执行：${request?.tool ?: "权限确认"}"
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
@@ -133,6 +142,20 @@ internal fun PendingApprovalCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (session.pendingRequestsCount > 1) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
+                        Text(
+                            text = "1/${session.pendingRequestsCount}",
+                            color = MaterialTheme.colorScheme.tertiary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 AgentFlavorBadge(session.metadata?.flavor)
             }
             Surface(
@@ -146,7 +169,7 @@ internal fun PendingApprovalCard(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        if (isInput) "等待你的回答" else "请求执行：${request?.tool ?: "权限确认"}",
+                        previewLine,
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = if (isInput) FontFamily.Default else FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -239,7 +262,12 @@ internal fun SessionWindowRow(
     onOpen: () -> Unit,
     onWatch: () -> Unit,
     onTogglePin: () -> Unit,
-    onArchive: () -> Unit,
+    onArchive: (() -> Unit)? = null,
+    onUnarchive: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    searchSnippet: String? = null,
+    matchStart: Int = -1,
+    matchEnd: Int = -1,
 ) {
     val status = sessionDisplayStatus(session, offline)
     val dirName = sessionDirectoryName(session)
@@ -307,18 +335,54 @@ internal fun SessionWindowRow(
                         Text("· $relTime", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
                     }
                 }
+                if (!searchSnippet.isNullOrBlank()) {
+                    val accent = MaterialTheme.colorScheme.tertiary
+                    val highlighted = remember(searchSnippet, matchStart, matchEnd, accent) {
+                        buildAnnotatedString {
+                            if (matchStart in 0 until searchSnippet.length && matchEnd in (matchStart + 1)..searchSnippet.length) {
+                                append(searchSnippet.substring(0, matchStart))
+                                withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) {
+                                    append(searchSnippet.substring(matchStart, matchEnd))
+                                }
+                                append(searchSnippet.substring(matchEnd))
+                            } else {
+                                append(searchSnippet)
+                            }
+                        }
+                    }
+                    Text(
+                        text = highlighted,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("在灵动岛中关注") }, onClick = { menuOpen = false; onWatch() })
-                    DropdownMenuItem(
-                        text = { Text(if (session.pinned == true) "取消置顶" else "置顶") },
-                        onClick = { menuOpen = false; onTogglePin() },
-                    )
-                    DropdownMenuItem(text = { Text("归档窗口") }, onClick = { menuOpen = false; onArchive() })
+                    if (onUnarchive == null) {
+                        DropdownMenuItem(text = { Text("在灵动岛中关注") }, onClick = { menuOpen = false; onWatch() })
+                        DropdownMenuItem(
+                            text = { Text(if (session.pinned == true) "取消置顶" else "置顶") },
+                            onClick = { menuOpen = false; onTogglePin() },
+                        )
+                    }
+                    if (onArchive != null && session.metadata?.lifecycleState != "archived") {
+                        DropdownMenuItem(text = { Text("归档窗口") }, onClick = { menuOpen = false; onArchive() })
+                    }
+                    if (onUnarchive != null) {
+                        DropdownMenuItem(text = { Text("恢复归档") }, onClick = { menuOpen = false; onUnarchive() })
+                    }
+                    if (onDelete != null && !session.active) {
+                        DropdownMenuItem(
+                            text = { Text("永久删除", color = MaterialTheme.colorScheme.error) },
+                            onClick = { menuOpen = false; onDelete() },
+                        )
+                    }
                 }
             }
         }

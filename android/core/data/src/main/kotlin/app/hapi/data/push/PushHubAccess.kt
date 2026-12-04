@@ -19,14 +19,17 @@ import app.hapi.data.auth.HubRegistry
  */
 class PushHubAccess internal constructor(
     val registry: HubRegistry,
+    private val activeApiProvider: (String) -> HapiApi? = { null },
     private val sessionFactory: (String) -> HubSession,
 ) {
     constructor(
         registry: HubRegistry,
         credentialStore: CredentialStore,
         authEvents: AuthEvents? = null,
+        activeApiProvider: (String) -> HapiApi? = { null },
     ) : this(
         registry = registry,
+        activeApiProvider = activeApiProvider,
         sessionFactory = { hubUrl ->
             HubSession(
                 hubUrl = hubUrl,
@@ -36,8 +39,16 @@ class PushHubAccess internal constructor(
         },
     )
 
-    /** Runs [block] against a freshly constructed authed client for [hubUrl]. */
+    /**
+     * Runs [block] via the live [activeApiProvider] (sharing the active
+     * `EndpointRouter` and pool when available), falling back to a freshly
+     * constructed authed client for cold background workers.
+     */
     suspend fun <T> withApi(hubUrl: String, block: suspend (HapiApi) -> T): T {
+        val activeApi = activeApiProvider(hubUrl)
+        if (activeApi != null) {
+            return block(activeApi)
+        }
         val session = sessionFactory(hubUrl)
         return try {
             block(session.api)

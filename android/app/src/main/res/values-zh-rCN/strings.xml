@@ -38,7 +38,7 @@
 
     <!-- Manual entry -->
     <string name="pairing_manual_title">手动配对</string>
-    <string name="pairing_manual_hint">这两项信息可在 hub 启动时的终端里找到，也可在网页应用的“设置 → 伴侣应用配对”中查看。</string>
+    <string name="pairing_manual_hint">可在 Windows 桌面管理端的「连接手机」卡片中复制完整配对链接，或手动填写主连接地址与访问令牌。</string>
     <string name="pairing_hub_url_label">Hub 地址</string>
     <string name="pairing_hub_url_placeholder">https://hub.example.com</string>
     <string name="pairing_token_label">访问令牌</string>
@@ -48,7 +48,7 @@
     <!-- QR scan -->
     <string name="pairing_scan_title">扫描配对二维码</string>
     <string name="pairing_scan_prompt">将相机对准配对二维码</string>
-    <string name="pairing_scan_not_pairing_qr">这不是有效的 HTTPS HAPI 配对二维码。请扫描 hub 打印的两个二维码之一（伴侣应用或网页应用）。</string>
+    <string name="pairing_scan_not_pairing_qr">这不是有效的 AnyHarness 配对二维码。请扫描 Windows 桌面管理端或 Hub 终端显示的配对二维码。</string>
     <string name="pairing_scan_again">重新扫描</string>
     <string name="pairing_scan_permission_rationale">扫描配对二维码需要相机权限。您也可以改用手动配对。</string>
     <string name="pairing_scan_grant_camera">授予相机权限</string>
@@ -528,7 +528,7 @@
     <string name="pairing_error_token_rejected">Hub 拒绝了此访问令牌。Hub 轮换 CLI_API_TOKEN 后令牌会变化 — 请重新获取二维码或令牌后再试。</string>
     <string name="pairing_error_hub_gone">该 hub 已不在配对列表中。请在下方重新配对。</string>
     <string name="pairing_error_unreachable">无法连接 %1$s。请检查地址和网络，并确认 hub 正在运行。</string>
-    <string name="pairing_error_not_a_hub">%1$s 有响应，但看起来不是 HAPI hub。请核对地址（应为 hub 自身的地址，而非网页应用的地址）。</string>
+    <string name="pairing_error_not_a_hub">%1$s 有响应，但看起来不是 AnyHarness Hub。请核对电脑端显示的连接地址。</string>
     <string name="pairing_error_protocol_update_app">此 hub 使用协议 v%1$d，而应用支持 v%2$d。请更新应用后重试。</string>
     <string name="pairing_error_protocol_update_hub">此 hub 使用协议 v%1$d，而应用支持 v%2$d。请更新 hub 后重试。</string>
     <string name="pairing_error_auth_failed">配对失败（HTTP %1$d）。请稍后重试。</string>

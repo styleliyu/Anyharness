@@ -101,7 +101,7 @@ class HubGraph(
     private val networkMonitor = AndroidNetworkMonitor(context) { route ->
         lastRouteIsWifi = route.isWifi
         sseEngine.networkChanged(route)
-        scope.launch { endpointRouter.selectBestEndpoint(isWifi = route.isWifi) }
+        scope.launch { endpointRouter.reprobeNow(isWifi = route.isWifi) }
     }
 
     /** Per-hub snapshot root (filesDir — survives cache pressure). */
@@ -140,6 +140,11 @@ class HubGraph(
     /** Hub-pushed in-app banners (never replayed); UI consumption lands in M4/M5. */
     val toasts: SharedFlow<SyncEvent.Toast> = mutableToasts.asSharedFlow()
 
+    private val mutableSessionEndedEvents = MutableSharedFlow<SyncEvent.SessionEnded>(extraBufferCapacity = 16)
+
+    /** Global SSE session-ended notifications (feeds local error alerts). */
+    val sessionEndedEvents: SharedFlow<SyncEvent.SessionEnded> = mutableSessionEndedEvents.asSharedFlow()
+
     /** `POST /api/visibility` reporting, fed subscription ids by the handshake hook. */
     val visibilityReporter: VisibilityReporter =
         VisibilityReporter(session.api::setVisibility, scope)
@@ -175,6 +180,7 @@ class HubGraph(
         onHandshakeEvent = visibilityReporter::onHandshake,
         onResyncEvent = connectionChrome::onResyncEvent,
         onHarnessInvalidation = projectStore::invalidate,
+        onSessionEndedEvent = { mutableSessionEndedEvents.tryEmit(it) },
     )
 
     val syncEventRouter: SyncEventRouter = SyncEventRouter(syncTargets)
@@ -191,6 +197,18 @@ class HubGraph(
      * visibility to the hub (push suppression). Driven by `AppGraph` from
      * `ProcessLifecycleOwner`.
      */
+    fun setBackgroundKeepAlive(active: Boolean) {
+        sseEngine.setBackgroundKeepAlive(active)
+    }
+
+    /** Manually triggers endpoint reprobe + immediate global SSE reconnect (e.g. tap offline banner). */
+    fun reprobeNetworkAndReconnect() {
+        scope.launch {
+            endpointRouter.reprobeNow(isWifi = lastRouteIsWifi)
+            sseEngine.requestReconnect(SseSubscriptionKey.Global)
+        }
+    }
+
     fun setLifecycleForeground(foreground: Boolean) {
         sseEngine.setLifecycleForeground(foreground)
         visibilityReporter.setForeground(foreground)

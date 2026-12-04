@@ -93,6 +93,13 @@ internal class HarnessPrefs(context: Context) {
         prefs.edit().putBoolean("ui:diff_soft_wrap", enabled).apply()
         HarnessPrefsRuntime.updateDiffSoftWrapEnabled(enabled)
     }
+    fun capsulePosition(): Pair<Int, Int>? {
+        if (!prefs.contains("capsule:x") || !prefs.contains("capsule:y")) return null
+        return prefs.getInt("capsule:x", 0) to prefs.getInt("capsule:y", 0)
+    }
+    fun saveCapsulePosition(x: Int, y: Int) {
+        prefs.edit().putInt("capsule:x", x).putInt("capsule:y", y).apply()
+    }
     companion object {
         val CAPSULE_ACTIONS = listOf("files", "model", "agent", "modes", "usage")
         val NOTIFICATION_ACTIONS = listOf("reply", "stop", "resume", "approval", "open")

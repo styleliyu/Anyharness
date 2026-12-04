@@ -117,7 +117,10 @@ class SseEngine(
      */
     private val cursors = mutableMapOf<String, String>()
     private val foreground = MutableStateFlow(true)
+    private val backgroundKeepAlive = MutableStateFlow(false)
     private val networkRoute = MutableStateFlow<NetworkRoute?>(null)
+
+    private fun isStreamActive(): Boolean = foreground.value || backgroundKeepAlive.value
 
     private class Subscription {
         /**
@@ -226,8 +229,32 @@ class SseEngine(
      */
     fun setLifecycleForeground(foreground: Boolean) {
         synchronized(lock) {
-            val resuming = foreground && !this.foreground.value
+            val wasActive = isStreamActive()
             this.foreground.value = foreground
+            val nowActive = isStreamActive()
+            val resuming = nowActive && !wasActive
+            subscriptions.values.forEach {
+                publishState(it, it.phase)
+                if (resuming && it.phase == ConnectionState.Phase.Backoff && it.job?.isActive == true) {
+                    it.reconnectRevision.value++
+                }
+            }
+        }
+    }
+
+    /**
+     * Foreground-service keep-alive input (v0.9.0 Stage 0): while active, SSE
+     * streams remain eligible for immediate reconnects, network-change failover,
+     * and staleness watchdogs even when no UI Activity is foregrounded.
+     * `visibility` query parameter still reflects the true UI [foreground] state.
+     */
+    fun setBackgroundKeepAlive(active: Boolean) {
+        synchronized(lock) {
+            val wasActive = isStreamActive()
+            if (backgroundKeepAlive.value == active) return
+            backgroundKeepAlive.value = active
+            val nowActive = isStreamActive()
+            val resuming = nowActive && !wasActive
             subscriptions.values.forEach {
                 publishState(it, it.phase)
                 if (resuming && it.phase == ConnectionState.Phase.Backoff && it.job?.isActive == true) {
@@ -239,7 +266,7 @@ class SseEngine(
 
     private fun publishState(sub: Subscription, phase: ConnectionState.Phase) = synchronized(lock) {
         sub.phase = phase
-        val visiblePhase = if (!foreground.value && phase != ConnectionState.Phase.Idle) ConnectionState.Phase.Suspended else phase
+        val visiblePhase = if (!isStreamActive() && phase != ConnectionState.Phase.Idle) ConnectionState.Phase.Suspended else phase
         val start = when (visiblePhase) {
             ConnectionState.Phase.Backoff -> sub.state.value.outageStartedAtMs ?: nowMs()
             ConnectionState.Phase.Connecting -> sub.state.value.outageStartedAtMs
@@ -306,7 +333,7 @@ class SseEngine(
      * no attempt, exactly like the web reference's hidden-tab deferral.
      */
     private suspend fun backoffThenAwaitForeground(attempt: Int): Int {
-        if (!foreground.value) {
+        if (!isStreamActive()) {
             awaitForeground()
             return attempt
         }
@@ -317,7 +344,9 @@ class SseEngine(
     }
 
     private suspend fun awaitForeground() {
-        combine(foreground, networkRoute) { visible, route -> visible && (route == null || route.networkId != null) }.first { it }
+        combine(foreground, backgroundKeepAlive, networkRoute) { visible, keepAlive, route ->
+            (visible || keepAlive) && (route == null || route.networkId != null)
+        }.first { it }
     }
 
     private class AttemptState {
@@ -413,7 +442,7 @@ class SseEngine(
         }
         while (true) {
             delay(ReconnectPolicy.WATCHDOG_TICK_MS)
-            if (!foreground.value) {
+            if (!isStreamActive()) {
                 continue
             }
             if (nowMs() - state.lastActivityAtMs >= ReconnectPolicy.STALE_MS) {
@@ -430,12 +459,14 @@ class SseEngine(
      * (the watchdog skipped its checks while backgrounded).
      */
     private suspend fun runForegroundResumeCheck(state: AttemptState, collector: Job) {
-        foreground.drop(1).collect { isForeground ->
-            if (isForeground && nowMs() - state.lastActivityAtMs >= ReconnectPolicy.RESUME_STALE_MS) {
-                state.endReason = DisconnectReason.VisibilityRecovery
-                collector.cancel()
+        combine(foreground, backgroundKeepAlive) { visible, keepAlive -> visible || keepAlive }
+            .drop(1)
+            .collect { active ->
+                if (active && nowMs() - state.lastActivityAtMs >= ReconnectPolicy.RESUME_STALE_MS) {
+                    state.endReason = DisconnectReason.VisibilityRecovery
+                    collector.cancel()
+                }
             }
-        }
     }
 
     private suspend fun handleRawEvent(

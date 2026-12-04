@@ -108,7 +108,7 @@ private fun stageColor(stage: WatchStage): Color = when (stage) {
     WatchStage.Stopped, WatchStage.Syncing -> AnyHarnessColors.MutedSlate
 }
 
-private fun formatCommandPreview(toolName: String, arguments: kotlinx.serialization.json.JsonElement?): String {
+internal fun formatCommandPreview(toolName: String, arguments: kotlinx.serialization.json.JsonElement?): String {
     val obj = arguments as? JsonObject
     val preferred = listOf("command", "cmd", "path", "file_path", "pattern", "query")
         .firstNotNullOfOrNull { key -> (obj?.get(key) as? JsonPrimitive)?.content }
@@ -651,6 +651,36 @@ internal fun CapsulePanel(
                                                     }
                                                 }
                                             }
+                                            // Codex-specific secondary actions: AllowForSession & Abort (FR-1.3)
+                                            if (state.flavor.equals("codex", ignoreCase = true)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Surface(
+                                                        onClick = { if (ready && !submitting) model.resolvePermission(entry.key, PermissionAction.AllowForSession) },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = AnyHarnessColors.GlassCard,
+                                                        border = BorderStroke(0.75.dp, Color(0x30FFFFFF)),
+                                                        modifier = Modifier.weight(1f).height(36.dp),
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text("本会话允许", color = Color(0xFFE2E8F0), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        onClick = { if (ready && !submitting) model.resolvePermission(entry.key, PermissionAction.Abort) },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = AnyHarnessColors.GlassCard,
+                                                        border = BorderStroke(0.75.dp, AnyHarnessColors.GlassDenyBorder.copy(alpha = 0.7f)),
+                                                        modifier = Modifier.weight(1f).height(36.dp),
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text("中止本轮", color = Color(0xFFFCA5A5), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -737,6 +767,23 @@ internal fun CapsulePanel(
                                             )
                                         }
                                     }
+                                    val scheduledCooldownRows = remember(queue) { queue.filter { it.scheduledAt != null } }
+                                    val regularQueuedRows = remember(queue) { queue.filter { it.scheduledAt == null } }
+                                    if (scheduledCooldownRows.isNotEmpty()) {
+                                        app.hapi.companion.feature.chat.composer.CooldownCountdownBar(
+                                            rows = scheduledCooldownRows,
+                                            onCancel = model::cancelQueuedMessage,
+                                        )
+                                    }
+                                    if (regularQueuedRows.isNotEmpty()) {
+                                        QueuedMessagesBar(
+                                            rows = regularQueuedRows,
+                                            onSteer = model::steerQueuedMessage,
+                                            onRetry = model::retryIndeterminateMessage,
+                                            onEdit = model::editQueuedMessage,
+                                            onCancel = model::cancelQueuedMessage,
+                                        )
+                                    }
                                     if (hasQueueDraft) {
                                         TextButton(onClick = model::switchQueueDraft, contentPadding = PaddingValues(horizontal = 4.dp)) {
                                             Text(if (editing) stringResource(R.string.harness_editing_return) else stringResource(R.string.harness_editing_continue), fontSize = 12.sp)
@@ -744,8 +791,18 @@ internal fun CapsulePanel(
                                     }
                                     app.hapi.companion.feature.chat.composer.QuoteDraftBar(model)
                                     HorizontalDivider(color = Color(0x18FFFFFF), modifier = Modifier.padding(bottom = 6.dp))
+                                    val allowedSlash = remember(state.flavor) { prefs.list("commands:${state.flavor.orEmpty()}") }
+                                    val effectiveSlashSuggestions = remember(slashSuggestions, allowedSlash) {
+                                        if (allowedSlash.isEmpty()) slashSuggestions
+                                        else slashSuggestions.filter { it.name in allowedSlash }
+                                    }
+                                    val islandAppContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+                                    val islandQuickPrompts = remember(islandAppContext) {
+                                        (islandAppContext as? app.hapi.companion.HapiApp)?.appGraph?.quickPrompts
+                                    }?.collectAsState()?.value ?: app.hapi.companion.feature.settings.QuickPromptPrefs.DEFAULT_PROMPTS
                                     ChatComposer(
                                         state = composer.copy(isSending = composer.isSending || !ready),
+                                        supportsSteer = config.supportsSteer,
                                         onTextChange = model::onComposerChange,
                                         onSend = { popoverMenuOpen = false; model.sendMessage() },
                                         onSendSteer = { popoverMenuOpen = false; model.sendMessage(steer = true) },
@@ -756,8 +813,14 @@ internal fun CapsulePanel(
                                         onAttachmentRetry = model.attachments::retry,
                                         compact = true,
                                         referencesPresent = quotes.isNotEmpty(),
-                                        slashSuggestions = slashSuggestions.filter { it.name in prefs.list("commands:${state.flavor.orEmpty()}") },
+                                        slashSuggestions = effectiveSlashSuggestions,
                                         onSlashCommandSelected = model::selectSlashCommand,
+                                        quickPrompts = islandQuickPrompts,
+                                        onSendQuickPrompt = { phrase ->
+                                            popoverMenuOpen = false
+                                            model.setComposerText(phrase)
+                                            model.sendMessage()
+                                        },
                                     )
                                 }
 

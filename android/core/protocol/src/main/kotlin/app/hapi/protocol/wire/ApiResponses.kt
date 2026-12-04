@@ -39,6 +39,29 @@ data class SessionsResponse(
     val sessions: List<SessionSummary>,
 )
 
+/** One hit from `GET /api/sessions/search` (v0.9.0 Stage 1 · FR-1.1 / NFR-3.3). */
+@Serializable
+data class SessionSearchHit(
+    val session: SessionSummary,
+    /** `'metadata' | 'content'`. */
+    val source: String = "content",
+    val snippet: String = "",
+    val matchStart: Int = -1,
+    val matchEnd: Int = -1,
+    val messageId: String? = null,
+    val seq: Long? = null,
+    val role: String? = null,
+)
+
+/** `GET /api/sessions/search`. */
+@Serializable
+data class SessionSearchResponse(
+    val query: String = "",
+    val results: List<SessionSearchHit> = emptyList(),
+    val total: Int = 0,
+    val tookMs: Long = 0,
+)
+
 /** `GET /api/sessions/:id`. */
 @Serializable
 data class SessionResponse(

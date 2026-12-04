@@ -118,10 +118,28 @@ fun ChatComposer(
     onInsertMention: (() -> Unit)? = null,
     /** 5th `+` menu item: 5h cooldown auto-continue mini-plugin (PRD #fr-2). */
     onOpenCooldownResume: (() -> Unit)? = null,
+    /** One-handed quick reply phrases shown inside the `+` menu (v0.9.0 FR-1.2). */
+    quickPrompts: List<String> = emptyList(),
+    onSendQuickPrompt: ((String) -> Unit)? = null,
 ) {
     if (compact) {
-        CompactChatComposer(state, onTextChange, onSend, onAbort, attachments,
-            onAddAttachment, onAttachmentRemove, referencesPresent, slashSuggestions, onSlashCommandSelected)
+        CompactChatComposer(
+            state = state,
+            onTextChange = onTextChange,
+            onSend = onSend,
+            onSendSteer = onSendSteer,
+            supportsSteer = supportsSteer,
+            onAbort = onAbort,
+            attachments = attachments,
+            onAdd = onAddAttachment,
+            onRemove = onAttachmentRemove,
+            referencesPresent = referencesPresent,
+            slashSuggestions = slashSuggestions,
+            onSlashCommandSelected = onSlashCommandSelected,
+            onRetry = onAttachmentRetry,
+            quickPrompts = quickPrompts,
+            onSendQuickPrompt = onSendQuickPrompt,
+        )
         return
     }
     val focusRequester = remember { FocusRequester() }
@@ -300,6 +318,31 @@ fun ChatComposer(
                                                 },
                                             )
                                         }
+                                        if (quickPrompts.isNotEmpty() && onSendQuickPrompt != null) {
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                            Text(
+                                                text = "快捷短语",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                            )
+                                            quickPrompts.forEach { phrase ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = phrase,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        plusMenuOpen = false
+                                                        onSendQuickPrompt(phrase)
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -327,6 +370,22 @@ fun ChatComposer(
                                     label = permissionPillLabel,
                                     contentColor = toneColor,
                                     onClick = onOpenPermissionPicker,
+                                )
+                            }
+                        }
+                        if (supportsSteer && state.canSteer && state.text.isNotBlank() && !state.isSending) {
+                            Surface(
+                                onClick = onSendSteer,
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+                            ) {
+                                Text(
+                                    text = "插队发送",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                 )
                             }
                         }

@@ -278,6 +278,32 @@ function bindGlobalEvents() {
             }
             return;
         }
+        if (target.dataset.openTool && target.dataset.toolDir) {
+            const tool = target.dataset.openTool;
+            try {
+                await api['open-in-tool'](target.dataset.toolDir, tool);
+                showToast(`已通过 ${tool === 'vscode' ? 'VS Code' : tool === 'antigravity' ? 'Antigravity' : '终端'} 打开目录`);
+            } catch (error) {
+                showToast(error.message || `无法启动 ${tool}`, true);
+            }
+            return;
+        }
+        if (target.dataset.copyPath) {
+            try {
+                await api['copy-text'](target.dataset.copyPath);
+                showToast('已复制完整目录路径');
+            } catch (error) {
+                showToast(error.message || '复制路径失败', true);
+            }
+            return;
+        }
+        if (target.dataset.toggleGroup) {
+            const set = state.expandedSessionGroups || (state.expandedSessionGroups = new Set());
+            if (set.has(target.dataset.toggleGroup)) set.delete(target.dataset.toggleGroup);
+            else set.add(target.dataset.toggleGroup);
+            renderWorkspacesPage();
+            return;
+        }
         if (target.dataset.wsToggle) {
             const visible = target.dataset.nextVisible === 'true';
             try {
@@ -327,6 +353,11 @@ if (typeof api.onLogBatch === 'function') {
         if (state.page === 'settings' && state.logsExpanded && !state.logPaused) {
             renderLogOutput();
         }
+    });
+}
+if (typeof api.onNavigatePage === 'function') {
+    api.onNavigatePage(page => {
+        if (page) switchPage(page);
     });
 }
 void refreshAll();

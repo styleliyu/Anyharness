@@ -39,13 +39,11 @@ class PermissionActionWorker(
         val context = applicationContext.localizedForAppLanguage(appGraph.appLanguage.value)
         return when (outcome) {
             is PushActionOutcome.Success -> {
-                result(tag, sessionId, channelId, title, context.getString(
-                    if (approve) R.string.notif_allowed else R.string.notif_denied
-                ), autoExpire = true)
+                PushNotifications.cancel(applicationContext, tag)
                 Result.success()
             }
             is PushActionOutcome.AlreadyHandled -> {
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_already_handled), autoExpire = true)
+                PushNotifications.cancel(applicationContext, tag)
                 Result.success()
             }
             is PushActionOutcome.SessionInactive -> {

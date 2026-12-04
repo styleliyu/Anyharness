@@ -1,9 +1,12 @@
 package app.hapi.companion.feature.home
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,24 +29,33 @@ import app.hapi.data.sse.DisconnectReason
  * "Reconnecting… Tap to retry"), so the two never double up on one screen.
  */
 @Composable
-fun GlobalConnectionBanner(chrome: ConnectionChrome, modifier: Modifier = Modifier) {
+fun GlobalConnectionBanner(
+    chrome: ConnectionChrome,
+    onRetry: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val notice by chrome.notice.collectAsState()
     when (val current = notice) {
         null -> Unit
         // Keep brief transient sync quiet; only surface prolonged disconnects (PRD #fr-3 §4.1).
         GlobalConnectionNotice.Syncing -> Unit
-        is GlobalConnectionNotice.Reconnecting -> ReconnectingBanner(current, modifier)
+        is GlobalConnectionNotice.Reconnecting -> ReconnectingBanner(current, onRetry, modifier)
     }
 }
 
 /**
  * Amber "Reconnecting…" strip — the web `ReconnectingBanner.tsx` look:
- * spinner + message + dimmed reason label in parentheses.
+ * spinner + message + dimmed reason label + optional tap-to-reconnect trigger (FR-1.3).
  */
 @Composable
-private fun ReconnectingBanner(notice: GlobalConnectionNotice.Reconnecting, modifier: Modifier = Modifier) {
-    BannerSurface(color = ConnectionAmber, contentColor = Color.White, modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+private fun ReconnectingBanner(
+    notice: GlobalConnectionNotice.Reconnecting,
+    onRetry: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val clickableModifier = if (onRetry != null) modifier.clickable(onClick = onRetry) else modifier
+    BannerSurface(color = ConnectionAmber, contentColor = Color.White, modifier = clickableModifier) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) {
             CircularProgressIndicator(
                 color = Color.White,
                 trackColor = Color.Transparent,
@@ -67,6 +79,16 @@ private fun ReconnectingBanner(notice: GlobalConnectionNotice.Reconnecting, modi
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White.copy(alpha = 0.9f),
                     modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+            if (onRetry != null) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "点击重连",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(start = 8.dp),
                 )
             }
         }

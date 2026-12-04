@@ -642,7 +642,7 @@ fun HapiNavigation() {
 
                 ManualEntryScreen(
                     state = state,
-                    onPair = { url, token -> viewModel.pair(url, token) },
+                    onPair = { url, token, lanUrl -> viewModel.pair(url, token, lanUrl) },
                     onBack = { navController.popBackStack() },
                     onDismissError = viewModel::dismissError,
                 )

@@ -37,6 +37,7 @@ import app.hapi.protocol.wire.ResumeSessionRequest
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.SessionResponse
+import app.hapi.protocol.wire.SessionSearchResponse
 import app.hapi.protocol.wire.SessionsResponse
 import app.hapi.protocol.wire.SetSessionPinRequest
 import app.hapi.protocol.wire.SkillsResponse
@@ -271,6 +272,24 @@ class HapiApi internal constructor(
         return request("GET", target.build())
     }
 
+    /** `GET /api/sessions/search` — namespace-isolated full-text & metadata search (v0.9.0 Stage 1). */
+    suspend fun searchSessions(
+        query: String,
+        limit: Int = 30,
+        flavor: String? = null,
+        status: String? = null,
+        path: String? = null,
+    ): SessionSearchResponse {
+        val target = url("api", "sessions", "search").apply {
+            addQueryParameter("q", query)
+            addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+            if (!flavor.isNullOrBlank()) addQueryParameter("flavor", flavor)
+            if (!status.isNullOrBlank()) addQueryParameter("status", status)
+            if (!path.isNullOrBlank()) addQueryParameter("path", path)
+        }
+        return request("GET", target.build())
+    }
+
     /** `GET /api/sessions/:id`. */
     suspend fun updateSessionReadState(sessionId: String, state: SessionReadStateRequest): SessionReadStateResponse =
         request("PUT", url("api", "sessions", sessionId, "read-state").build(), state.toJsonBody())
@@ -398,6 +417,11 @@ class HapiApi internal constructor(
     /** `POST /api/sessions/:id/archive` — 409 for a plain inactive session. */
     suspend fun archiveSession(sessionId: String) {
         request<Unit>("POST", url("api", "sessions", sessionId, "archive").build(), EMPTY_JSON)
+    }
+
+    /** `POST /api/sessions/:id/unarchive` — restores an archived session back to visible history. */
+    suspend fun unarchiveSession(sessionId: String) {
+        request<Unit>("POST", url("api", "sessions", sessionId, "unarchive").build(), EMPTY_JSON)
     }
 
     /** `DELETE /api/sessions/:id` — 409 while active (archive first). */

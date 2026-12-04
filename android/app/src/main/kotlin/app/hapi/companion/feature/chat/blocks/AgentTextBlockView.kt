@@ -32,7 +32,7 @@ import app.hapi.protocol.chat.AgentTextBlock
 fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
     val onQuote = app.hapi.companion.feature.chat.LocalChatInteractions.current?.quoteText
     Column(modifier.fillMaxWidth()) {
-        SelectionQuoteContainer(onQuote = onQuote) {
+        SelectionQuoteContainer(onQuote = onQuote, fullMarkdownText = block.text) {
             Markdown(text = block.text)
         }
     }

@@ -48,6 +48,52 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 // scope itself remains bounded by MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES.
 const MAX_CONTENT_SEARCH_REQUEST_BYTES = MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES + 4 * 1024
 const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
+export const MAX_SEARCH_SNIPPET_LENGTH = 160
+
+/**
+ * Normalizes whitespace, crops around the first match within [maxLength] (<= 160 chars
+ * per NFR-3.3), and returns exact highlight offsets inside the cropped snippet.
+ */
+export function buildBoundedSearchSnippet(
+    rawText: string,
+    query: string,
+    maxLength: number = MAX_SEARCH_SNIPPET_LENGTH
+): { snippet: string; matchStart: number; matchEnd: number } {
+    const clean = rawText.replace(/\s+/g, ' ').trim()
+    if (!clean) {
+        return { snippet: '', matchStart: -1, matchEnd: -1 }
+    }
+    const lowerText = clean.toLocaleLowerCase()
+    const lowerQuery = query.trim().toLocaleLowerCase()
+    const matchIndex = lowerQuery ? lowerText.indexOf(lowerQuery) : -1
+
+    let snippet = clean
+    if (clean.length > maxLength) {
+        if (matchIndex >= 0) {
+            const budget = Math.max(1, maxLength - 2) // reserve space for optional leading/trailing ellipsis
+            const queryLen = Math.min(lowerQuery.length, budget)
+            const contextBefore = Math.floor((budget - queryLen) / 2)
+            let start = Math.max(0, matchIndex - contextBefore)
+            let end = Math.min(clean.length, start + budget)
+            if (end - start < budget) {
+                start = Math.max(0, end - budget)
+            }
+            const prefix = start > 0 ? '…' : ''
+            const suffix = end < clean.length ? '…' : ''
+            const innerBudget = maxLength - prefix.length - suffix.length
+            snippet = `${prefix}${clean.slice(start, start + innerBudget)}${suffix}`
+        } else {
+            snippet = `${clean.slice(0, Math.max(1, maxLength - 1))}…`
+        }
+    }
+
+    if (snippet.length > maxLength) {
+        snippet = snippet.slice(0, maxLength)
+    }
+    const finalMatchStart = lowerQuery ? snippet.toLocaleLowerCase().indexOf(lowerQuery) : -1
+    const finalMatchEnd = finalMatchStart >= 0 ? Math.min(snippet.length, finalMatchStart + lowerQuery.length) : -1
+    return { snippet, matchStart: finalMatchStart, matchEnd: finalMatchEnd }
+}
 
 function commandsFromMetadataSlashCommands(names: readonly string[] | undefined): SlashCommand[] {
     if (!names?.length) {
@@ -178,6 +224,156 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
 
         return c.json({ results, hasPotentiallyIncompleteResults })
     }
+
+    app.get('/sessions/search', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const startedAt = performance.now()
+        const query = (c.req.query('q') ?? c.req.query('query') ?? '').trim()
+        if (!query) {
+            return c.json({ query: '', results: [], total: 0, tookMs: 0 })
+        }
+        if (Array.from(query).length > MAX_CONTENT_SEARCH_QUERY_CHARACTERS) {
+            return c.json({ error: 'Search query too long' }, 400)
+        }
+
+        const limitRaw = Number(c.req.query('limit'))
+        const limit = Number.isFinite(limitRaw)
+            ? Math.min(100, Math.max(1, Math.floor(limitRaw)))
+            : 30
+        const flavorFilter = c.req.query('flavor')?.trim().toLowerCase() || null
+        const statusFilter = c.req.query('status')?.trim().toLowerCase() || 'all'
+        const pathFilter = c.req.query('path')?.trim().toLowerCase() || null
+
+        // RL-2: strictly isolate by authenticated namespace.
+        const namespace = c.get('namespace')
+        const namespaceSessions = engine.getSessionsByNamespace(namespace)
+        const filteredSessions = namespaceSessions.filter((session) => {
+            if (flavorFilter && (session.metadata?.flavor ?? '').toLowerCase() !== flavorFilter) {
+                return false
+            }
+            const archived = session.metadata?.lifecycleState === 'archived'
+            if (statusFilter === 'active' && archived) return false
+            if (statusFilter === 'archived' && !archived) return false
+            if (pathFilter) {
+                const sessionPath = (session.metadata?.worktree?.basePath ?? session.metadata?.path ?? '').toLowerCase()
+                if (!sessionPath.includes(pathFilter)) return false
+            }
+            return true
+        })
+        const sessionsById = new Map(filteredSessions.map((session) => [session.id, session]))
+        if (sessionsById.size === 0) {
+            return c.json({ query, results: [], total: 0, tookMs: Math.round(performance.now() - startedAt) })
+        }
+
+        const lowerQuery = query.toLocaleLowerCase()
+        type SearchCandidate = {
+            session: Session
+            source: 'metadata' | 'content'
+            snippet: string
+            matchStart: number
+            matchEnd: number
+            messageId: string | null
+            seq: number | null
+            role: 'user' | 'assistant' | null
+            score: number
+            matchedAt: number
+        }
+
+        const merged = new Map<string, SearchCandidate>()
+
+        // 1. Metadata matches (title, summary, path, flavor)
+        for (const session of filteredSessions) {
+            const name = session.metadata?.name ?? ''
+            const summaryText = session.metadata?.summary?.text ?? ''
+            const path = session.metadata?.worktree?.basePath ?? session.metadata?.path ?? ''
+            const flavor = session.metadata?.flavor ?? ''
+            const fields: Array<{ value: string; weight: number }> = [
+                { value: name, weight: 300 },
+                { value: summaryText, weight: 240 },
+                { value: path, weight: 200 },
+                { value: flavor, weight: 150 }
+            ]
+            const hit = fields.find((field) => field.value.toLocaleLowerCase().includes(lowerQuery))
+            if (!hit) continue
+            const bounded = buildBoundedSearchSnippet(hit.value, query, MAX_SEARCH_SNIPPET_LENGTH)
+            merged.set(session.id, {
+                session,
+                source: 'metadata',
+                snippet: bounded.snippet,
+                matchStart: bounded.matchStart,
+                matchEnd: bounded.matchEnd,
+                messageId: null,
+                seq: null,
+                role: null,
+                score: hit.weight,
+                matchedAt: session.updatedAt
+            })
+        }
+
+        // 2. Full-text SQLite FTS5 content matches (namespace-isolated)
+        const scopedIds = filteredSessions.length === namespaceSessions.length
+            ? undefined
+            : filteredSessions.map((session) => session.id)
+        const contentMatches = engine.searchSessionContent(query, namespace, Math.min(100, limit * 2), scopedIds)
+        for (const match of contentMatches) {
+            const session = sessionsById.get(match.sessionId)
+            if (!session) continue
+            const bounded = buildBoundedSearchSnippet(match.snippet, query, MAX_SEARCH_SNIPPET_LENGTH)
+            const existing = merged.get(session.id)
+            // Prefer showing message excerpt when content matched; elevate score if metadata also matched.
+            if (!existing || existing.source === 'metadata') {
+                merged.set(session.id, {
+                    session,
+                    source: 'content',
+                    snippet: bounded.snippet,
+                    matchStart: bounded.matchStart,
+                    matchEnd: bounded.matchEnd,
+                    messageId: match.messageId,
+                    seq: match.seq,
+                    role: match.role,
+                    score: existing ? existing.score + 120 : 220,
+                    matchedAt: Math.max(session.updatedAt, match.createdAt)
+                })
+            }
+        }
+
+        const ranked = Array.from(merged.values())
+            .sort((a, b) => (b.score - a.score) || (b.matchedAt - a.matchedAt))
+            .slice(0, limit)
+
+        const matchedIds = ranked.map((item) => item.session.id)
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(matchedIds)
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(matchedIds)
+
+        const results = ranked.map((item) => {
+            const summary = toSessionSummary(item.session)
+            return {
+                session: {
+                    ...summary,
+                    futureScheduledMessageCount: scheduledCounts.get(item.session.id) ?? 0,
+                    nextScheduledAt: nextScheduledAt.get(item.session.id) ?? null
+                },
+                source: item.source,
+                snippet: item.snippet,
+                matchStart: item.matchStart,
+                matchEnd: item.matchEnd,
+                messageId: item.messageId,
+                seq: item.seq,
+                role: item.role
+            }
+        })
+
+        return c.json({
+            query,
+            results,
+            total: merged.size,
+            tookMs: Math.round(performance.now() - startedAt)
+        })
+    })
 
     app.get('/sessions/content-search', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
@@ -703,6 +899,25 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             }
             throw error
         }
+        return c.json({ ok: true })
+    })
+
+    app.post('/sessions/:id/unarchive', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        if (sessionResult.session.metadata?.lifecycleState !== 'archived') {
+            return c.json({ ok: true, alreadyUnarchived: true })
+        }
+
+        await engine.unarchiveSession(sessionResult.sessionId)
         return c.json({ ok: true })
     })
 

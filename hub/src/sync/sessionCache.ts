@@ -1083,6 +1083,44 @@ export class SessionCache {
         throw new Error('Session was modified concurrently while archiving from hub')
     }
 
+    /** Restores an archived session back into the non-archived history list (v0.9.0 Stage 1). */
+    markSessionUnarchivedFromHub(sessionId: string): Session | null {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) return null
+            const current = session.metadata
+            if (!current || current.lifecycleState !== 'archived') {
+                return session
+            }
+
+            const next: Record<string, unknown> = { ...current }
+            delete next.lifecycleState
+            delete next.lifecycleStateSince
+            delete next.archivedBy
+            delete next.archiveReason
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'error') {
+                throw new Error('Failed to unarchive session metadata from hub')
+            }
+
+            if (result.result === 'success') {
+                return this.refreshSession(sessionId) ?? null
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        throw new Error('Session was modified concurrently while unarchiving from hub')
+    }
+
     async renameSession(sessionId: string, name: string | undefined, titleLocked?: boolean): Promise<void> {
         // tiann/hapi#919: retry-with-refresh on version-mismatch instead of
         // throwing on the first contention. Mirrors the good pattern in

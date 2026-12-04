@@ -40,7 +40,11 @@ class IngressManager {
         this.mode = this.resolveMode(config);
         this.custom.configure(this.mode === 'custom' ? (config.publicUrl || '') : '');
         this.relay.configure({ enabled: this.shouldUseHubRelay(config) });
-        this.lan.refresh({ port, enabled: config.lanEnabled !== false });
+        this.lan.refresh({
+            port,
+            enabled: config.lanEnabled !== false,
+            allowOverlayVpn: config.allowOverlayVpn === true
+        });
     }
 
     async startAuxiliary(config, port, cwd) {

@@ -13,7 +13,7 @@ import {
 
 const FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
 
-function renderSessionGroups(matchedSessions, emptyHint) {
+function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
     if (!matchedSessions.length) {
         return `<div class="ws-empty-sessions">${escapeHtml(emptyHint)}</div>`;
     }
@@ -28,16 +28,24 @@ function renderSessionGroups(matchedSessions, emptyHint) {
         const ib = FLAVOR_ORDER.indexOf(b);
         return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
-    return `<div class="ws-sessions-wrap">${sortedGroups.map(([flavor, rows]) => `
+    const expandedSet = state.expandedSessionGroups || (state.expandedSessionGroups = new Set());
+    return `<div class="ws-sessions-wrap">${sortedGroups.map(([flavor, rows]) => {
+        const groupId = `${ownerKey}::${flavor}`;
+        const isExpanded = expandedSet.has(groupId);
+        const visibleRows = isExpanded ? rows : rows.slice(0, 6);
+        const toggleHtml = rows.length > 6
+            ? `<button type="button" class="link-inline" data-toggle-group="${escapeHtml(groupId)}" style="margin-top:6px;font-size:12px;">${isExpanded ? '收起多余窗口' : `展开全部 ${rows.length} 个窗口`}</button>`
+            : '';
+        return `
         <div class="agent-group-box">
             <div class="agent-group-head">
                 <span>${escapeHtml(agentShortLabel(flavor))}</span>
                 <span>${rows.length} 个窗口</span>
             </div>
-            ${rows.slice(0, 6).map(sess => {
+            ${visibleRows.map(sess => {
                 const dotCls = sess.pendingCount > 0 ? 'error' : (sess.active || sess.thinking) ? 'ok' : '';
                 return `
-                    <div class="session-item">
+                    <div class="session-item" data-session-id="${escapeHtml(sess.id)}" title="点击复制会话 ID：${escapeHtml(sess.id)}">
                         <span class="status-dot ${dotCls}" style="margin-top:5px"></span>
                         <div class="session-item-main">
                             <div class="session-item-title">${escapeHtml(sess.title)}</div>
@@ -50,8 +58,10 @@ function renderSessionGroups(matchedSessions, emptyHint) {
                     </div>
                 `;
             }).join('')}
+            ${toggleHtml}
         </div>
-    `).join('')}</div>`;
+    `;
+    }).join('')}</div>`;
 }
 
 function resolveOwnerWorkspace(visibleWorkspaces, session) {
@@ -103,6 +113,7 @@ export function renderWorkspacesPage() {
                 : '';
 
             const sessionsHtml = renderSessionGroups(
+                ws.key,
                 matchedSessions,
                 '该目录下暂无未归档窗口；在手机或本机打开 Agent 后会自动归组至此。'
             );
@@ -123,7 +134,11 @@ export function renderWorkspacesPage() {
                                 <span>对手机开放</span>
                                 <button type="button" class="switch" role="switch" aria-checked="true" data-ws-toggle="${escapeHtml(ws.path)}" data-next-visible="false"><span class="switch-thumb"></span></button>
                             </label>
-                            <button type="button" class="btn btn-secondary btn-xs" data-open-folder="${escapeHtml(ws.path)}">打开文件夹 ↗</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-tool="vscode" data-tool-dir="${escapeHtml(ws.path)}">VS Code</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-tool="antigravity" data-tool-dir="${escapeHtml(ws.path)}">Antigravity</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-tool="terminal" data-tool-dir="${escapeHtml(ws.path)}">终端</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-copy-path="${escapeHtml(ws.path)}">复制路径</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-folder="${escapeHtml(ws.path)}">文件夹 ↗</button>
                         </div>
                     </div>
                     ${sessionsHtml}
@@ -149,7 +164,7 @@ export function renderWorkspacesPage() {
                             ${openScratchBtn}
                         </div>
                     </div>
-                    ${renderSessionGroups(scratchSessions, '暂无自由对话窗口。')}
+                    ${renderSessionGroups('scratch', scratchSessions, '暂无自由对话窗口。')}
                 </article>
             `);
         }

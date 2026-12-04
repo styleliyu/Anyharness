@@ -140,6 +140,7 @@ function validateConfig(input, options = {}) {
         relay: input.relay !== false,
         relayForceTcp: input.relayForceTcp !== false,
         lanEnabled: input.lanEnabled !== false,
+        allowOverlayVpn: input.allowOverlayVpn === true,
         ingressMode,
         cloudflaredBin,
         cloudflaredToken,
@@ -147,6 +148,7 @@ function validateConfig(input, options = {}) {
         startOnLogin: input.startOnLogin === true,
         preventSleep: input.preventSleep !== false,
         closeToTray: input.closeToTray !== false,
+        desktopNotifications: input.desktopNotifications !== false,
         trayHintShown: input.trayHintShown === true,
         theme: input.theme === 'dark' ? 'dark' : 'light'
     };
@@ -164,6 +166,7 @@ function loadConfig(home, pruned = null) {
         relay: true,
         relayForceTcp: true,
         lanEnabled: true,
+        allowOverlayVpn: false,
         ingressMode: 'auto',
         cloudflaredBin: '',
         cloudflaredToken: '',
@@ -171,6 +174,7 @@ function loadConfig(home, pruned = null) {
         startOnLogin: false,
         preventSleep: true,
         closeToTray: true,
+        desktopNotifications: true,
         trayHintShown: false,
         theme: 'light'
     };

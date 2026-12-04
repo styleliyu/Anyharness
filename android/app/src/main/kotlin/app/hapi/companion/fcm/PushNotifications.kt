@@ -4,7 +4,9 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import app.hapi.companion.feature.settings.AlertCategory
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
+import app.hapi.companion.feature.taskwatch.LocalAlertEvent
 import app.hapi.protocol.wire.QueueControl
 import app.hapi.protocol.wire.QueueControlRequest
 import app.hapi.protocol.wire.HapiJson
@@ -69,6 +71,77 @@ object PushNotifications {
         addConfiguredActions(context, builder, payload)
 
         notify(context, payload.notificationTag, builder.build())
+    }
+
+    /**
+     * Renders a pure-local SSE alert using the user's configured [LocalAlertEvent.style]
+     * semantic notification channel (RL-4: default zero vibration, optional quick approval).
+     */
+    fun showLocalAlert(context: Context, alert: LocalAlertEvent) {
+        val channelId = NotificationChannels.channelIdFor(alert.style) ?: return
+        context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).edit()
+            .putString(alert.notificationTag, alert.hubUrl).apply()
+
+        val builder = baseBuilder(context, channelId, alert.sessionId, alert.hubUrl)
+            .setContentTitle(alert.title)
+            .setContentText(firstLine(alert.body))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(alert.body))
+            .setAutoCancel(true)
+            .setSilent(!alert.style.playsSound && !alert.style.vibrates && !alert.style.showsBanner)
+
+        val accent = when (alert.category) {
+            AlertCategory.APPROVAL -> 0xFFF59E0B.toInt()
+            AlertCategory.COMPLETED -> 0xFF22C55E.toInt()
+            AlertCategory.ERROR -> 0xFFEF4444.toInt()
+        }
+        builder.setColor(accent)
+
+        if (alert.includeQuickApprovalActions && alert.requestId != null) {
+            // Use the actual alert tag and channel so PermissionActionWorker updates/cancels this exact slot.
+            addLocalPermissionActions(context, builder, alert, channelId)
+        }
+
+        notify(context, alert.notificationTag, builder.build())
+    }
+
+    private fun addLocalPermissionActions(
+        context: Context,
+        builder: NotificationCompat.Builder,
+        alert: LocalAlertEvent,
+        channelId: String,
+    ) {
+        val requestId = alert.requestId ?: return
+        fun localActionIntent(action: String, slot: Int): PendingIntent {
+            val intent = Intent(context, NotificationActionReceiver::class.java)
+                .setAction(action)
+                .setData(android.net.Uri.parse("hapi-internal://local-action/${android.net.Uri.encode(alert.notificationTag)}/${android.net.Uri.encode(requestId)}/$slot"))
+                .putExtra(NotificationActionReceiver.EXTRA_SESSION_ID, alert.sessionId)
+                .putExtra(NotificationActionReceiver.EXTRA_HUB_URL, alert.hubUrl)
+                .putExtra(NotificationActionReceiver.EXTRA_TAG, alert.notificationTag)
+                .putExtra(NotificationActionReceiver.EXTRA_CHANNEL_ID, channelId)
+                .putExtra(NotificationActionReceiver.EXTRA_TITLE, alert.title)
+                .putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, requestId)
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode(alert.notificationTag, slot),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        builder.addAction(
+            NotificationCompat.Action.Builder(
+                0,
+                context.getString(R.string.notif_action_allow),
+                localActionIntent(NotificationActionReceiver.ACTION_APPROVE, slot = 1),
+            ).apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build(),
+        )
+        builder.addAction(
+            NotificationCompat.Action.Builder(
+                0,
+                context.getString(R.string.notif_action_deny),
+                localActionIntent(NotificationActionReceiver.ACTION_DENY, slot = 2),
+            ).build(),
+        )
     }
 
     internal fun addConfiguredActions(context: Context, builder: NotificationCompat.Builder, payload: PushPayload,

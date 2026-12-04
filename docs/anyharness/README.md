@@ -1,12 +1,11 @@
 # AnyHarness 文档中心（README）
 
-- **最近更新**：2026-12-03
-- **仓库模式**：纯本地 Git 仓库（`main` 为当前开发主线，`anyharness/v0.4.0` 为 `v0.4.0` 正式封版基线，`archive/v0.3.0-pi` 为旧版完整快照，`base/hapi-upstream` 为上游分叉基线）
+- **最近更新**：2026-12-04
+- **仓库模式**：纯本地 Git 仓库（`main` 为当前开发主线，`v0.9.0` 三轮演进已全部完工发版并归档，`anyharness/v0.4.0` 为 `v0.4.0` 正式封版基线，`archive/v0.3.0-pi` 为旧版完整快照，`base/hapi-upstream` 为上游分叉基线）
 
 > **致开发者与协作 Agent（渐进式披露入口）**  
 > 本项目按 **「长期总领文档 + 分版本三件套（`PRD.md` / `DESIGN.md` / `EXECUTION.md`）」** 组织。  
-> `v0.7.0`（第一轮 · 地基解耦与可观测）与 `v0.6.0` 均已完成代码开发与回归验证并归档只读（双端统一构建顺延至三轮收官 `v0.9.0` 末期统一发版）。  
-> **后续两轮（`v0.8.0` / `v0.9.0`）规格均已进入 `Ready` 可直接触发状态**：说出 **「开始第二轮」** / **「开始第三轮」** 即直接按对应版本的 `EXECUTION.md` 从首个未完成 `Stage` 切片开工，严禁跨轮或跨阶段预加载无关规格。
+> 三轮演进计划（第一轮 `v0.7.0` → 第二轮 `v0.8.0` → 第三轮 `v0.9.0` 统一双端发版）已**全部完工并归档只读**，Windows 桌面端已同步至 `D:\Tools\AnyHarnessDesktop` 且 Android `v0.9.0` APK 已构建交付。
 
 ---
 
@@ -20,19 +19,22 @@
 
 ---
 
-## 2. 三轮待触发计划（Ready · 说口令即启动）
+## 2. 三轮演进计划（已全部完工归档）
 
 | 触发口令 | 版本 | 核心范围 | 权威三件套入口 |
 |---|---|---|---|
 | **「开始第一轮」** | **v0.7.0（已归档）** | 死孤岛清仓、巨石解耦与扁平重构、四端可观测与电脑防休眠、设置纠偏与「自由对话」地基（不出包） | [EXECUTION（已归档）](versions/v0.7.0/EXECUTION.md) · [PRD（已归档）](versions/v0.7.0/PRD.md) · [DESIGN（已归档）](versions/v0.7.0/DESIGN.md) |
-| **「开始第二轮」** | **v0.8.0** | 原生 CLI 单源能力与 SSE 实时提速、Codex 便携 Diff 与内联 Diff、文件传输原子化与字节进度（不出包） | [EXECUTION（Ready）](versions/v0.8.0/EXECUTION.md) · [PRD](versions/v0.8.0/PRD.md) · [DESIGN](versions/v0.8.0/DESIGN.md) |
-| **「开始第三轮」** | **v0.9.0** | 智能按需保活与可配温和提醒、深度检索与单手体验闭环、桌面便利性 + **`v0.5.0`–`v0.9.0` 双端统一发版** | [EXECUTION（Ready）](versions/v0.9.0/EXECUTION.md) · [PRD](versions/v0.9.0/PRD.md) · [DESIGN](versions/v0.9.0/DESIGN.md) |
+| **「开始第二轮」** | **v0.8.0（已归档）** | 原生 CLI 单源能力与 SSE 实时提速、Codex 便携 Diff 与内联 Diff、文件传输原子化与字节进度（不出包） | [EXECUTION（已归档）](versions/v0.8.0/EXECUTION.md) · [PRD（已归档）](versions/v0.8.0/PRD.md) · [DESIGN（已归档）](versions/v0.8.0/DESIGN.md) |
+| **「开始第三轮」** | **v0.9.0（已发布并归档）** | 智能按需保活与可配温和提醒、深度检索与单手体验闭环、桌面便利性 + **`v0.5.0`–`v0.9.0` 双端统一发版** | [EXECUTION（已归档）](versions/v0.9.0/EXECUTION.md) · [PRD（已归档）](versions/v0.9.0/PRD.md) · [DESIGN（已归档）](versions/v0.9.0/DESIGN.md) |
 
 ---
 
 ## 3. 已归档版本文档（按版本隔离，只读参考）
 
 各版本 `PRD.md`、`DESIGN.md`、`EXECUTION.md` 均随对应版本归入只读历史，不回改历史规格与结论：
+
+- **v0.9.0（第三轮 · 智能按需保活与零震动分级提醒、跨目录全文检索与单手提效、日常断头路清零、Windows 开发者快捷打开/托盘通知/加密组网放行/OTA 二维码及 `v0.5.0`–`v0.9.0` 双端统一发版）**：[EXECUTION（已归档）](versions/v0.9.0/EXECUTION.md) · [PRD](versions/v0.9.0/PRD.md) · [DESIGN](versions/v0.9.0/DESIGN.md)
+- **v0.8.0（第二轮 · 原生 CLI 能力单源驱动与 SSE 实时提速、Codex 便携式 Diff 与内联 Diff、原子化文件传输与 6 目录缓存治理）**：[EXECUTION（已归档）](versions/v0.8.0/EXECUTION.md) · [PRD](versions/v0.8.0/PRD.md) · [DESIGN](versions/v0.8.0/DESIGN.md)
 
 - **v0.7.0（第一轮 · 死孤岛清仓、巨石模块拆解、四端统一可观测与防休眠/唤醒自愈、Manager 本机回环隔离、设置假开关修复与「自由对话」地基）**：[EXECUTION（已归档）](versions/v0.7.0/EXECUTION.md) · [PRD](versions/v0.7.0/PRD.md) · [DESIGN](versions/v0.7.0/DESIGN.md)
 - **v0.6.0（去 Web 化架构重整、Windows 五层模块化、Android 减负与 `feature/diff` 独立、多人零配置双通道网络与延迟监测、「5h 限流迷你续跑」小插件）**：[EXECUTION（已归档）](versions/v0.6.0/EXECUTION.md) · [PRD](versions/v0.6.0/PRD.md) · [DESIGN](versions/v0.6.0/DESIGN.md)

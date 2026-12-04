@@ -20,6 +20,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,8 +33,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -107,6 +113,22 @@ fun HomeScreen(
     val islandTarget by app.hapi.companion.feature.taskwatch.TaskWatchRuntime.target.collectAsState()
     val islandActive = islandEnabled && islandTarget != null
     val homeContext = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val homeScope = rememberCoroutineScope()
+
+    fun showUndoSnackbar(message: String, actionLabel: String?, onAction: (() -> Unit)?) {
+        homeScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = actionLabel,
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onAction?.invoke()
+            }
+        }
+    }
 
     val bestWatchCandidate = remember(sessions) {
         val visible = sessions.filter { it.metadata?.lifecycleState != "archived" && (it.hasConversationContent || it.active) }
@@ -120,6 +142,7 @@ fun HomeScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (!inDirectoryDetail) {
                 HomeTopBar(
@@ -238,7 +261,12 @@ fun HomeScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            connectionChrome?.let { GlobalConnectionBanner(it) }
+            connectionChrome?.let { chrome ->
+                GlobalConnectionBanner(
+                    chrome = chrome,
+                    onRetry = hubGraph?.let { hub -> { hub.reprobeNetworkAndReconnect() } },
+                )
+            }
             runnerSkewChrome?.let { RunnerSkewBanner(it) }
             if (unifiedMode && hubGraph != null) {
                 when (currentTab) {
@@ -247,6 +275,7 @@ fun HomeScreen(
                         searchQuery = homeSearchQuery,
                         onOpenSession = onOpenSession,
                         onWatchSession = { id -> watchSessionId = id },
+                        onShowSnackbar = ::showUndoSnackbar,
                         modifier = Modifier.fillMaxSize(),
                     )
                     HomeTab.Directories -> DirectoriesTab(
@@ -260,6 +289,7 @@ fun HomeScreen(
                             newWindowRequest = DirectoryCandidate(machineId, path, displayName, hostLabel)
                             showQuickNewWindow = true
                         },
+                        onShowSnackbar = ::showUndoSnackbar,
                         modifier = Modifier.fillMaxSize(),
                     )
                     HomeTab.Settings -> UnifiedSettingsTab(

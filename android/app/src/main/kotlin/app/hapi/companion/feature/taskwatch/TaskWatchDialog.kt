@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,9 @@ internal fun TaskWatchDialog(hubUrl: String, sessionId: String, taskId: String? 
     fun start() {
         try {
             TaskWatchService.start(context, hubUrl, sessionId, overlay, taskId)
+            if (overlay) {
+                Toast.makeText(context, "灵动岛已开启，切到后台自动浮现", Toast.LENGTH_SHORT).show()
+            }
             onDismiss()
         } catch (_: IllegalStateException) { error = R.string.watch_start_failed }
         catch (_: SecurityException) { error = R.string.watch_start_failed }

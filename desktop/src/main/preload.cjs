@@ -16,6 +16,9 @@ const ALLOWED_CHANNELS = [
     'sync-local-sessions',
     'set-theme',
     'open-folder',
+    'open-in-tool',
+    'ota-info',
+    'restart-runner',
     'copy-text',
     'apply',
     'save',
@@ -42,6 +45,14 @@ bridge.onLogBatch = listener => {
     };
     ipcRenderer.on('log-batch', wrapped);
     return () => ipcRenderer.removeListener('log-batch', wrapped);
+};
+bridge.onNavigatePage = listener => {
+    if (typeof listener !== 'function') return () => {};
+    const wrapped = (_event, page) => {
+        if (typeof page === 'string') listener(page);
+    };
+    ipcRenderer.on('navigate-page', wrapped);
+    return () => ipcRenderer.removeListener('navigate-page', wrapped);
 };
 
 contextBridge.exposeInMainWorld('workbench', Object.freeze(bridge));

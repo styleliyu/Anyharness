@@ -28,22 +28,48 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.protocol.pairing.BindLink
 
 /**
- * Manual fallback for `--relay`-less local hubs: hub URL + access token,
- * paste-friendly (plain single-line fields, no autocorrect/capitalization,
- * the token is not masked — it is a pairing code, not a password).
+ * Manual pairing screen (upgraded in v0.9.0 Stage 1 · FR-1.3):
+ * - Paste a complete `hapicompanion://bind?...` link into the first field to auto-fill
+ *   primary URL, access token, and optional private LAN URL in one step.
+ * - Or enter dual-channel addresses manually (public/primary URL + optional LAN URL).
  */
 @Composable
 fun ManualEntryScreen(
     state: PairingUiState,
-    onPair: (hubUrl: String, accessToken: String) -> Unit,
+    onPair: (hubUrl: String, accessToken: String, lanUrl: String?) -> Unit,
     onBack: () -> Unit,
     onDismissError: () -> Unit,
 ) {
     var hubUrl by rememberSaveable { mutableStateOf("") }
+    var lanUrl by rememberSaveable { mutableStateOf("") }
     var accessToken by rememberSaveable { mutableStateOf("") }
+    var parsedBindHint by rememberSaveable { mutableStateOf<String?>(null) }
     val validating = state is PairingUiState.Validating
+
+    fun applyInput(raw: String) {
+        val trimmed = raw.trim()
+        val parsed = if (trimmed.startsWith("hapicompanion://", ignoreCase = true)) {
+            BindLink.parse(trimmed)
+        } else {
+            null
+        }
+        if (parsed != null) {
+            hubUrl = parsed.hubUrl
+            accessToken = parsed.accessToken
+            lanUrl = parsed.lanUrl.orEmpty()
+            parsedBindHint = if (parsed.lanUrl != null) {
+                "已自动解析配对链接（含公网 + 局域网双地址）"
+            } else {
+                "已自动解析配对链接"
+            }
+        } else {
+            hubUrl = raw
+            parsedBindHint = null
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -65,13 +91,36 @@ fun ManualEntryScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             OutlinedTextField(
                 value = hubUrl,
-                onValueChange = { hubUrl = it },
-                label = { Text(stringResource(R.string.pairing_hub_url_label)) },
-                placeholder = { Text(stringResource(R.string.pairing_hub_url_placeholder)) },
+                onValueChange = ::applyInput,
+                label = { Text("主连接地址或完整配对链接") },
+                placeholder = { Text("https://... 或直接粘贴 hapicompanion://bind?...") },
+                singleLine = true,
+                enabled = !validating,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            parsedBindHint?.let { hint ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = lanUrl,
+                onValueChange = { lanUrl = it },
+                label = { Text("局域网直连地址（可选）") },
+                placeholder = { Text("http://192.168.x.x:3006（同 Wi-Fi 自动走极速直连）") },
                 singleLine = true,
                 enabled = !validating,
                 keyboardOptions = KeyboardOptions(
@@ -102,7 +151,7 @@ fun ManualEntryScreen(
             app.hapi.companion.feature.update.AppUpdatePanel(hubUrl)
 
             Button(
-                onClick = { onPair(hubUrl, accessToken) },
+                onClick = { onPair(hubUrl, accessToken, lanUrl.trim().takeIf { it.isNotEmpty() }) },
                 enabled = !validating && hubUrl.isNotBlank() && accessToken.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {

@@ -2,8 +2,8 @@
 
 - **文档角色**：`v0.9.0`（三轮演进第 3 轮 · 收官与统一发版）第一实现权威与阶段门禁
 - **触发口令**：用户说 **「开始第三轮」** 即直接从本文件首个非 `Done` 的 Stage 起步执行（先核验 `v0.8.0` 归档交接基线）。
-- **状态**：Ready · 待触发执行
-- **最近更新**：2026-12-03
+- **状态**：Archived · 只读（Stage 0–3 全部签收，v0.5.0–v0.9.0 双端统一打包与部署完成）
+- **最近更新**：2026-12-04
 - **渐进式披露铁律**：进入任一阶段前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（始终包含 `DESIGN.md#rl-all`）。
 
 ---
@@ -12,10 +12,10 @@
 
 | Stage | 阶段目标 | 必读切片 | 状态 |
 |---|---|---|---|
-| **Stage 0** | 智能按需全局保活服务、纯本地分级可配置温和提醒（默认无震动 + 快捷审批）与省电白名单引导 | [PRD#fr-stage0](PRD.md#fr-stage0) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage0](DESIGN.md#arch-stage0) | Ready |
-| **Stage 1** | 深度跨目录全文检索、单手遥控效率增强与日常体验断头路彻底清零 | [PRD#fr-stage1](PRD.md#fr-stage1) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage1](DESIGN.md#arch-stage1) | Pending |
-| **Stage 2** | Windows 桌面开发者快捷打开、原生托盘通知、可选加密组网网卡放行与 OTA 更新二维码 | [PRD#fr-stage2](PRD.md#fr-stage2) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2](DESIGN.md#arch-stage2) | Pending |
-| **Stage 3** | 合并 `v0.5.0`–`v0.9.0` 全仓回归验证、双端统一构建部署（同步桌面 + 产出 APK）与三轮收官归档 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Pending |
+| **Stage 0** | 智能按需全局保活服务、纯本地分级可配置温和提醒（默认无震动 + 快捷审批）与省电白名单引导 | [PRD#fr-stage0](PRD.md#fr-stage0) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage0](DESIGN.md#arch-stage0) | Done |
+| **Stage 1** | 深度跨目录全文检索、单手遥控效率增强与日常体验断头路彻底清零 | [PRD#fr-stage1](PRD.md#fr-stage1) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage1](DESIGN.md#arch-stage1) | Done |
+| **Stage 2** | Windows 桌面开发者快捷打开、原生托盘通知、可选加密组网网卡放行与 OTA 更新二维码 | [PRD#fr-stage2](PRD.md#fr-stage2) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2](DESIGN.md#arch-stage2) | Done |
+| **Stage 3** | 合并 `v0.5.0`–`v0.9.0` 全仓回归验证、双端统一构建部署（同步桌面 + 产出 APK）与三轮收官归档 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Done |
 
 ---
 
@@ -30,7 +30,7 @@
   - 单测覆盖：智能按需 15 分钟释放状态机、默认无震动策略、事件去重与前台静默、快捷审批路由；
   - 静态审查确认零高频 HTTP 轮询（`RL-3`）与零云端推送强依赖（`RL-4`），核验 `NFR-3.1` / `NFR-3.2`（切网重连 ≤ 1.5s、通知延迟 ≤ 1.0s、15 分钟释放与默认 0 震动）；
   - Android `:core:data` 与 `:app` 单测及编译全绿。
-- **Handoff Snapshot**：`（待完成填写）`
+- **Handoff Snapshot**：`2026-12-03 完成 Stage 0：SseEngine 新增 setBackgroundKeepAlive 支撑锁屏/后台切网秒重连（保留真实 visibility 上报）；EndpointRouter 补 reprobeNow，HubGraph 暴露 reprobeNetworkAndReconnect 与 sessionEndedEvents；PushHubAccess 优先复用活跃 HubGraph.session.api 走当前双通道路由；落地 KeepAlivePolicyController（默认 SMART_ON_DEMAND 闲置 15 分钟自动释放，可选 ALWAYS_ON）、NotificationPreferences（三类默认 BANNER_MUTED 零震动）、NotificationChannels 5 档语义组合渠道与系统渠道微调跳转、LocalAlertEngine（前台浏览目标会话静默 + 256 条 LRU 去重 + 审批/完成/异常检测）；重构 TaskWatchService 彻底去除孤立 HubGraph 共享 AppGraph.activeHubGraph 全局保活与灵动岛聚焦，PermissionActionWorker 审批成功后自动取消通知；设置页落地「02 · 灵动岛与保活」（含电池优化/通知/悬浮窗一键体检跳转）与「03 · 提醒与通知」。验证：:core:data:testDebugUnitTest（含 BackgroundKeepAliveAndRoutingTest）及 :app KeepAliveAndLocalAlertTest / TaskWatchRuntimeTest / HarnessPrefsRuntimeTest 全绿。`
 
 ---
 
@@ -45,7 +45,7 @@
   - Hub `/api/sessions/search` 命名空间隔离、查询耗时（`NFR-3.3` P95 ≤ 150ms）与摘录上限单测通过（`RL-2`）；
   - Android 归档闭环、剪贴板零覆写、快捷短语与全文检索合并单测通过；
   - `hub` 与 `android` 类型检查、编译及单测全绿。
-- **Handoff Snapshot**：`（待完成填写）`
+- **Handoff Snapshot**：`2026-12-03 完成 Stage 1：Hub 新增命名空间隔离的 GET /api/sessions/search（合并元数据与 FTS5 全文，摘录严格 <=160 字符并附 matchStart/matchEnd）与 POST /api/sessions/:id/unarchive；Android 协议/数据层补齐 SessionSearchHit/Response、searchSessions 与 unarchiveSession；落地 QuickPromptPrefs（设置「04 · 外观与排版」可编辑、聊天 + 菜单与灵动岛直发）、WorkbenchSearchMerger（首页下拉刷新、Agent/状态/未读/时间快筛、全部标已读、300ms 防抖全文合并高亮、批量清理与活跃归档确认+Undo+折叠已归档区）、目录详情内搜索、PendingApprovalCard 真实命令预览（复用 formatCommandPreview）与 1/N 计数；聊天页落地 TranscriptExporter（对话内搜索上/下跳转、跳回顶部、直达待审批、导出 .md）、SelectionQuoteContainer 零系统剪贴板覆写划词引用（RL-6）+ 一键复制整条 Markdown、AgentEventBlockView 可展开复制错误卡、ToolReader 固定底部审批栏、显性「插队发送 (Steer)」按钮与聊天内归档；修补 ManualEntryScreen 支持粘贴 hapicompanion://bind?... 与可选局域网地址并去 Web 化文案、ConnectionBanners 点击立即重探重连、TaskCapsule 坐标持久化/开启 Toast/斜杠空列表修复/Codex AllowForSession+Abort 与 CompactChatComposer Steer/队列/限流条。验证：Hub sessions.search.test.ts（2/2）与 hub tsc 0 error；Android :core:protocol:test 与 :app Stage1UxAndSearchTest / KeepAliveAndLocalAlertTest 全绿。`
 
 ---
 
@@ -59,7 +59,7 @@
   4. 桌面「设置 → 诊断与更新」呈现 Android OTA 更新二维码与版本摘要。
 - **Stage Exit Gate**：
   - `desktop` 单测（含加密组网网卡开关默认关闭校验）与 `node desktop/scripts/dev.cjs --hidden-test` 通过。
-- **Handoff Snapshot**：`（待完成填写）`
+- **Handoff Snapshot**：`2026-12-04 完成 Stage 2：desktop/src/config.cjs 新增 allowOverlayVpn（默认 false）与 desktopNotifications（默认 true）；lan-ingress.cjs 支持设置显式开启后放行 Tailscale/ZeroTier/WireGuard 加密组网网卡（含 100.64/10，默认严格拦截，RL-7）；ipc.cjs/preload.cjs 落地白名单受控 open-in-tool（vscode/antigravity/terminal，校验开放目录白名单、零未转义 shell 拼接）、restart-runner 与 ota-info（读取 ANYHARNESS_UPDATE_DIR 生成 /anyharness/update 二维码与版本摘要）；tray.cjs 支持单击/双击唤起、待批与运行态提示、高频右键菜单（显示二维码/复制连接地址/重启 Runner/防休眠/启停服务）与受控节流 Windows 原生 Toast 通知；workspaces.js/settings.js/index.html/renderer.js 补齐快捷打开/复制路径/展开全部会话、加密组网与原生通知开关及 OTA 二维码展示。验证：desktop 31/31 单测（含 allowOverlayVpn 默认关闭与显式放行测试）及 node desktop/scripts/dev.cjs --hidden-test 全部通过。`
 
 ---
 
@@ -79,4 +79,4 @@
   - `D:\Tools\AnyHarnessDesktop\AnyHarness.exe` 启动自检通过（核验 `NFR-3.4` 冷启 ≤ 2.5s / 托盘常驻 ≤ 180 MiB）且桌面快捷方式有效；
   - Android APK 产物存在且校验通过；
   - 本地 Git 工作区干净、无残留中间产物。
-- **Handoff Snapshot**：`（待完成填写）`
+- **Handoff Snapshot**：`2026-12-04 完成 Stage 3 并正式封版归档 v0.9.0（三轮收官）：同步升级 desktop/package.json 与 android/app/build.gradle.kts 至 0.9.0 (versionCode=9)；通过 cli/hub tsc --noEmit 0 错、Hub 核心单测（7/7）、Desktop 全部单测（31/31）及 Electron --hidden-test、Android :core:protocol:test / :core:data:testDebugUnitTest / :app Stage 0 & Stage 1 必要单测；成功构建 Android v0.9.0 APK（21.99 MB，SHA-256 958f0565...）与 Windows 桌面包（含 hapi.exe 与 updates/android.apk + manifest.json）；完成 Post-Round Delivery Routine：同步至 D:\Tools\AnyHarnessDesktop，刷新 Medium 完整性桌面快捷方式 C:\Users\11476\Desktop\AnyHarness.lnk，D:\Tools\AnyHarnessDesktop\AnyHarness.exe --hidden-test 自检退出码 0，彻底清理 desktop/.runtime、desktop/dist、cli/dist-exe 与临时构建目录；归档 v0.9.0 三件套只读并同步更新 README/ROADMAP/PRODUCT/AGENTS.md。`

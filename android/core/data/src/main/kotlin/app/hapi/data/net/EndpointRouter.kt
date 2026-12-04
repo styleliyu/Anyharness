@@ -115,6 +115,9 @@ class EndpointRouter(
         }
     }
 
+    /** Immediate network-change reprobe alias (DESIGN v0.9.0 Stage 0). */
+    suspend fun reprobeNow(isWifi: Boolean): EndpointRouteState = selectBestEndpoint(isWifi)
+
     /**
      * Evaluates and switches to the fastest reachable endpoint:
      * - On cellular (`!isWifi`) or when no LAN address exists: immediately pins [primaryUrl].

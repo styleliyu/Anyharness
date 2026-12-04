@@ -149,7 +149,14 @@ app.whenReady().then(async () => {
         }
     });
 
-    trayManager = new TrayManager({ app, controller, reveal });
+    const showPairing = () => {
+        reveal();
+        if (main && !main.isDestroyed() && main.webContents) {
+            try { main.webContents.send('navigate-page', 'connect'); } catch { /* ignore */ }
+        }
+    };
+
+    trayManager = new TrayManager({ app, controller, reveal, showPairing });
     registerIpcHandlers({
         app,
         getMainWindow: () => main,
@@ -169,7 +176,10 @@ app.whenReady().then(async () => {
     }
     if (fs.existsSync(backend)) {
         controller.start()
-            .catch(error => { controller.error = error.message; })
+            .catch(error => {
+                controller.error = error.message;
+                trayManager?.sendToast('hub:start-error', 'AnyHarness 启动异常', error?.message || '连接服务启动失败，请检查日志');
+            })
             .finally(() => trayManager.refresh());
     }
 }).catch(error => {

@@ -256,6 +256,13 @@
                                 </div>
                                 <button type="button" class="switch" role="switch" aria-checked="true" id="sw-lan"><span class="switch-thumb"></span></button>
                             </div>
+                            <div class="pref-row">
+                                <div>
+                                    <div class="pref-title">允许 Tailscale / ZeroTier / WireGuard 加密组网直连</div>
+                                    <div class="pref-sub">默认关闭仅识别物理局域网；开启后允许识别本机加密组网网卡 IPv4（含 100.64/10）</div>
+                                </div>
+                                <button type="button" class="switch" role="switch" aria-checked="false" id="sw-overlay-vpn"><span class="switch-thumb"></span></button>
+                            </div>
                             <div class="pref-row no-border">
                                 <div>
                                     <div class="pref-title">跨网公网通道</div>
@@ -344,6 +351,13 @@
                                 </div>
                                 <button type="button" class="switch" role="switch" aria-checked="true" id="sw-prevent-sleep"><span class="switch-thumb"></span></button>
                             </div>
+                            <div class="pref-row">
+                                <div>
+                                    <div class="pref-title">Windows 原生托盘提醒</div>
+                                    <div class="pref-sub">出现新的待审批请求、任务完成或服务异常时弹出系统通知</div>
+                                </div>
+                                <button type="button" class="switch" role="switch" aria-checked="true" id="sw-desktop-notifications"><span class="switch-thumb"></span></button>
+                            </div>
                             <div class="pref-row no-border">
                                 <div>
                                     <div class="pref-title">点击关闭主窗口时缩至系统托盘</div>
@@ -380,10 +394,23 @@
                         </div>
                     </article>
 
-                    <!-- 5. Logs & Local Maintenance -->
+                    <!-- 5. Logs, OTA Update & Local Maintenance -->
                     <article class="card setting-card">
-                        <div class="eyebrow-sm">DIAGNOSTICS &amp; MAINTENANCE</div>
-                        <h2 class="card-title">脱敏运行日志与数据维护</h2>
+                        <div class="eyebrow-sm">DIAGNOSTICS &amp; UPDATES</div>
+                        <h2 class="card-title">脱敏日志、Android OTA 更新与数据维护</h2>
+                        <div id="ota-update-box" style="margin-bottom: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; display: flex; gap: 14px; align-items: center;">
+                            <div id="ota-qr-wrap" class="hidden" style="flex-shrink: 0;">
+                                <img id="ota-qr-img" alt="Android OTA 更新二维码" style="width: 112px; height: 112px; border-radius: 8px; display: block;">
+                            </div>
+                            <div style="flex: 1; min-width: 0;">
+                                <div class="pref-title" id="ota-version-title">Android 配套安装包（OTA）</div>
+                                <div class="pref-sub" id="ota-version-sub">正在检测电脑端已构建的 Android 安装包…</div>
+                                <div class="btn-row" style="margin-top: 8px;">
+                                    <button type="button" class="btn btn-secondary btn-xs" id="ota-refresh-btn">刷新检测</button>
+                                    <button type="button" class="btn btn-secondary btn-xs hidden" id="ota-copy-url-btn">复制下载链接</button>
+                                </div>
+                            </div>
+                        </div>
                         <div class="btn-row">
                             <button type="button" class="btn btn-primary" id="export-diag-btn">一键复制脱敏诊断包</button>
                             <button type="button" class="btn btn-secondary" id="open-data-btn">打开本机数据目录 ↗</button>

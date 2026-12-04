@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +33,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -163,6 +169,10 @@ internal fun ChatScreen(
     var windowPopoverOpen by remember { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
+    var archiveConfirmOpen by remember { mutableStateOf(false) }
+    var chatSearchOpen by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
+    var chatSearchQuery by rememberSaveable(viewModel.sessionId) { mutableStateOf("") }
+    var chatSearchCursor by remember(viewModel.sessionId, chatSearchQuery) { mutableStateOf(0) }
     var watchDialogOpen by remember { mutableStateOf(false) }
     var projectTasksOpen by remember { mutableStateOf(false) }
     var resultsOpen by remember { mutableStateOf(false) }
@@ -177,7 +187,15 @@ internal fun ChatScreen(
     val editingQueue by viewModel.editingQueue.collectAsState()
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
     val appGraph = LocalAppGraph.current
+    val quickPrompts by appGraph.quickPrompts.collectAsState()
     val activeHubGraph by appGraph.activeHubGraph.collectAsState()
+    val chatSearchMatches = remember(state.blocks, chatSearchQuery, chatSearchOpen) {
+        if (!chatSearchOpen || chatSearchQuery.isBlank()) emptyList()
+        else TranscriptExporter.findMatchingBlockIndices(state.blocks, chatSearchQuery)
+    }
+    val pendingApprovalIndex = remember(state.blocks) {
+        TranscriptExporter.findFirstPendingApprovalIndex(state.blocks)
+    }
     val effectiveHub = hub ?: activeHubGraph
     val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     val watchTarget by TaskWatchRuntime.target.collectAsState()
@@ -320,6 +338,23 @@ internal fun ChatScreen(
         scope.launch { snackbarHostState.showSnackbar("已复制$label") }
     }
 
+    fun exportMarkdownTranscript() {
+        val markdown = TranscriptExporter.exportToMarkdown(
+            title = state.header.title,
+            flavor = state.flavor,
+            blocks = state.blocks,
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/markdown"
+            putExtra(Intent.EXTRA_SUBJECT, "${state.header.title}.md")
+            putExtra(Intent.EXTRA_TEXT, markdown)
+        }
+        val chooser = Intent.createChooser(shareIntent, "分享 / 导出对话 (.md)")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(chooser) }
+            .onFailure { copyToClipboard("对话 Markdown", markdown) }
+    }
+
     fun toggleWatchOnIsland(enabled: Boolean) {
         val active = activeHubGraph ?: return
         if (!enabled || !islandEnabled) {
@@ -331,6 +366,7 @@ internal fun ChatScreen(
         if (canOverlay && canNotify) {
             runCatching {
                 TaskWatchService.start(context, active.hubUrl, viewModel.sessionId, overlay = true, taskId = task?.taskId)
+                Toast.makeText(context, "灵动岛已开启，切到后台自动浮现", Toast.LENGTH_SHORT).show()
             }.onFailure {
                 watchDialogOpen = true
             }
@@ -404,6 +440,35 @@ internal fun ChatScreen(
                                 windowPopoverOpen = false
                                 onOpenFiles()
                             },
+                            onOpenChatSearch = {
+                                windowPopoverOpen = false
+                                showChangesTab = false
+                                chatSearchOpen = true
+                            },
+                            onJumpToTop = {
+                                windowPopoverOpen = false
+                                showChangesTab = false
+                                readingState.followsTail = false
+                                scope.launch { runCatching { transcriptList.animateScrollToItem(0) } }
+                            },
+                            onJumpToPendingApproval = pendingApprovalIndex?.let { idx ->
+                                {
+                                    windowPopoverOpen = false
+                                    showChangesTab = false
+                                    readingState.followsTail = false
+                                    scope.launch { runCatching { transcriptList.animateScrollToItem(idx) } }
+                                }
+                            },
+                            onExportMarkdown = {
+                                windowPopoverOpen = false
+                                exportMarkdownTranscript()
+                            },
+                            onArchive = if (effectiveHub != null && state.header.active) {
+                                {
+                                    windowPopoverOpen = false
+                                    archiveConfirmOpen = true
+                                }
+                            } else null,
                             onRename = {
                                 windowPopoverOpen = false
                                 renameDialogOpen = true
@@ -529,6 +594,11 @@ internal fun ChatScreen(
                             viewModel.onComposerChange(next, next.length, next.length)
                         },
                         onOpenCooldownResume = { cooldownDialogOpen = true },
+                        quickPrompts = quickPrompts,
+                        onSendQuickPrompt = { phrase ->
+                            viewModel.setComposerText(phrase)
+                            viewModel.sendMessage()
+                        },
                     )
                 }
             }
@@ -549,6 +619,72 @@ internal fun ChatScreen(
                     .padding(padding),
             ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                if (chatSearchOpen && !showChangesTab) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = chatSearchQuery,
+                                onValueChange = {
+                                    chatSearchQuery = it
+                                    chatSearchCursor = 0
+                                },
+                                singleLine = true,
+                                placeholder = { Text("搜索当前对话…", style = MaterialTheme.typography.bodySmall) },
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            val countText = if (chatSearchMatches.isEmpty()) "0/0"
+                            else "${(chatSearchCursor.coerceIn(0, chatSearchMatches.lastIndex)) + 1}/${chatSearchMatches.size}"
+                            Text(
+                                text = countText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            IconButton(
+                                enabled = chatSearchMatches.isNotEmpty(),
+                                onClick = {
+                                    val next = if (chatSearchCursor <= 0) chatSearchMatches.lastIndex else chatSearchCursor - 1
+                                    chatSearchCursor = next
+                                    readingState.followsTail = false
+                                    scope.launch { runCatching { transcriptList.animateScrollToItem(chatSearchMatches[next]) } }
+                                },
+                            ) {
+                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上一条匹配")
+                            }
+                            IconButton(
+                                enabled = chatSearchMatches.isNotEmpty(),
+                                onClick = {
+                                    val next = if (chatSearchCursor >= chatSearchMatches.lastIndex) 0 else chatSearchCursor + 1
+                                    chatSearchCursor = next
+                                    readingState.followsTail = false
+                                    scope.launch { runCatching { transcriptList.animateScrollToItem(chatSearchMatches[next]) } }
+                                },
+                            ) {
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下一条匹配")
+                            }
+                            IconButton(
+                                onClick = {
+                                    chatSearchOpen = false
+                                    chatSearchQuery = ""
+                                },
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "关闭搜索")
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                }
                 Box(modifier = Modifier.weight(1f)) {
                     if (showChangesTab && effectiveHub != null) {
                         SessionDiffPanel(
@@ -687,6 +823,35 @@ internal fun ChatScreen(
             }
         }
     }
+    if (archiveConfirmOpen && effectiveHub != null) {
+        AlertDialog(
+            onDismissRequest = { archiveConfirmOpen = false },
+            title = { Text("归档当前会话？") },
+            text = { Text("归档将停止当前会话并移入工作台「已归档」分区，可随时恢复或永久删除。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        archiveConfirmOpen = false
+                        scope.launch {
+                            runCatching {
+                                effectiveHub.sessionStore.archiveSession(viewModel.sessionId)
+                                runCatching { effectiveHub.sessionStore.refresh() }
+                            }.onSuccess {
+                                onBack()
+                            }.onFailure { failure ->
+                                snackbarHostState.showSnackbar(failure.message ?: "归档失败")
+                            }
+                        }
+                    },
+                ) {
+                    Text("确认归档", color = MaterialTheme.colorScheme.tertiary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { archiveConfirmOpen = false }) { Text("取消") }
+            },
+        )
+    }
     if (deleteDialogOpen) {
         DeleteSessionDialog(
             sessionTitle = state.header.title,
@@ -767,6 +932,11 @@ private fun WindowStatusPopover(
     onCopyPath: (String) -> Unit,
     onCopySessionId: (String) -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenChatSearch: () -> Unit,
+    onJumpToTop: () -> Unit,
+    onJumpToPendingApproval: (() -> Unit)?,
+    onExportMarkdown: () -> Unit,
+    onArchive: (() -> Unit)?,
     onRename: () -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
@@ -933,9 +1103,33 @@ private fun WindowStatusPopover(
             onClick = onOpenFiles,
         )
         DropdownMenuItem(
+            text = { Text("对话内搜索") },
+            onClick = onOpenChatSearch,
+        )
+        DropdownMenuItem(
+            text = { Text("跳回顶部") },
+            onClick = onJumpToTop,
+        )
+        if (onJumpToPendingApproval != null) {
+            DropdownMenuItem(
+                text = { Text("直达待审批", color = MaterialTheme.colorScheme.tertiary) },
+                onClick = onJumpToPendingApproval,
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("导出对话 (.md)") },
+            onClick = onExportMarkdown,
+        )
+        DropdownMenuItem(
             text = { Text(stringResource(R.string.sessions_action_rename)) },
             onClick = onRename,
         )
+        if (onArchive != null) {
+            DropdownMenuItem(
+                text = { Text("归档窗口") },
+                onClick = onArchive,
+            )
+        }
         if (!header.active) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.sessions_action_reopen)) },

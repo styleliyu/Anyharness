@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -35,6 +37,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -65,10 +68,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hapi.companion.BuildConfig
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.di.LocalAppGraph
+import app.hapi.companion.fcm.NotificationChannels
 import app.hapi.companion.feature.files.FilePreviewCache
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
+import app.hapi.companion.feature.taskwatch.KeepAlivePhase
 import app.hapi.companion.feature.taskwatch.TaskWatchService
 import app.hapi.companion.feature.update.AppUpdatePanel
 import app.hapi.data.net.EndpointChannel
@@ -110,6 +115,9 @@ internal fun UnifiedSettingsTab(
 
     val theme by graph.themePrefs.settings.collectAsState(initial = ThemeSettings())
     val language by graph.languagePrefs.language.collectAsState(initial = AppLanguage.SYSTEM)
+    val notifSettings by graph.notificationSettings.collectAsState()
+    val quickPrompts by graph.quickPrompts.collectAsState()
+    val keepAliveDecision by graph.keepAliveDecision.collectAsState()
     val endpointRouter = hubGraph?.session?.endpointRouter
     val routeState = endpointRouter?.state?.collectAsState()?.value
     val machines = hubGraph?.machineStore?.machines?.collectAsState()?.value.orEmpty()
@@ -120,16 +128,34 @@ internal fun UnifiedSettingsTab(
     val codeWrap by HarnessPrefsRuntime.codeWrapEnabled.collectAsState()
     val diffSoftWrap by HarnessPrefsRuntime.diffSoftWrapEnabled.collectAsState()
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var notificationsGranted by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    var batteryIgnored by remember {
+        mutableStateOf(
+            runCatching {
+                context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }.getOrDefault(false),
+        )
+    }
+    var editingAlertCategory by remember { mutableStateOf<AlertCategory?>(null) }
+    var showQuickPromptsEditor by remember { mutableStateOf(false) }
     var cacheSummary by remember { mutableStateOf(AppCacheInventory.Summary(emptyList())) }
     var cacheClearedHint by remember { mutableStateOf(false) }
     var diagCopiedHint by remember { mutableStateOf(false) }
     var showNetworkDiagnostics by remember { mutableStateOf(false) }
 
-    // Refresh overlay permission immediately when user returns from system settings (FR-2.4).
+    fun refreshSystemPermissions() {
+        overlayGranted = Settings.canDrawOverlays(context)
+        notificationsGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        batteryIgnored = runCatching {
+            context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+        }.getOrDefault(false)
+    }
+
+    // Refresh permissions immediately when user returns from system settings (FR-0.1 / FR-2.4).
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                overlayGranted = Settings.canDrawOverlays(context)
+                refreshSystemPermissions()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -138,7 +164,7 @@ internal fun UnifiedSettingsTab(
 
     LaunchedEffect(Unit) {
         HarnessPrefsRuntime.syncFrom(context)
-        overlayGranted = Settings.canDrawOverlays(context)
+        refreshSystemPermissions()
         cacheSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             AppCacheInventory.scan(context)
         }
@@ -333,11 +359,81 @@ internal fun UnifiedSettingsTab(
             }
         }
 
-        // 2. Dynamic Island Preferences
-        EditorialSettingsGroup(eyebrow = "02 · 灵动岛偏好") {
+        // 2. Dynamic Island & Smart On-Demand Keep-Alive (FR-0.1)
+        EditorialSettingsGroup(eyebrow = "02 · 灵动岛与保活") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val statusHint = when (keepAliveDecision.phase) {
+                    KeepAlivePhase.ACTIVE -> if (notifSettings.keepAliveMode == KeepAliveMode.ALWAYS_ON) "全天候保活运行中" else "活跃任务保活运行中"
+                    KeepAlivePhase.IDLE_GRACE -> "任务已闲置，15 分钟内无新动态将自动省电释放"
+                    KeepAlivePhase.STOPPED -> "当前无运行中任务，已自动休眠省电"
+                }
+                Text("后台保活策略", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(statusHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    KeepAliveMode.entries.forEach { mode ->
+                        val selected = notifSettings.keepAliveMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier.weight(1f).clickable {
+                                scope.launch { graph.notificationPreferences.setKeepAliveMode(mode) }
+                                AppDiagnosticsLog.record("INFO", "Settings", "keepAliveMode=${mode.storageKey}")
+                            },
+                        ) {
+                            Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = mode.labelZh,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = notifSettings.keepAliveMode.descZh,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            SettingsCardDivider()
+            EditorialActionRow(
+                title = "忽略电池优化（后台防杀）",
+                subtitle = if (batteryIgnored) "已加入系统省电白名单，锁屏与切网保活更稳定" else "建议设为无限制，避免国产 ROM 锁屏回收连接",
+                trailingText = if (batteryIgnored) "已就绪" else "去开启",
+                onClick = {
+                    val direct = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:${context.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(direct) }
+                        .onFailure { runCatching { context.startActivity(fallback) } }
+                },
+            )
+            SettingsCardDivider()
+            EditorialActionRow(
+                title = "系统通知权限",
+                subtitle = if (notificationsGranted) "已允许发送审批、完工与保活状态通知" else "未授权将无法收到锁屏审批与完工提醒",
+                trailingText = if (notificationsGranted) "已就绪" else "去开启",
+                onClick = {
+                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(intent) }
+                },
+            )
+            SettingsCardDivider()
             EditorialSwitchRow(
                 title = "启用灵动岛悬浮窗",
-                subtitle = "关闭后将立即撤下悬浮窗并隐藏顶栏与会话内快捷入口",
+                subtitle = "关闭后撤下悬浮窗入口（不影响后台保活与系统通知提醒）",
                 checked = islandEnabled,
                 onCheckedChange = { enabled ->
                     prefs.setIslandEnabled(enabled)
@@ -372,8 +468,32 @@ internal fun UnifiedSettingsTab(
             )
         }
 
-        // 3. Appearance & Typography
-        EditorialSettingsGroup(eyebrow = "03 · 外观与排版") {
+        // 3. Configurable Gentle Local Notifications (FR-0.2 / RL-4)
+        EditorialSettingsGroup(eyebrow = "03 · 提醒与通知") {
+            AlertCategory.entries.forEachIndexed { index, category ->
+                if (index > 0) SettingsCardDivider()
+                val currentStyle = notifSettings.styleFor(category)
+                EditorialActionRow(
+                    title = category.labelZh,
+                    subtitle = category.descZh,
+                    trailingText = currentStyle.labelZh,
+                    onClick = { editingAlertCategory = category },
+                )
+            }
+            SettingsCardDivider()
+            EditorialSwitchRow(
+                title = "通知栏快捷审批（允许 / 拒绝）",
+                subtitle = "收到工具审批通知时直接在通知栏展示快捷按钮，经活跃通道立即回传",
+                checked = notifSettings.quickApprovalActionsEnabled,
+                onCheckedChange = { enabled ->
+                    scope.launch { graph.notificationPreferences.setQuickApprovalActionsEnabled(enabled) }
+                    AppDiagnosticsLog.record("INFO", "Settings", "quickApprovalActions=$enabled")
+                },
+            )
+        }
+
+        // 4. Appearance & Typography
+        EditorialSettingsGroup(eyebrow = "04 · 外观与排版") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Claude Editorial 主题", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 val themeRows = listOf(
@@ -432,6 +552,13 @@ internal fun UnifiedSettingsTab(
                 },
             )
             SettingsCardDivider()
+            EditorialActionRow(
+                title = "单手快捷短语（${quickPrompts.size} 条）",
+                subtitle = quickPrompts.joinToString(" · "),
+                trailingText = "编辑",
+                onClick = { showQuickPromptsEditor = true },
+            )
+            SettingsCardDivider()
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("界面语言", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -470,8 +597,8 @@ internal fun UnifiedSettingsTab(
             }
         }
 
-        // 4. Token Usage, Local File Cache & Hub Storage
-        EditorialSettingsGroup(eyebrow = "04 · 用量、缓存与存储") {
+        // 5. Token Usage, Local File Cache & Hub Storage
+        EditorialSettingsGroup(eyebrow = "05 · 用量、缓存与存储") {
             EditorialActionRow(
                 title = "Token 用量",
                 subtitle = "按各代理（AGY / Codex / DSH）与模型统计 Token 消耗",
@@ -523,8 +650,8 @@ internal fun UnifiedSettingsTab(
             )
         }
 
-        // 5. Diagnostics, About & Companion App Update
-        EditorialSettingsGroup(eyebrow = "05 · 诊断与关于") {
+        // 6. Diagnostics, About & Companion App Update
+        EditorialSettingsGroup(eyebrow = "06 · 诊断与关于") {
             EditorialActionRow(
                 title = "复制脱敏诊断包",
                 subtitle = "导出网络通道、最近运行日志与崩溃堆栈（自动脱敏所有 Token 与密钥）",
@@ -591,6 +718,154 @@ internal fun UnifiedSettingsTab(
             onDismiss = { showNetworkDiagnostics = false },
         )
     }
+
+    editingAlertCategory?.let { category ->
+        val selectedStyle = notifSettings.styleFor(category)
+        AlertStylePickerDialog(
+            category = category,
+            selected = selectedStyle,
+            onSelect = { style ->
+                scope.launch { graph.notificationPreferences.setStyle(category, style) }
+                AppDiagnosticsLog.record("INFO", "Settings", "alertStyle:${category.name}=${style.storageKey}")
+                editingAlertCategory = null
+            },
+            onOpenSystemChannel = {
+                runCatching { context.startActivity(NotificationChannels.channelSettingsIntent(context, selectedStyle)) }
+            },
+            onDismiss = { editingAlertCategory = null },
+        )
+    }
+
+    if (showQuickPromptsEditor) {
+        QuickPromptsEditorDialog(
+            initial = quickPrompts,
+            onSave = { updated ->
+                scope.launch { graph.quickPromptPrefs.savePrompts(updated) }
+                showQuickPromptsEditor = false
+            },
+            onReset = {
+                scope.launch { graph.quickPromptPrefs.resetDefaults() }
+                showQuickPromptsEditor = false
+            },
+            onDismiss = { showQuickPromptsEditor = false },
+        )
+    }
+}
+
+@Composable
+private fun QuickPromptsEditorDialog(
+    initial: List<String>,
+    onSave: (List<String>) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draftText by remember(initial) { mutableStateOf(initial.joinToString("\n")) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑单手快捷短语", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "每行一条（最多 ${QuickPromptPrefs.MAX_PROMPTS} 条），将在聊天输入框「＋」菜单与灵动岛展开态中一键发送。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = draftText,
+                    onValueChange = { draftText = it },
+                    minLines = 4,
+                    maxLines = 7,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(QuickPromptPrefs.DEFAULT_PROMPTS.joinToString("\n")) },
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val lines = draftText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                    onSave(lines)
+                },
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onReset) { Text("恢复默认") }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun AlertStylePickerDialog(
+    category: AlertCategory,
+    selected: AlertStyle,
+    onSelect: (AlertStyle) -> Unit,
+    onOpenSystemChannel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "${category.labelZh} · 提醒样式",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "纯本地事件流驱动，默认不震动；切换后立即生效。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AlertStyle.entries.forEach { style ->
+                    val isCurrent = style == selected
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCurrent) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth().clickable { onSelect(style) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = style.labelZh,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isCurrent) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (isCurrent) {
+                                Text(
+                                    text = "当前",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onOpenSystemChannel) { Text("系统通道微调") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
 }
 
 @Composable

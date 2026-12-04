@@ -19,8 +19,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -29,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +84,7 @@ internal fun DirectoriesTab(
     onOpenSession: (String) -> Unit,
     onWatchSession: (String) -> Unit,
     onNewWindowInDirectory: (machineId: String, path: String, displayName: String) -> Unit,
+    onShowSnackbar: (message: String, actionLabel: String?, onAction: (() -> Unit)?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val state by hub.projectStore.state.collectAsState()
@@ -96,6 +101,23 @@ internal fun DirectoriesTab(
     var actionError by remember { mutableStateOf<String?>(null) }
     var importingOperationId by rememberSaveable(hub.hubUrl) { mutableStateOf<String?>(null) }
     var showStoppedHistory by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf(false) }
+    var detailSearchExpanded by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf(false) }
+    var detailSearchQuery by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf("") }
+    var confirmArchiveRow by remember { mutableStateOf<SessionSummary?>(null) }
+    var confirmDeleteRow by remember { mutableStateOf<SessionSummary?>(null) }
+
+    fun archiveWithUndo(row: SessionSummary) {
+        scope.launch {
+            runCatching { hub.sessionStore.archiveSession(row.id) }
+                .onSuccess {
+                    runCatching { hub.sessionStore.refresh() }
+                    onShowSnackbar("已归档「${sessionShortTitle(row)}」", "撤销") {
+                        scope.launch { runCatching { hub.sessionStore.unarchiveSession(row.id) } }
+                    }
+                }
+                .onFailure { actionError = it.message }
+        }
+    }
 
     val offline = machines.isNotEmpty() && machines.none { it.active }
 
@@ -310,10 +332,14 @@ internal fun DirectoriesTab(
             }
         } else {
             val allDirSessions = sessionsByDir[selectedDir.key].orEmpty()
-            val q = searchQuery.trim()
+            val q = (if (detailSearchExpanded) detailSearchQuery else searchQuery).trim()
             val matchingSessions = remember(allDirSessions, q) {
                 if (q.isEmpty()) allDirSessions
-                else allDirSessions.filter { sessionShortTitle(it).contains(q, ignoreCase = true) }
+                else allDirSessions.filter {
+                    sessionShortTitle(it).contains(q, ignoreCase = true) ||
+                        agentDisplayName(it.metadata?.flavor).contains(q, ignoreCase = true) ||
+                        it.metadata?.summary?.text?.contains(q, ignoreCase = true) == true
+                }
             }
             val currentSessions = remember(matchingSessions) {
                 matchingSessions.filter {
@@ -368,6 +394,21 @@ internal fun DirectoriesTab(
                             overflow = TextOverflow.MiddleEllipsis,
                         )
                     }
+                    IconButton(
+                        onClick = {
+                            if (detailSearchExpanded) {
+                                detailSearchExpanded = false
+                                detailSearchQuery = ""
+                            } else {
+                                detailSearchExpanded = true
+                            }
+                        },
+                    ) {
+                        Icon(
+                            if (detailSearchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "搜索目录内会话",
+                        )
+                    }
                     if (selectedDir.machineId.isNotBlank() && selectedDir.path.isNotBlank()) {
                         Button(
                             onClick = { onNewWindowInDirectory(selectedDir.machineId, selectedDir.path, selectedDir.displayName) },
@@ -387,6 +428,17 @@ internal fun DirectoriesTab(
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            if (detailSearchExpanded) {
+                OutlinedTextField(
+                    value = detailSearchQuery,
+                    onValueChange = { detailSearchQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("在「${selectedDir.displayName}」内搜索会话…", style = MaterialTheme.typography.bodySmall) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -442,12 +494,10 @@ internal fun DirectoriesTab(
                                         .onFailure { actionError = it.message }
                                 }
                             },
-                            onArchive = {
-                                scope.launch {
-                                    runCatching { hub.sessionStore.archiveSession(row.id) }
-                                        .onFailure { actionError = it.message }
-                                }
-                            },
+                            onArchive = if (row.active) {
+                                { confirmArchiveRow = row }
+                            } else null,
+                            onDelete = if (!row.active) { { confirmDeleteRow = row } } else null,
                         )
                     }
                 }
@@ -497,18 +547,60 @@ internal fun DirectoriesTab(
                                             .onFailure { actionError = it.message }
                                     }
                                 },
-                                onArchive = {
-                                    scope.launch {
-                                        runCatching { hub.sessionStore.archiveSession(row.id) }
-                                            .onFailure { actionError = it.message }
-                                    }
-                                },
+                                onArchive = null,
+                                onDelete = { confirmDeleteRow = row },
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    confirmArchiveRow?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmArchiveRow = null },
+            title = { Text("归档正在运行的会话？") },
+            text = { Text("将停止「${sessionShortTitle(target)}」并移入工作台底部的「已归档」分区。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmArchiveRow = null
+                        archiveWithUndo(target)
+                    },
+                ) {
+                    Text("确认归档", color = MaterialTheme.colorScheme.tertiary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmArchiveRow = null }) { Text("取消") }
+            },
+        )
+    }
+
+    confirmDeleteRow?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteRow = null },
+            title = { Text("永久删除该会话？") },
+            text = { Text("将永久删除「${sessionShortTitle(target)}」，删除后不可恢复。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteRow = null
+                        scope.launch {
+                            runCatching { hub.sessionStore.deleteSession(target.id) }
+                                .onSuccess { onShowSnackbar("已永久删除「${sessionShortTitle(target)}」", null, null) }
+                                .onFailure { actionError = it.message }
+                        }
+                    },
+                ) {
+                    Text("永久删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteRow = null }) { Text("取消") }
+            },
+        )
     }
 }
 

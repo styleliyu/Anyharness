@@ -1261,6 +1261,18 @@ export class SyncEngine {
         return await this.sessionLifecycleService.archiveSession(sessionId)
     }
 
+    async unarchiveSession(sessionId: string): Promise<void> {
+        const updated = this.sessionCache.markSessionUnarchivedFromHub(sessionId)
+        if (updated) {
+            this.handleRealtimeEvent({
+                type: 'session-updated',
+                sessionId: updated.id,
+                data: updated,
+                namespace: updated.namespace
+            })
+        }
+    }
+
     /**
      * Broadcast versioned session metadata to CLI sockets in `session:<id>`.
      * Mirrors the shape used by update-metadata handlers so ApiSessionClient

@@ -59,6 +59,9 @@ interface SessionListStore {
     /** `POST /sessions/:id/archive`, optimistic removal. */
     suspend fun archiveSession(sessionId: String)
 
+    /** `POST /sessions/:id/unarchive`, restores an archived session into visible history. */
+    suspend fun unarchiveSession(sessionId: String) {}
+
     /** `PATCH /sessions/:id` rename, optimistic `metadata.name`; rolls forward on failure. */
     suspend fun renameSession(sessionId: String, name: String)
 
@@ -303,6 +306,25 @@ class SessionStore(
                     else sortSessionSummaries(list + removed)
                 }
             }
+            throw error
+        }
+    }
+
+    override suspend fun unarchiveSession(sessionId: String) {
+        updateSummaries { list ->
+            val index = list.indexOfFirst { it.id == sessionId }
+            if (index < 0) return@updateSummaries list
+            val current = list[index]
+            val meta = current.metadata ?: return@updateSummaries list
+            list.toMutableList().also {
+                it[index] = current.copy(metadata = meta.copy(lifecycleState = null))
+            }
+        }
+        try {
+            api.unarchiveSession(sessionId)
+            refresh()
+        } catch (error: Exception) {
+            runCatching { refresh() }
             throw error
         }
     }
