@@ -21,7 +21,9 @@ import app.hapi.companion.fcm.PushNotifications
 import app.hapi.companion.feature.settings.ThemeMode
 import app.hapi.companion.feature.settings.ThemeSettings
 import app.hapi.companion.feature.share.parseSharedIntent
+import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.push.PushBinding
+import app.hapi.companion.ui.markdown.LocalCodeWrapEnabled
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.pairing.BindLink
 import kotlinx.coroutines.Job
@@ -82,6 +84,7 @@ class MainActivity : AppCompatActivity() {
             // Follow-system default renders for the first frames while the
             // DataStore read completes; the persisted choice then applies.
             val theme by appGraph.themePrefs.settings.collectAsState(initial = ThemeSettings())
+            val codeWrapEnabled by HarnessPrefsRuntime.codeWrapEnabled.collectAsState()
             HapiTheme(
                 darkTheme = when (theme.mode) {
                     ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -92,7 +95,10 @@ class MainActivity : AppCompatActivity() {
                 oled = theme.mode == ThemeMode.OLED,
                 preset = theme.preset,
             ) {
-                CompositionLocalProvider(LocalAppGraph provides appGraph) {
+                CompositionLocalProvider(
+                    LocalAppGraph provides appGraph,
+                    LocalCodeWrapEnabled provides codeWrapEnabled,
+                ) {
                     HapiNavigation()
                 }
             }

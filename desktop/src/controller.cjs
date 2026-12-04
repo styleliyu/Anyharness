@@ -3,6 +3,8 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { readJson, loadConfig, validateConfig, writeJson, ensureToken, buildEnvironment } = require('./config.cjs');
 const { sleep, redactLogLine, spawnManagedProcess } = require('./runtime/process-runner.cjs');
+const { LogRing } = require('./runtime/log-ring.cjs');
+const { PowerGuard } = require('./runtime/power-guard.cjs');
 const { HubClient } = require('./runtime/hub-client.cjs');
 const { HubSupervisor, freePort } = require('./runtime/hub-supervisor.cjs');
 const { RunnerSupervisor, sameRoots } = require('./runtime/runner-supervisor.cjs');
@@ -23,6 +25,8 @@ class Controller {
         this.backend = backend;
         this.config = loadConfig(home, pruned);
         this.managerToken = randomBytes(32).toString('hex');
+        this.managerPort = null;
+        this.managerOrigin = '';
         this.origin = '';
         this.publicUrl = '';
         this.token = ensureToken(home);
@@ -38,14 +42,24 @@ class Controller {
         this._readinessCache = null;
         this._readinessPromise = null;
 
+        this.logRing = new LogRing({
+            maxEntries: 1000,
+            batchIntervalMs: 150,
+            getSecrets: () => [this.token, this.managerToken, this.config?.cloudflaredToken]
+        });
+        this.powerGuard = new PowerGuard({
+            log: entry => this.log(entry)
+        });
+
         this.hubClient = new HubClient({
             getOrigin: () => this.origin,
+            getManagerOrigin: () => this.managerOrigin,
             getManagerToken: () => this.managerToken,
             getJwt: () => this.jwt,
             setJwt: token => { this.jwt = token; }
         });
         this.ingress = new IngressManager({
-            log: line => this.log(line),
+            log: line => this.log({ source: 'tunnel', text: line }),
             onPublicUrlChange: url => {
                 this.publicUrl = url || '';
                 if (this.phase === 'running' && this.publicUrl) {
@@ -90,16 +104,115 @@ class Controller {
     get endpointProbe() { return this.health.remoteProbe; }
     set endpointProbe(val) { this.health.remoteProbe = val; }
 
-    log(line) {
-        const clean = redactLogLine(line, [this.token, this.managerToken, this.config?.cloudflaredToken]);
-        this.logs.push(clean);
+    log(line, meta = {}) {
+        const entry = this.logRing.push(line, meta);
+        if (!entry) return;
+        this.logs.push(entry.text);
         if (this.logs.length > 160) this.logs.shift();
     }
 
+    attachElectronPower({ powerSaveBlocker, powerMonitor } = {}) {
+        if (powerSaveBlocker) {
+            this.powerGuard.powerSaveBlocker = powerSaveBlocker;
+        }
+        if (powerMonitor) {
+            this.powerGuard.attachPowerMonitor(powerMonitor, () => this.handleSystemResume());
+        }
+    }
+
+    updatePowerGuard(activeSessions) {
+        return this.powerGuard.update({
+            activeSessions,
+            preventSleep: this.config.preventSleep !== false
+        });
+    }
+
+    async handleSystemResume() {
+        if (this.phase !== 'running') return;
+        this.ingress.lan.refresh({ port: this.port, enabled: this.config.lanEnabled !== false });
+        const hubOk = await this.hubClient.checkHealth(1500);
+        if (!hubOk && !this.hubSupervisor.isAlive()) {
+            this.triggerHubCrashRecovery(-1);
+        } else if (hubOk && !this.runnerSupervisor.isAlive() && !this.reloadingRunner) {
+            this.triggerRunnerCrashRecovery(-1);
+        }
+        await this.probeAllChannels().catch(() => {});
+    }
+
+    triggerHubCrashRecovery(code) {
+        const scheduled = this.hubSupervisor.scheduleAutoRestart(
+            async attempt => {
+                if (this.phase === 'stopped' || this.phase === 'stopping' || this.busy) return;
+                this.log({ source: 'hub', level: 'warn', text: `正在执行 Hub 第 ${attempt} 次自动自愈拉起…` });
+                try {
+                    await this.hubSupervisor.start({ useRelay: this.ingress.shouldUseHubRelay(this.config) });
+                    await this.hubClient.authenticateManager();
+                    if (!this.runnerSupervisor.isAlive()) {
+                        await this.runnerSupervisor.start(this.workspaceService.runnerWorkspaceRoots(this.config));
+                    }
+                    this.error = '';
+                    this.phase = 'running';
+                    this.log({ source: 'hub', level: 'info', text: 'Hub 崩溃自愈成功，已恢复在线。' });
+                } catch (err) {
+                    this.log({ source: 'hub', level: 'error', text: `Hub 第 ${attempt} 次自愈失败：${err?.message || err}` });
+                    this.triggerHubCrashRecovery(-1);
+                }
+            },
+            max => {
+                this.error = `Hub 连续崩溃 ${max} 次（退出码 ${code}），已停止自动拉起，请查看日志后手动重启`;
+                this.phase = 'error';
+                this.log({ source: 'hub', level: 'error', text: this.error });
+            }
+        );
+        if (scheduled) {
+            this.log({
+                source: 'hub',
+                level: 'warn',
+                text: `Hub 意外退出 (${code})，将在 ${Math.round(scheduled.delayMs / 1000)}s 后进行第 ${scheduled.attempt} 次自动拉起`
+            });
+        }
+    }
+
+    triggerRunnerCrashRecovery(code) {
+        const scheduled = this.runnerSupervisor.scheduleAutoRestart(
+            async attempt => {
+                if (this.phase === 'stopped' || this.phase === 'stopping' || this.busy || !this.hubSupervisor.isAlive()) return;
+                this.log({ source: 'runner', level: 'warn', text: `正在执行 Runner 第 ${attempt} 次自动自愈拉起…` });
+                try {
+                    await this.runnerSupervisor.start(this.workspaceService.runnerWorkspaceRoots(this.config));
+                    this.error = '';
+                    this.phase = 'running';
+                    this.log({ source: 'runner', level: 'info', text: 'Runner 崩溃自愈成功，已恢复工作区托管。' });
+                } catch (err) {
+                    this.log({ source: 'runner', level: 'error', text: `Runner 第 ${attempt} 次自愈失败：${err?.message || err}` });
+                    this.triggerRunnerCrashRecovery(-1);
+                }
+            },
+            max => {
+                this.error = `Runner 连续崩溃 ${max} 次（退出码 ${code}），已停止自动拉起，请查看日志后手动重启`;
+                this.phase = 'error';
+                this.log({ source: 'runner', level: 'error', text: this.error });
+            }
+        );
+        if (scheduled) {
+            this.log({
+                source: 'runner',
+                level: 'warn',
+                text: `Runner 意外退出 (${code})，将在 ${Math.round(scheduled.delayMs / 1000)}s 后进行第 ${scheduled.attempt} 次自动拉起`
+            });
+        }
+    }
+
     child(args) {
+        const role = args[0] === 'hub' ? 'hub' : args[0] === 'runner' ? 'runner' : 'desktop';
         const environment = { ...this.environment };
-        if (args[0] === 'hub') environment.HAPI_MANAGER_TOKEN = this.managerToken;
-        else delete environment.HAPI_MANAGER_TOKEN;
+        if (role === 'hub') {
+            environment.HAPI_MANAGER_TOKEN = this.managerToken;
+            if (this.managerPort) environment.HAPI_MANAGER_PORT = String(this.managerPort);
+        } else {
+            delete environment.HAPI_MANAGER_TOKEN;
+            delete environment.HAPI_MANAGER_PORT;
+        }
         const proc = spawnManagedProcess({
             command: this.backend,
             args,
@@ -108,17 +221,30 @@ class Controller {
             onLine: line => {
                 const relayUrl = this.ingress.acceptHubLogLine(line);
                 if (relayUrl) this.publicUrl = relayUrl;
-                if (line.trim() && !/^[\s█▀▄]+$/.test(line)) this.log(line);
+                if (line.trim() && !/^[\s█▀▄]+$/.test(line)) this.log({ source: role, text: line });
             },
             onError: error => {
                 this.error = error.message;
                 this.phase = 'error';
+                this.log({ source: role, level: 'error', text: `进程错误：${error.message}` });
             },
             onExit: code => {
-                if ((proc === this.hub || proc === this.runner) && !['stopping', 'stopped'].includes(this.phase)) {
-                    this.error = `${proc === this.hub ? 'Hub' : 'Runner'} 已退出 (${code})；请查看日志后重新启动`;
-                    this.phase = 'error';
+                if (['stopping', 'stopped'].includes(this.phase)) return;
+                if (proc === this.hub) {
                     this.publicUrl = '';
+                    if (this.phase === 'running') {
+                        this.triggerHubCrashRecovery(code);
+                    } else {
+                        this.error = `Hub 已退出 (${code})；请查看日志后重新启动`;
+                        this.phase = 'error';
+                    }
+                } else if (proc === this.runner && !this.reloadingRunner) {
+                    if (this.phase === 'running') {
+                        this.triggerRunnerCrashRecovery(code);
+                    } else {
+                        this.error = `Runner 已退出 (${code})；请查看日志后重新启动`;
+                        this.phase = 'error';
+                    }
                 }
             }
         });
@@ -155,6 +281,8 @@ class Controller {
             this.port = port;
             writeJson(path.join(this.home, 'connection.json'), { port });
             this.origin = `http://127.0.0.1:${port}`;
+            this.managerPort = await freePort();
+            this.managerOrigin = `http://127.0.0.1:${this.managerPort}`;
             this.invalidateCaches({ agents: true, workspaces: true, readiness: true });
 
             const discovered = await this.discoverAsync();
@@ -173,12 +301,13 @@ class Controller {
 
             this.environment = buildEnvironment(this.home, this.config, this.token, port);
             this.environment.ANYHARNESS_UPDATE_DIR = path.join(this.resources, 'updates');
+            this.environment.ANYHARNESS_SCRATCH_DIR = this.workspaceService.ensureScratchDirectory();
             this.ingress.configureForStart(this.config, port);
 
             await this.hubSupervisor.start({ useRelay: this.ingress.shouldUseHubRelay(this.config) });
             await this.ingress.startAuxiliary(this.config, port, this.home);
             await this.hubClient.authenticateManager();
-            await this.runnerSupervisor.start(this.config.workspaceRoots);
+            await this.runnerSupervisor.start(this.workspaceService.runnerWorkspaceRoots(this.config));
 
             if (!this.config.projectMigrationComplete) {
                 const migration = this.config.projects.length ? await this.workspaceService.importProjects(this.config.projects) : { items: [] };
@@ -195,6 +324,7 @@ class Controller {
             const resolvedPublic = this.ingress.getPublicUrl(this.config);
             if (resolvedPublic) this.publicUrl = resolvedPublic;
             this.phase = 'running';
+            this.health.startHeartbeat(30_000);
             void this.syncLocalSessions().catch(() => {});
             void this.probeAllChannels().catch(() => {});
         } catch (error) {
@@ -210,12 +340,15 @@ class Controller {
     async stopProcesses() {
         this.phase = 'stopping';
         this.publicUrl = '';
+        this.powerGuard.releaseNow();
         this.health.reset();
         await this.ingress.stop();
         await this.runnerSupervisor.stop();
         await this.hubSupervisor.stop();
         this.phase = 'stopped';
         this.jwt = '';
+        this.managerPort = null;
+        this.managerOrigin = '';
         this.invalidateCaches({ readiness: true });
     }
 
@@ -337,8 +470,10 @@ class Controller {
         const applied = await this.apply(nextConfig);
         this.invalidateCaches({ workspaces: true, readiness: true });
         if (this.phase === 'running' && this.jwt && this.machineId) {
-            if (visible && norm) {
-                try { await this.importProjects([norm.path]); } catch { /* non-fatal */ }
+            try {
+                await this.workspaceService.syncProjectVisibility(canonicalPath, visible);
+            } catch (err) {
+                this.log({ source: 'desktop', level: 'warn', text: `同步目录可见性到 Hub 失败：${err?.message || err}` });
             }
             try { await this.syncLocalSessions(); } catch { /* non-fatal */ }
         }
@@ -393,9 +528,10 @@ class Controller {
             writeJson(path.join(this.home, 'desktop.json'), this.config);
             this.environment = buildEnvironment(this.home, this.config, this.token, this.port);
             this.environment.ANYHARNESS_UPDATE_DIR = path.join(this.resources, 'updates');
+            this.environment.ANYHARNESS_SCRATCH_DIR = this.workspaceService.ensureScratchDirectory();
             this.log('工作区或 CLI 配置已更新，正在平滑重载 Runner（Hub 保持在线不断连）...');
             await this.runnerSupervisor.stop();
-            await this.runnerSupervisor.start(this.config.workspaceRoots);
+            await this.runnerSupervisor.start(this.workspaceService.runnerWorkspaceRoots(this.config));
             this.log('Runner 平滑重载完成，新目录与环境已生效。');
         } catch (error) {
             this.error = error.message;
@@ -429,6 +565,7 @@ class Controller {
         }
         this.config = config;
         writeJson(path.join(this.home, 'desktop.json'), this.config);
+        this.updatePowerGuard(this.powerGuard.activeSessions);
         this.invalidateCaches({ readiness: true });
         return { reloaded: 'saved', hubPid: this.hubSupervisor.pid };
     }
@@ -459,8 +596,9 @@ class Controller {
                 this.projects(),
                 this.api('/api/sessions?limit=50')
             ]);
+            const expectedRunnerRoots = this.workspaceService.runnerWorkspaceRoots(this.config);
             result.runner = machines.status === 'fulfilled' && machines.value.machines.some(machine =>
-                machine.id === this.machineId && machine.active && sameRoots(machine.metadata?.workspaceRoots, this.config.workspaceRoots));
+                machine.id === this.machineId && machine.active && sameRoots(machine.metadata?.workspaceRoots, expectedRunnerRoots));
             if (devices.status === 'fulfilled') result.paired = devices.value.items.filter(device => !device.revoked_at).length;
             if (projects.status === 'fulfilled' && !projects.value.offline) {
                 result.projects = projects.value.items.length;
@@ -470,6 +608,7 @@ class Controller {
                 const list = sessions.value.sessions;
                 result.activeSessions = list.filter(s => s.active).length;
                 result.pendingApprovals = list.reduce((sum, s) => sum + Object.keys(s.agentState?.requests ?? {}).length, 0);
+                this.updatePowerGuard(result.activeSessions);
             }
             this._readinessCache = { ts: Date.now(), data: result };
             return result;
@@ -519,10 +658,39 @@ class Controller {
             ingress: this.ingress.snapshot(this.config),
             startedAt: this.startedAt,
             home: this.home,
+            scratchDir: this.workspaceService.getScratchDirectory(),
             reloadingRunner: this.reloadingRunner,
             hubAlive: this.hubSupervisor.isAlive(),
-            logs: this.logs.slice(-80)
+            powerGuard: this.powerGuard.status(),
+            heartbeat: this.health.heartbeatStats(),
+            logs: this.logs.slice(-80),
+            structuredLogs: this.logRing.query({ limit: 300 })
         };
+    }
+
+    async renameDevice(id, name) {
+        if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) throw new Error('设备身份无效');
+        const clean = String(name ?? '').trim();
+        if (!clean) throw new Error('设备名称不能为空');
+        return this.api(`/api/access-devices/${encodeURIComponent(id)}`, { name: clean }, 'PATCH');
+    }
+
+    async buildDiagnosticBundle(appVersion = '') {
+        let hubDiag = this.health.heartbeatStats().hubDiagnostics;
+        if (!hubDiag && this.phase === 'running' && this.jwt) {
+            try { hubDiag = await this.api('/api/diagnostics'); } catch { hubDiag = null; }
+        }
+        return this.logRing.exportRedactedBundle({
+            appVersion,
+            platform: process.platform,
+            arch: process.arch,
+            phase: this.phase,
+            port: this.port ?? null,
+            networkHealth: this.health.networkSummary(),
+            heartbeat: this.health.heartbeatStats(),
+            powerGuard: this.powerGuard.status(),
+            hubDiagnostics: hubDiag
+        });
     }
 
     async rotatePairing() {

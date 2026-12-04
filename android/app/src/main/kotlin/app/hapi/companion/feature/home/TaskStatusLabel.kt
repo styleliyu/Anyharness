@@ -93,25 +93,34 @@ internal fun sessionShortTitle(session: SessionSummary): String =
         ?: sessionDirectoryName(session)
         ?: session.id.take(8)
 
-internal fun sessionDirectoryPath(session: SessionSummary): String? =
-    session.metadata?.worktree?.basePath?.takeIf { it.isNotBlank() }
-        ?: session.metadata?.path?.takeIf { it.isNotBlank() }
+internal fun sessionDirectoryPath(session: SessionSummary): String? {
+    val raw = session.metadata?.worktree?.basePath?.trim()?.takeIf { it.isNotEmpty() }
+        ?: session.metadata?.path?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    return raw
+}
 
-internal fun sessionDirectoryName(session: SessionSummary): String? =
-    sessionDirectoryPath(session)
-        ?.trimEnd('/', '\\')
-        ?.substringAfterLast('/')
-        ?.substringAfterLast('\\')
-        ?.takeIf { it.isNotBlank() }
+internal fun sessionDirectoryName(session: SessionSummary): String? {
+    if (session.metadata?.workspaceKind.equals("scratch", ignoreCase = true)) {
+        return SCRATCH_DIRECTORY_TITLE
+    }
+    val raw = sessionDirectoryPath(session) ?: return null
+    val norm = normalizeDirectoryPath(raw)
+    if (norm.isEmpty()) return null
+    if (norm == "/" || (norm.length == 3 && norm[1] == ':' && norm[2] == '/')) return norm
+    return norm.substringAfterLast('/').takeIf { it.isNotBlank() }
+}
 
 internal fun isPathWithinDirectory(candidatePath: String, rootPath: String): Boolean {
-    val normCandidate = candidatePath.replace('\\', '/').trimEnd('/')
-    val normRoot = rootPath.replace('\\', '/').trimEnd('/')
+    val normCandidate = normalizeDirectoryPath(candidatePath)
+    val normRoot = normalizeDirectoryPath(rootPath)
     if (normRoot.isEmpty() || normCandidate.isEmpty()) return false
-    val windows = normRoot.length >= 2 && normRoot[1] == ':' || normCandidate.length >= 2 && normCandidate[1] == ':'
+    val windows = (normRoot.length >= 2 && normRoot[1] == ':') || (normCandidate.length >= 2 && normCandidate[1] == ':')
     val left = if (windows) normCandidate.lowercase() else normCandidate
     val right = if (windows) normRoot.lowercase() else normRoot
-    return left == right || left.startsWith("$right/")
+    if (left == right) return true
+    val prefix = if (right.endsWith("/")) right else "$right/"
+    return left.startsWith(prefix)
 }
 
 /** Human-readable status labels with zero internal transaction jargon (FR-3.2). */

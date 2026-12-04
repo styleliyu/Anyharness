@@ -65,6 +65,11 @@ class TaskWatchService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (!HarnessPrefs(this).islandEnabled()) {
+            HarnessPrefs(this).clearTarget()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val hub = intent?.getStringExtra(EXTRA_HUB)
         val session = intent?.getStringExtra(EXTRA_SESSION)
         if (hub == null || session == null || !NotificationManagerCompat.from(this).areNotificationsEnabled()) {

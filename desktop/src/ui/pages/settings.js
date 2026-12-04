@@ -31,6 +31,8 @@ export function renderSettingsPage() {
     if (!state.cloudflaredDirty) {
         $('cloudflared-bin-input').value = cfg.cloudflaredBin || '';
         $('cloudflared-token-input').value = cfg.cloudflaredToken || '';
+        const cfUrlInput = $('cloudflared-public-url-input');
+        if (cfUrlInput) cfUrlInput.value = cfg.publicUrl || '';
     }
 
     $('sw-lan').setAttribute('aria-checked', String(cfg.lanEnabled !== false));
@@ -82,6 +84,15 @@ export function renderSettingsPage() {
     $('sw-relay').setAttribute('aria-checked', String(cfg.relay !== false));
     $('sw-tcp').setAttribute('aria-checked', String(cfg.relayForceTcp !== false));
     $('sw-autostart').setAttribute('aria-checked', String(Boolean(cfg.startOnLogin)));
+    $('sw-prevent-sleep')?.setAttribute('aria-checked', String(cfg.preventSleep !== false));
+    $('sw-close-to-tray')?.setAttribute('aria-checked', String(cfg.closeToTray !== false));
+    const powerInfo = snap.powerGuard;
+    const powerSub = powerInfo?.blocking
+        ? `当前防休眠已激活（${powerInfo.activeSessions} 个活跃窗口运行中）`
+        : cfg.preventSleep !== false
+            ? '存在运行中的会话时阻止 Windows 休眠，全部空闲后自动释放'
+            : '已关闭防休眠，Windows 将按系统电源策略自行休眠';
+    setTextIfChanged($('settings-power-sub'), powerSub);
 
     const hiddenList = $('settings-hidden-list');
     const hiddenDirs = state.workspaces.filter(w => w.hidden || !w.visible);
@@ -98,7 +109,33 @@ export function renderSettingsPage() {
         `).join('');
     setHtmlIfChanged(hiddenList, hiddenHtml);
 
-    setTextIfChanged($('log-output'), (snap.logs && snap.logs.length) ? snap.logs.join('\n') : '暂无日志输出');
+    if (Array.isArray(snap.structuredLogs) && state.logEntries.length === 0 && snap.structuredLogs.length > 0) {
+        state.logEntries = snap.structuredLogs.slice(-1000);
+    }
+    renderLogOutput();
+}
+
+export function renderLogOutput() {
+    const out = $('log-output');
+    if (!out) return;
+    const src = state.logFilterSource || 'all';
+    const lvl = state.logFilterLevel || 'all';
+    const kw = String(state.logFilterKeyword || '').trim().toLowerCase();
+    const filtered = state.logEntries.filter(entry => {
+        if (src !== 'all' && entry.source !== src) return false;
+        if (lvl === 'warn' && entry.level !== 'warn' && entry.level !== 'error') return false;
+        if (lvl === 'error' && entry.level !== 'error') return false;
+        if (kw && !String(entry.text || '').toLowerCase().includes(kw) && !String(entry.source || '').toLowerCase().includes(kw)) return false;
+        return true;
+    });
+    const text = filtered.length
+        ? filtered.slice(-300).map(e => {
+            const t = new Date(e.ts || Date.now()).toTimeString().slice(0, 8);
+            return `${t} [${e.source}:${e.level}] ${e.text}`;
+        }).join('\n')
+        : '暂无符合条件的脱敏日志输出';
+    setTextIfChanged(out, text);
+    if (!state.logPaused) out.scrollTop = out.scrollHeight;
 }
 
 export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage }) {
@@ -122,6 +159,7 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
 
     $('cloudflared-bin-input').addEventListener('input', () => { state.cloudflaredDirty = true; });
     $('cloudflared-token-input').addEventListener('input', () => { state.cloudflaredDirty = true; });
+    $('cloudflared-public-url-input')?.addEventListener('input', () => { state.cloudflaredDirty = true; });
 
     $('pick-cloudflared-btn').addEventListener('click', async () => {
         const chosen = await api['choose-program']();
@@ -135,12 +173,14 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
         if (!state.snapshot?.config) return;
         const cloudflaredBin = $('cloudflared-bin-input').value.trim();
         const cloudflaredToken = $('cloudflared-token-input').value.trim();
+        const publicUrl = $('cloudflared-public-url-input')?.value.trim() || '';
         try {
             await api.apply({
                 ...state.snapshot.config,
                 ingressMode: 'cloudflared',
                 cloudflaredBin,
-                cloudflaredToken
+                cloudflaredToken,
+                publicUrl: cloudflaredToken ? publicUrl : ''
             });
             state.cloudflaredDirty = false;
             showToast('已保存并启用 cloudflared 托管隧道');
@@ -166,10 +206,42 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
         $('proxy-guide-body').classList.toggle('hidden', !state.proxyGuideExpanded);
     });
 
-    $('logs-toggle').addEventListener('click', () => {
+    $('logs-toggle').addEventListener('click', async () => {
         state.logsExpanded = !state.logsExpanded;
         $('logs-toggle').setAttribute('aria-expanded', String(state.logsExpanded));
         $('logs-body').classList.toggle('hidden', !state.logsExpanded);
+        if (state.logsExpanded) {
+            try {
+                state.logEntries = await api['logs-query']({ limit: 1000 }) || [];
+            } catch { /* keep existing */ }
+            renderLogOutput();
+        }
+    });
+
+    $('log-filter-source')?.addEventListener('change', e => {
+        state.logFilterSource = e.target.value;
+        renderLogOutput();
+    });
+    $('log-filter-level')?.addEventListener('change', e => {
+        state.logFilterLevel = e.target.value;
+        renderLogOutput();
+    });
+    $('log-filter-keyword')?.addEventListener('input', e => {
+        state.logFilterKeyword = e.target.value;
+        renderLogOutput();
+    });
+    $('log-pause-btn')?.addEventListener('click', () => {
+        state.logPaused = !state.logPaused;
+        setTextIfChanged($('log-pause-btn'), state.logPaused ? '恢复滚屏' : '暂停滚屏');
+        if (!state.logPaused) renderLogOutput();
+    });
+    $('export-diag-btn')?.addEventListener('click', async () => {
+        try {
+            await api['export-diagnostics']();
+            showToast('已复制脱敏诊断包到剪贴板');
+        } catch (error) {
+            showToast(error.message || '导出诊断包失败', true);
+        }
     });
 
     $('public-url-input').addEventListener('input', () => { state.urlInputDirty = true; });
@@ -226,6 +298,8 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
     bindPrefSwitch('sw-relay', 'relay');
     bindPrefSwitch('sw-tcp', 'relayForceTcp');
     bindPrefSwitch('sw-autostart', 'startOnLogin');
+    bindPrefSwitch('sw-prevent-sleep', 'preventSleep');
+    bindPrefSwitch('sw-close-to-tray', 'closeToTray');
 
     $('open-data-btn').addEventListener('click', () => api['open-data']());
     $('rotate-creds-btn').addEventListener('click', async () => {

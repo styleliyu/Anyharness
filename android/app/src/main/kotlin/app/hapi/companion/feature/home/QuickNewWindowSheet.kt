@@ -60,6 +60,7 @@ internal data class DirectoryCandidate(
     val path: String,
     val displayName: String,
     val machineLabel: String,
+    val isScratch: Boolean = false,
 )
 
 /**
@@ -86,26 +87,52 @@ internal fun QuickNewWindowSheet(
     val sessions by hub.sessionStore.sessions.collectAsState()
 
     val candidates = remember(machines, projectState.snapshot.projects, sessions, initialMachineId, initialDirectory, initialDisplayName) {
+        val visibleProjects = projectState.snapshot.projects.filter { it.visibility != "removed" }
+        val projectPathsByMachine = visibleProjects.groupBy { it.machineId }.mapValues { (_, list) ->
+            list.map { it.path }.toSet()
+        }
+        val scratchByMachine = machines.mapNotNull { m ->
+            resolveMachineScratchRoot(m, projectPathsByMachine[m.id].orEmpty())?.let { m.id to it }
+        }.toMap()
+        val scratchPathKeys = scratchByMachine.map { (mId, p) -> directoryKey(mId, p) }.toSet()
+
         buildList {
             if (!initialMachineId.isNullOrBlank() && !initialDirectory.isNullOrBlank()) {
                 val m = machines.find { it.id == initialMachineId }
+                val initIsScratch = directoryKey(initialMachineId, initialDirectory) in scratchPathKeys
                 add(
                     DirectoryCandidate(
                         machineId = initialMachineId,
                         path = initialDirectory,
                         displayName = initialDisplayName?.takeIf { it.isNotBlank() }
-                            ?: initialDirectory.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'),
+                            ?: if (initIsScratch) "自由对话（不绑定项目目录）" else displayNameForPath(initialDirectory),
                         machineLabel = m?.metadata?.displayName ?: m?.metadata?.host ?: initialMachineId,
+                        isScratch = initIsScratch,
                     ),
                 )
             }
-            projectState.snapshot.projects.forEach { proj ->
+            // Dedicated 1-tap Scratch Chat option targeting the controlled scratch directory (FR-3.2, RL-8).
+            machines.filter { it.active }.forEach { m ->
+                val scratchPath = scratchByMachine[m.id] ?: return@forEach
+                val label = m.metadata?.displayName ?: m.metadata?.host ?: m.id
+                add(
+                    DirectoryCandidate(
+                        machineId = m.id,
+                        path = scratchPath,
+                        displayName = "自由对话（不绑定项目目录）",
+                        machineLabel = label,
+                        isScratch = true,
+                    ),
+                )
+            }
+            visibleProjects.forEach { proj ->
+                if (directoryKey(proj.machineId, proj.path) in scratchPathKeys) return@forEach
                 val m = machines.find { it.id == proj.machineId }
                 add(
                     DirectoryCandidate(
                         machineId = proj.machineId,
                         path = proj.path,
-                        displayName = proj.displayName,
+                        displayName = proj.displayName.ifBlank { displayNameForPath(proj.path) },
                         machineLabel = m?.metadata?.displayName ?: m?.metadata?.host ?: proj.machineId,
                     ),
                 )
@@ -113,17 +140,18 @@ internal fun QuickNewWindowSheet(
             machines.filter { it.active }.forEach { m ->
                 val label = m.metadata?.displayName ?: m.metadata?.host ?: m.id
                 m.metadata?.workspaceRoots.orEmpty().forEach { root ->
+                    if (directoryKey(m.id, root) in scratchPathKeys) return@forEach
                     add(
                         DirectoryCandidate(
                             machineId = m.id,
                             path = root,
-                            displayName = root.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { root },
+                            displayName = displayNameForPath(root),
                             machineLabel = label,
                         ),
                     )
                 }
             }
-        }.distinctBy { "${it.machineId}::${it.path.replace('\\', '/').trimEnd('/').lowercase()}" }
+        }.distinctBy { directoryKey(it.machineId, it.path) }
     }
 
     var selectedCandidate by remember(candidates) { mutableStateOf(candidates.firstOrNull()) }

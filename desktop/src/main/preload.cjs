@@ -24,13 +24,24 @@ const ALLOWED_CHANNELS = [
     'stop',
     'pairing',
     'access-devices',
+    'rename-device',
     'revoke-device',
     'revoke-devices',
+    'logs-query',
+    'export-diagnostics',
     'rotate',
     'open-data',
     'docs'
 ];
 
-contextBridge.exposeInMainWorld('workbench', Object.freeze(Object.fromEntries(
-    ALLOWED_CHANNELS.map(name => [name, call(name)])
-)));
+const bridge = Object.fromEntries(ALLOWED_CHANNELS.map(name => [name, call(name)]));
+bridge.onLogBatch = listener => {
+    if (typeof listener !== 'function') return () => {};
+    const wrapped = (_event, batch) => {
+        if (Array.isArray(batch)) listener(batch);
+    };
+    ipcRenderer.on('log-batch', wrapped);
+    return () => ipcRenderer.removeListener('log-batch', wrapped);
+};
+
+contextBridge.exposeInMainWorld('workbench', Object.freeze(bridge));

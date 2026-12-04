@@ -519,49 +519,4 @@ class HapiApiTest {
         assertContentEquals(bytes, image.bytes)
         assertEquals("image/png", image.mimeType)
     }
-
-    @Test
-    fun `transcription providers decode from the discovery endpoint`() {
-        server.enqueue(
-            ok(
-                """{"providers":[
-                    {"id":"openai","label":"OpenAI","modes":["standard","realtime"]},
-                    {"id":"browser-local","label":"Browser on-device","modes":["realtime"]}
-                ]}"""
-            )
-        )
-
-        val result = runBlocking { session.api.getTranscriptionProviders() }
-
-        assertEquals("/api/voice/transcription/providers", server.takeRequest().path)
-        assertEquals(listOf("openai", "browser-local"), result.providers.map { it.id })
-        assertEquals(listOf("standard", "realtime"), result.providers.first().modes)
-        assertEquals("OpenAI", result.providers.first().label)
-    }
-
-    @Test
-    fun `transcription helper posts multipart form data`() {
-        server.enqueue(ok("""{"text":"hello world","language":"en"}"""))
-
-        val result = runBlocking {
-            session.api.transcribeVoice(
-                audio = byteArrayOf(1, 2, 3),
-                filename = "clip.m4a",
-                mimeType = "audio/mp4",
-                provider = "openai",
-                language = "en-US",
-            )
-        }
-
-        val request = server.takeRequest()
-        assertEquals("/api/voice/transcription", request.path)
-        assertTrue(request.getHeader("Content-Type")!!.startsWith("multipart/form-data"))
-        val raw = request.body.readUtf8()
-        assertTrue("""name="file"; filename="clip.m4a"""" in raw)
-        assertTrue("""name="provider"""" in raw && "openai" in raw)
-        assertTrue("""name="mode"""" in raw && "standard" in raw)
-        assertTrue("""name="language"""" in raw && "en-US" in raw)
-        assertEquals("hello world", result.text)
-        assertEquals("en", result.language)
-    }
 }

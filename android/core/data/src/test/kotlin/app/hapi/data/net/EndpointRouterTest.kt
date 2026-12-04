@@ -141,4 +141,26 @@ class EndpointRouterTest {
         }
         assertTrue("Expected CleartextLanOnlyInterceptor to reject public HTTP", blocked)
     }
+
+    @Test
+    fun `probeBoth concurrently measures LAN and Public without mutating active route`() = runTest {
+        val router = EndpointRouter(
+            primaryUrl = "https://relay.example.com",
+            lanUrl = "http://192.168.31.88:62546",
+            probe = { origin, _ ->
+                if (origin.startsWith("http://192.168.")) {
+                    EndpointProbeResult(ok = true, rttMs = 5L)
+                } else {
+                    EndpointProbeResult(ok = true, rttMs = 92L)
+                }
+            },
+        )
+        assertEquals(EndpointChannel.PUBLIC, router.state.value.channel)
+
+        val (lan, pub) = router.probeBoth()
+        assertEquals(EndpointProbeResult(ok = true, rttMs = 5L), lan)
+        assertEquals(EndpointProbeResult(ok = true, rttMs = 92L), pub)
+        // Active route remains unchanged until selectBestEndpoint is called
+        assertEquals(EndpointChannel.PUBLIC, router.state.value.channel)
+    }
 }

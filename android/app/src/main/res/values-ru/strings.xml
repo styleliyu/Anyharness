@@ -293,8 +293,6 @@
     <string name="chat_new_messages_many">Новых сообщений: %1$d ↓</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
-    <string name="chat_notice_no_transcription">На хабе не настроен провайдер транскрипции</string>
-    <string name="chat_notice_mic_permission">Для диктовки нужен доступ к микрофону</string>
     <string name="chat_notice_camera_permission">Для фото нужен доступ к камере</string>
     <string name="chat_notice_attachment_too_large">%1$s превышает лимит загрузки 50 МБ</string>
     <string name="chat_notice_attachment_unreadable">Не удалось прочитать %1$s</string>
@@ -318,12 +316,8 @@
     <string name="chat_composer_placeholder">Сообщение агенту…</string>
     <string name="chat_attachment_uploading">Загрузка…</string>
     <string name="chat_attachment_failed_retry">Ошибка — нажмите, чтобы повторить</string>
-    <string name="chat_recording">● Запись…  %1$s</string>
     <string name="chat_cancel">Отмена</string>
-    <string name="chat_park_draft">Отложить черновик в заметки</string>
     <string name="chat_composer_add_attachment">Добавить вложение</string>
-    <string name="chat_composer_mic">Начать диктовку</string>
-    <string name="chat_composer_stop_recording">Остановить запись</string>
     <string name="chat_composer_send">Отправить</string>
     <string name="chat_composer_abort">Остановить текущий ход</string>
     <string name="chat_mention_suggestions">Предложения упоминаний</string>
@@ -344,13 +338,6 @@
     <string name="chat_picker_photos">Галерея</string>
     <string name="chat_picker_camera">Камера</string>
     <string name="chat_picker_files">Файлы</string>
-
-    <!-- Dictation errors (B-M3ce) -->
-    <string name="chat_dictation_start_failed">Не удалось начать запись</string>
-    <string name="chat_dictation_hub_unreachable">Не удалось связаться с хабом</string>
-    <string name="chat_dictation_recording_failed">Ошибка записи звука</string>
-    <string name="chat_dictation_no_audio">Звук не записан</string>
-    <string name="chat_dictation_failed">Ошибка транскрипции</string>
 
     <!-- Session config sheet (B-M3b) -->
     <string name="chat_config_offline_note">Сессия офлайн — изменения применятся после возобновления или могут быть отклонены.</string>

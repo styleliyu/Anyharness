@@ -13,11 +13,80 @@ class HealthMonitor {
         this.controller = controller;
         this.remoteProbe = null;
         this.lanProbe = null;
+        this.heartbeatTimer = null;
+        this.heartbeatRunning = false;
+        this.heartbeatStatsData = {
+            probes: 0,
+            disconnects: 0,
+            lastProbeAt: null,
+            lastRttMs: null,
+            hubDiagnostics: null
+        };
     }
 
     reset() {
+        this.stopHeartbeat();
         this.remoteProbe = null;
         this.lanProbe = null;
+        this.heartbeatStatsData = {
+            probes: 0,
+            disconnects: 0,
+            lastProbeAt: null,
+            lastRttMs: null,
+            hubDiagnostics: null
+        };
+    }
+
+    startHeartbeat(intervalMs = 30_000, fetchImpl = fetch) {
+        this.stopHeartbeat();
+        if (intervalMs <= 0) return;
+        this.heartbeatTimer = setInterval(() => {
+            void this.runHeartbeatTick(fetchImpl);
+        }, intervalMs);
+        if (typeof this.heartbeatTimer.unref === 'function') this.heartbeatTimer.unref();
+    }
+
+    stopHeartbeat() {
+        if (this.heartbeatTimer) {
+            clearInterval(this.heartbeatTimer);
+            this.heartbeatTimer = null;
+        }
+        this.heartbeatRunning = false;
+    }
+
+    async runHeartbeatTick(fetchImpl = fetch) {
+        const c = this.controller;
+        if (this.heartbeatRunning || c.phase !== 'running') return null;
+        this.heartbeatRunning = true;
+        try {
+            const started = Date.now();
+            const hubOk = await c.hubClient.checkHealth(1500);
+            const rttMs = Date.now() - started;
+            this.heartbeatStatsData.probes += 1;
+            this.heartbeatStatsData.lastProbeAt = Date.now();
+            this.heartbeatStatsData.lastRttMs = hubOk ? rttMs : null;
+            if (!hubOk) {
+                this.heartbeatStatsData.disconnects += 1;
+                c.log({ source: 'desktop', level: 'warn', text: `周期心跳检测到 Hub 无响应 (累计断连 ${this.heartbeatStatsData.disconnects} 次)` });
+                return { ok: false, rttMs: null };
+            }
+            if (c.jwt) {
+                try {
+                    this.heartbeatStatsData.hubDiagnostics = await c.api('/api/diagnostics');
+                } catch { /* non-fatal */ }
+            }
+            const net = await this.probeAll(fetchImpl);
+            if (!net.lan?.ok && !net.remote?.ok && (net.summary.lanUrl || net.summary.publicUrl)) {
+                this.heartbeatStatsData.disconnects += 1;
+            }
+            return { ok: true, rttMs, network: net.summary };
+        } finally {
+            this.heartbeatRunning = false;
+        }
+    }
+
+    heartbeatStats() {
+        return { ...this.heartbeatStatsData };
     }
 
     async probePublic(targetUrl, fetchImpl = fetch) {

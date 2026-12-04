@@ -347,14 +347,15 @@ class SessionPatchingTest {
     }
 
     @Test
-    fun `reports a field the session does not carry yet as relevant`() {
+    fun `tolerantly ignores legacy scratchlistUpdatedAt trigger patch without mutating session`() {
         val session = makeSession()
-        assertFalse(
-            isRenderIrrelevantSessionPatch(
-                session,
-                SessionPatch(activeAt = 11_000, scratchlistUpdatedAt = 5_000)
+        val patch = assertNotNull(
+            SessionPatches.parse(
+                HapiJson.parseToJsonElement("""{"scratchlistUpdatedAt":1755000900000}""")
             )
         )
+        assertTrue(isRenderIrrelevantSessionPatch(session, patch))
+        assertNull(applySessionDetailPatch(session, patch))
     }
 
     @Test

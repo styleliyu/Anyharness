@@ -1,6 +1,6 @@
 import { logger } from '@/ui/logger'
 import { readdir, realpath, stat } from 'fs/promises'
-import { basename, join, resolve } from 'path'
+import { join, resolve } from 'path'
 import type { DirectoryEntry, FileMetadataEntry, ListDirectoryResponse, StatFilesResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
@@ -11,28 +11,8 @@ interface ListDirectoryRequest {
     path: string
 }
 
-interface GetDirectoryTreeRequest {
-    path: string
-    maxDepth: number
-}
-
 interface StatFilesRequest {
     paths: string[]
-}
-
-interface TreeNode {
-    name: string
-    path: string
-    type: 'file' | 'directory'
-    size?: number
-    modified?: number
-    children?: TreeNode[]
-}
-
-interface GetDirectoryTreeResponse {
-    success: boolean
-    tree?: TreeNode
-    error?: string
 }
 
 export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
@@ -154,97 +134,5 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
         }))
 
         return { success: true, entries }
-    })
-
-    rpcHandlerManager.registerHandler<GetDirectoryTreeRequest, GetDirectoryTreeResponse>(RPC_METHODS.GetDirectoryTree, async (data) => {
-        logger.debug('Get directory tree request:', data.path, 'maxDepth:', data.maxDepth)
-
-        const targetPath = data.path || '.'
-
-        const validation = validatePath(targetPath, workingDirectory)
-        if (!validation.valid) {
-            return rpcError(validation.error ?? 'Invalid directory path')
-        }
-
-        let resolvedRoot: string
-        try {
-            const [realWorkingDirectory, realTarget] = await Promise.all([
-                realpath(workingDirectory),
-                realpath(resolve(workingDirectory, targetPath))
-            ])
-            const realValidation = validatePath(realTarget, realWorkingDirectory)
-            if (!realValidation.valid) {
-                return rpcError(realValidation.error ?? 'Access denied: resolved path is outside the working directory')
-            }
-            resolvedRoot = realTarget
-        } catch (error) {
-            logger.debug('Failed to resolve directory tree root:', error)
-            return rpcError(getErrorMessage(error, 'Failed to get directory tree'))
-        }
-
-        async function buildTree(path: string, name: string, currentDepth: number): Promise<TreeNode | null> {
-            try {
-                const stats = await stat(path)
-
-                const node: TreeNode = {
-                    name,
-                    path,
-                    type: stats.isDirectory() ? 'directory' : 'file',
-                    size: stats.size,
-                    modified: stats.mtime.getTime()
-                }
-
-                if (stats.isDirectory() && currentDepth < data.maxDepth) {
-                    const entries = await readdir(path, { withFileTypes: true })
-                    const children: TreeNode[] = []
-
-                    await Promise.all(
-                        entries.map(async (entry) => {
-                            if (entry.isSymbolicLink()) {
-                                logger.debug(`Skipping symlink: ${join(path, entry.name)}`)
-                                return
-                            }
-
-                            const childPath = join(path, entry.name)
-                            const childNode = await buildTree(childPath, entry.name, currentDepth + 1)
-                            if (childNode) {
-                                children.push(childNode)
-                            }
-                        })
-                    )
-
-                    children.sort((a, b) => {
-                        if (a.type === 'directory' && b.type !== 'directory') return -1
-                        if (a.type !== 'directory' && b.type === 'directory') return 1
-                        return a.name.localeCompare(b.name)
-                    })
-
-                    node.children = children
-                }
-
-                return node
-            } catch (error) {
-                logger.debug(`Failed to process ${path}:`, error instanceof Error ? error.message : String(error))
-                return null
-            }
-        }
-
-        try {
-            if (data.maxDepth < 0) {
-                return rpcError('maxDepth must be non-negative')
-            }
-
-            const baseName = resolvedRoot === '/' ? '/' : basename(resolvedRoot) || resolvedRoot
-            const tree = await buildTree(resolvedRoot, baseName, 0)
-
-            if (!tree) {
-                return rpcError('Failed to access the specified path')
-            }
-
-            return { success: true, tree }
-        } catch (error) {
-            logger.debug('Failed to get directory tree:', error)
-            return rpcError(getErrorMessage(error, 'Failed to get directory tree'))
-        }
     })
 }

@@ -71,15 +71,6 @@ export type StoredUser = {
     createdAt: number
 }
 
-export type StoredPushSubscription = {
-    id: number
-    namespace: string
-    endpoint: string
-    p256dh: string
-    auth: string
-    createdAt: number
-}
-
 export type NativeDevicePlatform = 'phone' | 'wear' | 'ios'
 
 export type StoredFcmDevice = {
@@ -97,15 +88,6 @@ export type StoredFcmDevice = {
     pushKey: string | null
     createdAt: number
     updatedAt: number
-}
-
-export type StoredScratchlistEntry = {
-    sessionId: string
-    entryId: string
-    text: string
-    createdAt: number
-    updatedAt: number
-    attachments: import('@hapi/protocol').ScratchlistAttachmentMetadata[]
 }
 
 export type VersionedUpdateResult<T> =

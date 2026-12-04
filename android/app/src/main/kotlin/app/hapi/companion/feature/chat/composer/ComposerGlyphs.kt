@@ -33,16 +33,7 @@ internal val PlusGlyph: ImageVector by lazy {
     strokeIcon("HapiPlus", "M12 5 L12 19 M5 12 L19 12", 2f)
 }
 
-/** Microphone — dictation toggle. */
-internal val MicGlyph: ImageVector by lazy {
-    strokeIcon(
-        "HapiMic",
-        "M12 3 a3 3 0 0 1 3 3 v5 a3 3 0 0 1 -6 0 v-5 a3 3 0 0 1 3 -3 " +
-            "M6.5 11 a5.5 5.5 0 0 0 11 0 M12 16.5 L12 20.5 M9 20.5 L15 20.5",
-    )
-}
-
-/** Stop square — abort while a turn runs, and the recording-stop state. */
+/** Stop square — abort while a turn runs. */
 internal val StopGlyph: ImageVector by lazy {
     strokeIcon("HapiStop", "M8 8 h8 v8 h-8 z", 2f)
 }

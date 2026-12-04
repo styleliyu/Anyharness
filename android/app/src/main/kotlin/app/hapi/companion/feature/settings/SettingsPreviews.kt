@@ -8,7 +8,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.ui.theme.ColorThemePreset
 import app.hapi.companion.ui.theme.HapiTheme
-import app.hapi.protocol.wire.HubHealthResponse
 import app.hapi.protocol.wire.SqliteStorageUsageResponse
 import app.hapi.protocol.wire.UsageSummaryBucket
 import app.hapi.protocol.wire.UsageSummaryRange
@@ -145,84 +144,6 @@ private fun StorageCardPreview() {
 private fun StorageCardOledPreview() {
     HapiTheme(oled = true) {
         Surface { StorageUsageCard(usage = SAMPLE_STORAGE_USAGE) }
-    }
-}
-
-@Preview(name = "Settings hub · owner", showBackground = true)
-@Composable
-private fun SettingsHubOwnerPreview() {
-    HapiTheme(darkTheme = false, dynamicColor = false) {
-        Surface {
-            SettingsHubContent(
-                entries = SettingsHubCatalog.visibleEntries(SettingsHubState(isOwner = true)),
-                onOpenCategory = {},
-                onBack = {},
-            )
-        }
-    }
-}
-
-@Preview(name = "Settings hub · non-owner", showBackground = true)
-@Composable
-private fun SettingsHubNonOwnerPreview() {
-    HapiTheme(darkTheme = false, dynamicColor = false) {
-        Surface {
-            SettingsHubContent(
-                entries = SettingsHubCatalog.visibleEntries(SettingsHubState(isOwner = false)),
-                onOpenCategory = {},
-                onBack = {},
-            )
-        }
-    }
-}
-
-@Preview(name = "Settings general", showBackground = true, heightDp = 1200)
-@Composable
-private fun SettingsGeneralPreview() {
-    HapiTheme(darkTheme = false, dynamicColor = false) {
-        Surface {
-            SettingsGeneralContent(
-                theme = ThemeSettings(mode = ThemeMode.DARK, dynamicColor = false),
-                language = AppLanguage.ENGLISH,
-                hubUrl = "https://hub.example",
-                hubInfo = HubInfoState.Loaded(
-                    HubHealthResponse(status = "ok", protocolVersion = 1),
-                ),
-                onSetThemeMode = {},
-                onSetDynamicColor = {},
-                onSetPreset = {},
-                onSetLanguage = {},
-                onRetryHubInfo = {},
-                onBack = {},
-            )
-        }
-    }
-}
-
-@Preview(name = "Settings general · color theme", showBackground = true, heightDp = 1200)
-@Composable
-private fun SettingsGeneralPresetPreview() {
-    HapiTheme(darkTheme = true, dynamicColor = false, preset = ColorThemePreset.NORD) {
-        Surface {
-            SettingsGeneralContent(
-                theme = ThemeSettings(
-                    mode = ThemeMode.DARK,
-                    dynamicColor = false,
-                    preset = ColorThemePreset.NORD,
-                ),
-                language = AppLanguage.ENGLISH,
-                hubUrl = "https://hub.example",
-                hubInfo = HubInfoState.Loaded(
-                    HubHealthResponse(status = "ok", protocolVersion = 1),
-                ),
-                onSetThemeMode = {},
-                onSetDynamicColor = {},
-                onSetPreset = {},
-                onSetLanguage = {},
-                onRetryHubInfo = {},
-                onBack = {},
-            )
-        }
     }
 }
 

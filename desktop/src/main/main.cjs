@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, protocol } = require('electron');
+const { app, BrowserWindow, dialog, protocol, powerSaveBlocker, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { Controller } = require('../controller.cjs');
@@ -11,6 +11,15 @@ app.setAppUserModelId('app.anyharness.desktop');
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let main, trayManager, controller, quitting = false;
+let stopLogForwarder = null;
+
+process.on('uncaughtException', error => {
+    controller?.log({ source: 'desktop', level: 'error', text: `主进程未捕获异常：${error?.stack || error?.message || error}` });
+});
+process.on('unhandledRejection', reason => {
+    const text = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
+    controller?.log({ source: 'desktop', level: 'error', text: `主进程未处理 Promise 异常：${text}` });
+});
 const managerUrl = 'anyharness://workbench/index.html';
 const uiRoot = path.resolve(__dirname, '..', 'ui');
 
@@ -84,8 +93,10 @@ app.whenReady().then(async () => {
         ? path.join(process.resourcesPath, 'backend', 'hapi.exe')
         : path.join(__dirname, '..', '..', '..', 'cli', 'dist-exe', 'bun-windows-x64', 'hapi.exe');
     controller = new Controller(home, backend, app.isPackaged ? process.resourcesPath : undefined);
+    controller.attachElectronPower({ powerSaveBlocker, powerMonitor });
     const initialTheme = controller.config.theme === 'dark' ? 'dark' : 'light';
     const initialChrome = THEME_CHROME[initialTheme];
+    const startHidden = process.argv.includes('--hidden-test') || process.argv.includes('--hidden');
 
     main = new BrowserWindow({
         width: 1180,
@@ -93,7 +104,7 @@ app.whenReady().then(async () => {
         minWidth: 920,
         minHeight: 640,
         title: 'AnyHarness',
-        show: !process.argv.includes('--hidden-test'),
+        show: !startHidden,
         backgroundColor: initialChrome.bg,
         titleBarStyle: 'hidden',
         titleBarOverlay: process.platform === 'win32'
@@ -109,7 +120,34 @@ app.whenReady().then(async () => {
     main.setMenuBarVisibility(false);
     main.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     main.webContents.on('will-navigate', (event, url) => { if (url !== managerUrl) event.preventDefault(); });
-    main.on('close', event => { if (!quitting) { event.preventDefault(); main.hide(); } });
+    main.on('close', event => {
+        if (quitting) return;
+        if (controller.config.closeToTray === false) {
+            app.quit();
+            return;
+        }
+        event.preventDefault();
+        main.hide();
+        if (!controller.config.trayHintShown) {
+            controller.config = { ...controller.config, trayHintShown: true };
+            try {
+                const { writeJson } = require('../config.cjs');
+                writeJson(path.join(home, 'desktop.json'), controller.config);
+            } catch { /* ignore */ }
+            try {
+                trayManager?.tray?.displayBalloon?.({
+                    title: 'AnyHarness 已缩至系统托盘',
+                    content: '连接服务与托管 Agent 将继续在后台运行，双击托盘图标可重新打开主界面。'
+                });
+            } catch { /* non-Windows or unsupported */ }
+        }
+    });
+
+    stopLogForwarder = controller.logRing.subscribeBatch(batch => {
+        if (main && !main.isDestroyed() && main.webContents) {
+            try { main.webContents.send('log-batch', batch); } catch { /* ignore */ }
+        }
+    });
 
     trayManager = new TrayManager({ app, controller, reveal });
     registerIpcHandlers({
@@ -125,7 +163,11 @@ app.whenReady().then(async () => {
 
     await trayManager.init();
     await main.loadURL(managerUrl);
-    if (!process.argv.includes('--hidden-test') && fs.existsSync(backend)) {
+    if (process.argv.includes('--hidden-test')) {
+        setTimeout(() => app.exit(0), 800);
+        return;
+    }
+    if (fs.existsSync(backend)) {
         controller.start()
             .catch(error => { controller.error = error.message; })
             .finally(() => trayManager.refresh());
@@ -140,6 +182,9 @@ app.on('before-quit', event => {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    stopLogForwarder?.();
+    controller?.powerGuard?.stop();
+    controller?.logRing?.stop();
     Promise.resolve(controller?.stopProcesses()).finally(() => { app.quit(); });
 });
 app.on('window-all-closed', () => { /* tray and owned services stay alive */ });

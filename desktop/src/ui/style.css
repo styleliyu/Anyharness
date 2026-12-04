@@ -1295,3 +1295,43 @@ html, body {
 .field-group { display: flex; flex-direction: column; gap: 6px; }
 .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .tiny-label { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+
+/* v0.7.0 Structured quiet log drawer & device rename actions */
+.log-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 8px;
+}
+.log-select {
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--ink);
+    font-size: 12px;
+}
+.log-search {
+    flex: 1 1 140px;
+    height: 30px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+.device-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.device-rename-input {
+    height: 26px;
+    padding: 2px 8px;
+    font-size: 12px;
+    width: 150px;
+}
+.status-dot.muted {
+    background: var(--muted, #9a948a);
+    opacity: 0.65;
+}

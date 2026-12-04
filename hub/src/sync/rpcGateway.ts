@@ -58,6 +58,7 @@ import type {
 import type { Server } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { QueueRuntimeSnapshotSchema, QueueControlRpcResponseSchema, type QueueControlRpcRequest, type QueueSyncRequest } from '@hapi/protocol'
+import { defaultDiagnosticsRegistry, type DiagnosticsRegistry } from '../diagnostics/diagnosticsRegistry'
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
@@ -169,7 +170,8 @@ export class RpcGateway {
     }
     constructor(
         private readonly io: Server,
-        private readonly rpcRegistry: RpcRegistry
+        private readonly rpcRegistry: RpcRegistry,
+        private readonly diagnostics: DiagnosticsRegistry = defaultDiagnosticsRegistry
     ) {
     }
 
@@ -776,20 +778,32 @@ export class RpcGateway {
     }
 
     private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
+        const started = performance.now()
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
+            this.diagnostics.recordRpc(performance.now() - started, 'error')
             throw new RpcTargetMissingError(method, 'handler-not-registered')
         }
 
         const socket = this.io.of('/cli').sockets.get(socketId)
         if (!socket) {
+            this.diagnostics.recordRpc(performance.now() - started, 'error')
             throw new RpcTargetMissingError(method, 'socket-disconnected')
         }
 
-        const response = await socket.timeout(timeoutMs).emitWithAck('rpc-request', {
-            method,
-            params: JSON.stringify(params)
-        }) as unknown
+        let response: unknown
+        try {
+            response = await socket.timeout(timeoutMs).emitWithAck('rpc-request', {
+                method,
+                params: JSON.stringify(params)
+            }) as unknown
+            this.diagnostics.recordRpc(performance.now() - started, 'ok')
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error)
+            const isTimeout = /timed out|timeout/i.test(msg)
+            this.diagnostics.recordRpc(performance.now() - started, isTimeout ? 'timeout' : 'error')
+            throw error
+        }
 
         if (typeof response !== 'string') {
             return response

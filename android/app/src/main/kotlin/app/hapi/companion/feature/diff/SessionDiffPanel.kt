@@ -31,19 +31,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.files.ApiFilesGateway
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.ui.components.DiffView
 import app.hapi.protocol.git.DiffFile
 import app.hapi.protocol.git.GitFileStatus
 import app.hapi.protocol.git.GitStatusFiles
-import app.hapi.protocol.git.UnifiedDiffParser
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -63,10 +63,13 @@ internal fun SessionDiffPanel(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val filesGateway = remember(hub.hubUrl) { ApiFilesGateway(hub.session.api) }
     val expandedFiles = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
     val loadedDiffs = remember(sessionId) { mutableStateMapOf<String, List<DiffFile>>() }
     val loadingDiffs = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
     val diffErrors = remember(sessionId) { mutableStateMapOf<String, String>() }
+    val forceNextDiff = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
 
     fun toggleFile(file: GitFileStatus) {
         val key = "${if (file.isStaged) "S" else "U"}:${file.fullPath}"
@@ -75,18 +78,23 @@ internal fun SessionDiffPanel(
         if (next && key !in loadedDiffs && loadingDiffs[key] != true) {
             loadingDiffs[key] = true
             diffErrors.remove(key)
+            val force = forceNextDiff.remove(key) == true
             scope.launch {
                 try {
-                    val response = hub.session.api.getGitDiffFile(sessionId, file.fullPath, file.isStaged)
-                    if (!response.success) {
-                        diffErrors[key] = response.error ?: response.stderr ?: "无法读取文件改动"
+                    val (parsed, err) = fetchSessionFileDiff(
+                        gateway = filesGateway,
+                        hubUrl = hub.hubUrl,
+                        sessionId = sessionId,
+                        path = file.fullPath,
+                        staged = file.isStaged,
+                        cacheContext = context,
+                        forceRefresh = force,
+                    )
+                    if (err != null) {
+                        diffErrors[key] = err
                     } else {
-                        loadedDiffs[key] = UnifiedDiffParser.parse(response.stdout.orEmpty())
+                        loadedDiffs[key] = parsed.orEmpty()
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    diffErrors[key] = failure.message ?: "无法读取文件改动"
                 } finally {
                     loadingDiffs.remove(key)
                 }
@@ -117,6 +125,7 @@ internal fun SessionDiffPanel(
                 Text("浏览全部文件", fontSize = 12.sp)
             }
             IconButton(onClick = {
+                expandedFiles.keys.forEach { forceNextDiff[it] = true }
                 loadedDiffs.clear()
                 diffErrors.clear()
                 onRefresh()

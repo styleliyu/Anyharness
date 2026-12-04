@@ -1,7 +1,36 @@
 package app.hapi.companion.feature.taskwatch
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
+
+/**
+ * Process-wide reactive mirror of [HarnessPrefs] feature switches so Compose UI
+ * and services react immediately with zero stale fake switches (RL-4).
+ */
+internal object HarnessPrefsRuntime {
+    private val mutableIslandEnabled = MutableStateFlow(true)
+    val islandEnabled: StateFlow<Boolean> = mutableIslandEnabled.asStateFlow()
+
+    private val mutableCodeWrapEnabled = MutableStateFlow(true)
+    val codeWrapEnabled: StateFlow<Boolean> = mutableCodeWrapEnabled.asStateFlow()
+
+    fun syncFrom(context: Context) {
+        val prefs = HarnessPrefs(context)
+        mutableIslandEnabled.value = prefs.islandEnabled()
+        mutableCodeWrapEnabled.value = prefs.codeWrapEnabled()
+    }
+
+    fun updateIslandEnabled(enabled: Boolean) {
+        mutableIslandEnabled.value = enabled
+    }
+
+    fun updateCodeWrapEnabled(enabled: Boolean) {
+        mutableCodeWrapEnabled.value = enabled
+    }
+}
 
 /** Small user choices; contains no authentication material. */
 internal class HarnessPrefs(context: Context) {
@@ -40,11 +69,17 @@ internal class HarnessPrefs(context: Context) {
         prefs.edit().putInt("reading:$key:index", index).putInt("reading:$key:offset", offset).putBoolean("reading:$key:tail", tail).apply()
     }
     fun islandEnabled(): Boolean = prefs.getBoolean("island:enabled", true)
-    fun setIslandEnabled(enabled: Boolean) { prefs.edit().putBoolean("island:enabled", enabled).apply() }
+    fun setIslandEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("island:enabled", enabled).apply()
+        HarnessPrefsRuntime.updateIslandEnabled(enabled)
+    }
     fun islandAutoHideInApp(): Boolean = prefs.getBoolean("island:auto_hide_in_app", true)
     fun setIslandAutoHideInApp(enabled: Boolean) { prefs.edit().putBoolean("island:auto_hide_in_app", enabled).apply() }
     fun codeWrapEnabled(): Boolean = prefs.getBoolean("ui:code_wrap", true)
-    fun setCodeWrapEnabled(enabled: Boolean) { prefs.edit().putBoolean("ui:code_wrap", enabled).apply() }
+    fun setCodeWrapEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("ui:code_wrap", enabled).apply()
+        HarnessPrefsRuntime.updateCodeWrapEnabled(enabled)
+    }
     companion object {
         val CAPSULE_ACTIONS = listOf("files", "model", "agent", "modes", "usage")
         val NOTIFICATION_ACTIONS = listOf("reply", "stop", "resume", "approval", "open")

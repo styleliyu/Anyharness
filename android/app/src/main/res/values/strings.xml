@@ -293,8 +293,6 @@
     <string name="chat_new_messages_many">%1$d new messages ↓</string>
 
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
-    <string name="chat_notice_no_transcription">No transcription provider configured on hub</string>
-    <string name="chat_notice_mic_permission">Microphone permission is needed for dictation</string>
     <string name="chat_notice_camera_permission">Camera permission is needed to take a photo</string>
     <string name="chat_notice_attachment_too_large">%1$s is over the 50 MB upload limit</string>
     <string name="chat_notice_attachment_unreadable">Couldn’t read %1$s</string>
@@ -318,12 +316,8 @@
     <string name="chat_composer_placeholder">Message the agent…</string>
     <string name="chat_attachment_uploading">Uploading…</string>
     <string name="chat_attachment_failed_retry">Failed — tap to retry</string>
-    <string name="chat_recording">● Recording…  %1$s</string>
     <string name="chat_cancel">Cancel</string>
-    <string name="chat_park_draft">Park draft to scratchlist</string>
     <string name="chat_composer_add_attachment">Add attachment</string>
-    <string name="chat_composer_mic">Start dictation</string>
-    <string name="chat_composer_stop_recording">Stop recording</string>
     <string name="chat_composer_send">Send</string>
     <string name="chat_composer_abort">Stop the current turn</string>
     <string name="chat_mention_suggestions">Mention suggestions</string>
@@ -344,13 +338,6 @@
     <string name="chat_picker_photos">Photo library</string>
     <string name="chat_picker_camera">Camera</string>
     <string name="chat_picker_files">Files</string>
-
-    <!-- Dictation errors (B-M3ce) -->
-    <string name="chat_dictation_start_failed">Could not start recording</string>
-    <string name="chat_dictation_hub_unreachable">Could not reach the hub</string>
-    <string name="chat_dictation_recording_failed">Audio recording failed</string>
-    <string name="chat_dictation_no_audio">No audio was recorded</string>
-    <string name="chat_dictation_failed">Transcription failed</string>
 
     <!-- Session config sheet (B-M3b) -->
     <string name="chat_config_offline_note">Session is offline — changes apply after it resumes or may be rejected.</string>

@@ -70,6 +70,7 @@ export type SessionSummaryMetadata = {
     /** Loopback MCP URL when session CLI happy server is running (#956). */
     hapiMcpUrl?: string
     sessionOrigin?: 'remote' | 'local-cli' | 'local-gui'
+    workspaceKind?: 'project' | 'scratch'
 }
 
 export type SessionSummary = {
@@ -238,7 +239,8 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         lifecycleState: metadata.lifecycleState,
         conversationHistory: metadata.capabilities?.conversationHistory,
         hapiMcpUrl: metadata.hapiMcpUrl ?? undefined,
-        sessionOrigin: metadata.sessionOrigin
+        sessionOrigin: metadata.sessionOrigin,
+        workspaceKind: metadata.workspaceKind
     }
 }
 

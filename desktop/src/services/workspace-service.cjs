@@ -28,6 +28,46 @@ class WorkspaceService {
         this._cache = null;
     }
 
+    /** Controlled isolated directory for unbound / scratch conversations (FR-3.2, RL-8). */
+    getScratchDirectory() {
+        return path.join(this.home, 'scratch');
+    }
+
+    ensureScratchDirectory() {
+        const dir = this.getScratchDirectory();
+        fs.mkdirSync(dir, { recursive: true });
+        try {
+            return fs.realpathSync(dir);
+        } catch {
+            return path.resolve(dir);
+        }
+    }
+
+    isScratchPath(targetPath) {
+        if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
+        const scratch = this.getScratchDirectory();
+        let canonicalScratch = scratch;
+        try { canonicalScratch = fs.realpathSync(scratch); } catch { canonicalScratch = path.resolve(scratch); }
+        let canonicalTarget = targetPath;
+        try { canonicalTarget = fs.realpathSync(targetPath); } catch { canonicalTarget = path.resolve(targetPath); }
+        return isSubpath(canonicalScratch, canonicalTarget);
+    }
+
+    /** Runner workspace roots: configured project roots + controlled scratch root (never broadens access, RL-8). */
+    runnerWorkspaceRoots(config = this.getConfig()) {
+        const byKey = new Map();
+        for (const root of config?.workspaceRoots ?? []) {
+            const key = workspaceKeyFor(root);
+            if (key && !byKey.has(key)) byKey.set(key, root);
+        }
+        const scratch = this.ensureScratchDirectory();
+        const scratchKey = workspaceKeyFor(scratch);
+        if (scratchKey && !byKey.has(scratchKey)) {
+            byKey.set(scratchKey, scratch);
+        }
+        return Array.from(byKey.values());
+    }
+
     discoverWorkspaces(options = {}) {
         const force = Boolean(options?.force);
         const hasCustomOptions = Object.keys(options || {}).some(k => k !== 'force');
@@ -79,7 +119,13 @@ class WorkspaceService {
             throw new Error('目标目录不存在或无法访问');
         }
         const config = this.getConfig();
-        const allowed = (config.workspaceRoots ?? []).some(root => {
+        const allowedRoots = [...(config.workspaceRoots ?? [])];
+        try {
+            if (fs.existsSync(this.getScratchDirectory())) {
+                allowedRoots.push(this.getScratchDirectory());
+            }
+        } catch { /* ignore */ }
+        const allowed = allowedRoots.some(root => {
             try {
                 return isSubpath(fs.realpathSync(root), canonical);
             } catch {
@@ -107,19 +153,62 @@ class WorkspaceService {
         })).values()];
     }
 
-    async fetchHubProjects() {
+    async fetchHubProjects(visibility = 'visible') {
         const machineId = this.getMachineId();
         if (!this.hasAuth() || !machineId) return { items: [], offline: true };
         const items = [];
         let cursor;
         do {
             const query = new URLSearchParams({ machineId });
+            if (visibility && visibility !== 'visible') query.set('visibility', visibility);
             if (cursor) query.set('cursor', cursor);
             const page = await this.api(`/api/projects?${query}`);
             items.push(...page.items);
             cursor = page.nextCursor;
         } while (cursor);
         return { items, offline: false };
+    }
+
+    /**
+     * Synchronizes Desktop hide/restore toggle to Hub `harness_projects` so mobile
+     * DirectoriesTab immediately hides removed workspaces without leaving ghost cards (FR-3.1).
+     */
+    async syncProjectVisibility(targetPath, visible) {
+        if (!this.isRunning() || !this.hasAuth() || !this.getMachineId()) {
+            return { synced: false, reason: 'offline' };
+        }
+        const key = workspaceKeyFor(targetPath);
+        if (!key) return { synced: false, reason: 'invalid_path' };
+        const hubProjects = await this.fetchHubProjects('all');
+        const matched = (hubProjects.items ?? []).find(proj => workspaceKeyFor(proj.path) === key);
+        if (!visible) {
+            if (!matched || matched.visibility === 'removed') {
+                return { synced: true, action: 'noop' };
+            }
+            await this.api(
+                `/api/projects/${encodeURIComponent(matched.projectId)}`,
+                { expectedRevision: matched.revision, visibility: 'removed' },
+                'PATCH'
+            );
+            return { synced: true, action: 'removed', projectId: matched.projectId };
+        }
+        if (matched) {
+            if (matched.visibility !== 'visible') {
+                await this.api(
+                    `/api/projects/${encodeURIComponent(matched.projectId)}`,
+                    { expectedRevision: matched.revision, visibility: 'visible' },
+                    'PATCH'
+                );
+                return { synced: true, action: 'restored', projectId: matched.projectId };
+            }
+            return { synced: true, action: 'noop', projectId: matched.projectId };
+        }
+        const norm = normalizeWorkspacePath(targetPath);
+        if (norm) {
+            await this.importProjects([norm.path]);
+            return { synced: true, action: 'imported' };
+        }
+        return { synced: false, reason: 'missing_path' };
     }
 
     async importProjects(paths, operationId = require('node:crypto').randomUUID()) {
@@ -159,11 +248,12 @@ class WorkspaceService {
         const openKeys = new Set((config.workspaceRoots ?? []).map(p => workspaceKeyFor(p)));
 
         const byKey = new Map();
+        const scratchKey = workspaceKeyFor(this.getScratchDirectory());
         const upsert = (rawPath, patch = {}) => {
             const norm = normalizeWorkspacePath(rawPath);
             const key = norm ? norm.key : workspaceKeyFor(rawPath);
             const displayPath = norm ? norm.path : rawPath;
-            if (!key) return;
+            if (!key || (scratchKey && key === scratchKey)) return;
             const prev = byKey.get(key);
             const sources = [...new Set([...(prev?.sources ?? []), ...(patch.sources ?? [])])];
             const project = projectByKey.get(key) ?? prev?.project ?? null;
@@ -208,12 +298,14 @@ class WorkspaceService {
                 try { this.resolveAllowedDirectory(actualPath); inWorkspace = true; } catch { inWorkspace = false; }
             }
             const rawTitle = (meta.name || meta.summary?.text || (basePath ? path.basename(basePath) : '') || session.id.slice(0, 8)).trim();
+            const workspaceKind = meta.workspaceKind || (!actualPath || this.isScratchPath(actualPath) ? 'scratch' : 'project');
             return {
                 id: session.id,
                 title: rawTitle.length > 64 ? `${rawTitle.slice(0, 63)}…` : rawTitle,
                 flavor: meta.flavor || 'unknown',
                 path: actualPath,
                 basePath,
+                workspaceKind,
                 active: Boolean(session.active),
                 thinking: Boolean(session.thinking),
                 pendingCount,

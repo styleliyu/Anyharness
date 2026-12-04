@@ -167,29 +167,4 @@ describe('file RPC handlers', () => {
         expect(escaped.success).toBe(false)
         expect(escaped.code).toBe('outside_workspace')
     })
-
-    it('blocks writeFile through a symlinked directory escaping the working directory', async () => {
-        const outsideDir = await createTempDir('hapi-file-write-outside')
-        const link = join(rootDir, 'linked-out')
-        try {
-            await symlink(outsideDir, link, process.platform === 'win32' ? 'junction' : 'dir')
-        } catch {
-            await rm(outsideDir, { recursive: true, force: true })
-            return
-        }
-
-        try {
-            const response = JSON.parse(await rpc.handleRequest({
-                method: 'session-test:writeFile',
-                params: JSON.stringify({
-                    path: 'linked-out/escape.txt',
-                    content: Buffer.from('nope').toString('base64')
-                })
-            })) as { success: boolean; error?: string }
-            expect(response.success).toBe(false)
-            expect(response.error).toContain('outside')
-        } finally {
-            await rm(outsideDir, { recursive: true, force: true })
-        }
-    })
 })

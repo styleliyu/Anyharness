@@ -2030,19 +2030,6 @@ class ChatViewModelInteractionTest {
         )
     }
 
-    // ------------------------------------------------------------ dictation --
-
-    @Test
-    fun `dictated text appends to the composer with a space separator`() = runTest {
-        val harness = InteractionHarness(this)
-        harness.viewModel.start()
-
-        harness.viewModel.setComposerText("fix the bug")
-        harness.viewModel.appendDictatedText(" and add tests ")
-
-        harness.viewModel.composer.first { it.text == "fix the bug and add tests" }
-    }
-
     @Test
     fun `insertComposerText sets an empty composer and appends on a new line otherwise`() = runTest {
         val harness = InteractionHarness(this)

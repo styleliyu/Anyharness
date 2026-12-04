@@ -63,14 +63,6 @@ import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
-private data class DirectoryItem(
-    val key: String,
-    val machineId: String,
-    val path: String,
-    val displayName: String,
-    val project: HarnessProject?,
-)
-
 private val PRIMARY_FLAVOR_ORDER = listOf("agy", "codex", "dsh")
 
 /**
@@ -147,38 +139,16 @@ internal fun DirectoriesTab(
         }
     }
 
-    val directoryItems = remember(state.snapshot.projects, sessions) {
-        val map = LinkedHashMap<String, DirectoryItem>()
-        state.snapshot.projects.forEach { proj ->
-            val key = "${proj.machineId}::${proj.path.replace('\\', '/').trimEnd('/').lowercase()}"
-            map[key] = DirectoryItem(key, proj.machineId, proj.path, proj.displayName, proj)
-        }
-        sessions.filter(::isSubstantiveSession).forEach { row ->
-            val mId = row.metadata?.machineId ?: return@forEach
-            val path = sessionDirectoryPath(row) ?: return@forEach
-            val key = "$mId::${path.replace('\\', '/').trimEnd('/').lowercase()}"
-            if (key !in map && map.values.none { it.machineId == mId && isPathWithinDirectory(path, it.path) }) {
-                val name = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
-                map[key] = DirectoryItem(key, mId, path, name, null)
-            }
-        }
-        map.values.toList()
+    val grouping = remember(state.snapshot.projects, sessions, machines, offline) {
+        buildDirectoryGrouping(
+            projects = state.snapshot.projects,
+            sessions = sessions,
+            machines = machines,
+            offline = offline,
+        )
     }
-
-    val sessionsByDir = remember(directoryItems, sessions) {
-        val substantive = sessions.filter(::isSubstantiveSession)
-        directoryItems.associate { dir ->
-            val matched = substantive.filter { row ->
-                row.metadata?.machineId == dir.machineId &&
-                    sessionDirectoryPath(row)?.let { isPathWithinDirectory(it, dir.path) } == true
-            }.sortedWith(
-                compareByDescending<SessionSummary> { it.pinned == true }
-                    .thenBy { sessionDisplayStatus(it, offline).priority }
-                    .thenByDescending { it.updatedAt },
-            )
-            dir.key to matched
-        }
-    }
+    val directoryItems = grouping.directories
+    val sessionsByDir = grouping.sessionsByDir
 
     val selectedDir = directoryItems.find { it.key == selectedDirectoryKey }
     val selectedDirPreloadIds = remember(selectedDir?.key, sessionsByDir) {
@@ -222,7 +192,7 @@ internal fun DirectoriesTab(
                             importing = false
                             importPath = null
                             importMachineId = null
-                            onSelectDirectoryKey("${imported.machineId}::${imported.path.replace('\\', '/').trimEnd('/').lowercase()}")
+                            onSelectDirectoryKey(directoryKey(imported.machineId, imported.path))
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
@@ -307,9 +277,13 @@ internal fun DirectoriesTab(
                                 }
                             }
                             Text(
-                                dir.path,
+                                if (dir.isScratch) {
+                                    dir.path.ifBlank { "不绑定项目目录的自由对话与未归类会话" }
+                                } else {
+                                    dir.path
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = if (dir.isScratch && dir.path.isBlank()) FontFamily.Default else FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.MiddleEllipsis,
@@ -382,26 +356,32 @@ internal fun DirectoriesTab(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            selectedDir.path,
+                            if (selectedDir.isScratch) {
+                                selectedDir.path.ifBlank { "受控自由对话工作区（不绑定项目目录）" }
+                            } else {
+                                selectedDir.path
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = if (selectedDir.isScratch && selectedDir.path.isBlank()) FontFamily.Default else FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.MiddleEllipsis,
                         )
                     }
-                    Button(
-                        onClick = { onNewWindowInDirectory(selectedDir.machineId, selectedDir.path, selectedDir.displayName) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("新窗口", fontSize = 13.sp)
+                    if (selectedDir.machineId.isNotBlank() && selectedDir.path.isNotBlank()) {
+                        Button(
+                            onClick = { onNewWindowInDirectory(selectedDir.machineId, selectedDir.path, selectedDir.displayName) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("新窗口", fontSize = 13.sp)
+                        }
                     }
                 }
             }

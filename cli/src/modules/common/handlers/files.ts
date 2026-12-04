@@ -1,7 +1,6 @@
 import { logger } from '@/ui/logger'
-import { readFile, realpath, stat, writeFile } from 'fs/promises'
-import { createHash } from 'crypto'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { realpath, stat } from 'fs/promises'
+import { isAbsolute, relative, resolve, sep } from 'path'
 import {
     MAX_WORKSPACE_FILE_READ_BYTES,
     type FileReadResponse,
@@ -28,18 +27,6 @@ interface ReadGeneratedImageRequest {
 
 type ReadGeneratedImageResponse = GeneratedImageResponse
 
-interface WriteFileRequest {
-    path: string
-    content: string
-    expectedHash?: string | null
-}
-
-interface WriteFileResponse {
-    success: boolean
-    hash?: string
-    error?: string
-}
-
 class OutsideWorkspaceError extends Error {
     constructor(message: string) {
         super(message)
@@ -57,34 +44,6 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
         throw new OutsideWorkspaceError('Access denied: resolved path is outside the working directory')
     }
     return realPath
-}
-
-async function resolveWritablePath(path: string, workingDirectory: string): Promise<string> {
-    const realWorkingDirectory = await realpath(workingDirectory)
-    const absoluteTarget = resolve(workingDirectory, path)
-    let canonicalTarget: string
-    try {
-        canonicalTarget = await realpath(absoluteTarget)
-    } catch {
-        const missing: string[] = []
-        let cursor = absoluteTarget
-        canonicalTarget = absoluteTarget
-        while (cursor !== dirname(cursor)) {
-            missing.unshift(basename(cursor))
-            cursor = dirname(cursor)
-            try {
-                canonicalTarget = join(await realpath(cursor), ...missing)
-                break
-            } catch {
-                // Keep walking up until the nearest existing ancestor.
-            }
-        }
-    }
-    const relativePath = relative(realWorkingDirectory, canonicalTarget)
-    if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
-        throw new OutsideWorkspaceError('Access denied: resolved path is outside the working directory')
-    }
-    return canonicalTarget
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
@@ -152,55 +111,6 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
         } catch (error) {
             logger.debug('Failed to read generated image:', error)
             return rpcError(getErrorMessage(error, 'Failed to read generated image'))
-        }
-    })
-
-    rpcHandlerManager.registerHandler<WriteFileRequest, WriteFileResponse>(RPC_METHODS.WriteFile, async (data) => {
-        logger.debug('Write file request:', data.path)
-
-        const validation = validatePath(data.path, workingDirectory)
-        if (!validation.valid) {
-            return rpcError(validation.error ?? 'Invalid file path')
-        }
-
-        try {
-            const targetPath = await resolveWritablePath(data.path, workingDirectory)
-            if (data.expectedHash !== null && data.expectedHash !== undefined) {
-                try {
-                    const existingBuffer = await readFile(targetPath)
-                    const existingHash = createHash('sha256').update(existingBuffer).digest('hex')
-
-                    if (existingHash !== data.expectedHash) {
-                        return rpcError(`File hash mismatch. Expected: ${data.expectedHash}, Actual: ${existingHash}`)
-                    }
-                } catch (error) {
-                    const nodeError = error as NodeJS.ErrnoException
-                    if (nodeError.code !== 'ENOENT') {
-                        throw error
-                    }
-                    return rpcError('File does not exist but hash was provided')
-                }
-            } else {
-                try {
-                    await stat(targetPath)
-                    return rpcError('File already exists but was expected to be new')
-                } catch (error) {
-                    const nodeError = error as NodeJS.ErrnoException
-                    if (nodeError.code !== 'ENOENT') {
-                        throw error
-                    }
-                }
-            }
-
-            const buffer = Buffer.from(data.content, 'base64')
-            await writeFile(targetPath, buffer)
-
-            const hash = createHash('sha256').update(buffer).digest('hex')
-
-            return { success: true, hash }
-        } catch (error) {
-            logger.debug('Failed to write file:', error)
-            return rpcError(getErrorMessage(error, 'Failed to write file'))
         }
     })
 }

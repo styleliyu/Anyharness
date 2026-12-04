@@ -252,8 +252,7 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
                     // ignore malformed URI json
                 }
             }
-            if (!cwd) continue
-
+            const isScratch = !cwd
             const transcriptPath = join(agyHome, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl')
             const file = existsSync(transcriptPath) ? transcriptPath : dbPath
             let modifiedAt = parseIsoOrEpochMs(row.last_modified_time, 0)
@@ -261,7 +260,10 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
                 try { modifiedAt = statSync(file).mtimeMs } catch { modifiedAt = Date.now() }
             }
 
-            const rawTitle = asNonEmptyString(row.title) ?? asNonEmptyString(row.preview) ?? basename(cwd) ?? conversationId.slice(0, 8)
+            const rawTitle = asNonEmptyString(row.title)
+                ?? asNonEmptyString(row.preview)
+                ?? (cwd ? basename(cwd) : null)
+                ?? `自由对话 ${conversationId.slice(0, 8)}`
             const preview = asNonEmptyString(row.preview)
             const appDataDir = asNonEmptyString(row.app_data_dir) ?? basename(agyHome)
             const origin: LocalAgentSessionOrigin = appDataDir.toLowerCase().includes('cli') ? 'local-cli' : 'local-gui'
@@ -275,7 +277,8 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
                 file,
                 modifiedAt: modifiedAt || Date.now(),
                 origin,
-                resumable: true
+                resumable: true,
+                workspaceKind: isScratch ? 'scratch' : 'project'
             })
             if (results.length >= limit) break
         }

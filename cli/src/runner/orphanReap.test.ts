@@ -382,15 +382,16 @@ describe('reapRunnerSpawnedOrphans (stopSession orphan path)', () => {
 describe('run.ts stopSession orphan wiring (production callers)', () => {
     it('imports findStopSessionOrphanTargets and does not call PID-only discovery', () => {
         // Fails on 63bf8b25f (imported findRunnerSpawnedOrphanPids + findOrphans).
-        const runSrc = readFileSync(
-            join(dirname(fileURLToPath(import.meta.url)), 'run.ts'),
-            'utf8'
-        )
-        expect(runSrc).toContain('findStopSessionOrphanTargets')
+        const dir = dirname(fileURLToPath(import.meta.url))
+        const managerSrc = readFileSync(join(dir, 'sessionProcessManager.ts'), 'utf8')
+        const runSrc = readFileSync(join(dir, 'run.ts'), 'utf8')
+        expect(managerSrc).toContain('findStopSessionOrphanTargets')
+        expect(managerSrc).not.toMatch(/\bfindRunnerSpawnedOrphanPids\b/)
+        expect(managerSrc).not.toMatch(/findOrphans\s*:/)
         expect(runSrc).not.toMatch(/\bfindRunnerSpawnedOrphanPids\b/)
         expect(runSrc).not.toMatch(/findOrphans\s*:/)
         // Both sweep sites must wire findTargets through the production helper.
-        const findTargetsSites = runSrc.match(/findTargets:\s*\(id\)\s*=>\s*findStopSessionOrphanTargets/g) ?? []
+        const findTargetsSites = managerSrc.match(/findTargets:\s*\(id\)\s*=>\s*findStopSessionOrphanTargets/g) ?? []
         expect(findTargetsSites.length).toBe(2)
     })
 })

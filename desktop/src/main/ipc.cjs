@@ -34,7 +34,12 @@ function registerIpcHandlers({
 
     handle('state', async () => {
         trayManager.refresh();
-        return { ...controller.snapshot(), installed: fs.existsSync(backend), packaged: app.isPackaged };
+        return {
+            ...controller.snapshot(),
+            appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '',
+            installed: fs.existsSync(backend),
+            packaged: app.isPackaged
+        };
     });
     handle('agents', options => controller.discoverAsync(options || {}));
     handle('readiness', options => controller.readiness(options || {}));
@@ -43,6 +48,8 @@ function registerIpcHandlers({
     handle('probe-channels', () => controller.probeAllChannels());
     handle('active-sessions', async () => {
         const res = await controller.activeSessions();
+        const activeCount = (res.items ?? []).filter(s => s.active).length;
+        controller.updatePowerGuard(activeCount);
         trayManager.updateCounts({ sessions: (res.items ?? []).length });
         return res;
     });
@@ -94,14 +101,26 @@ function registerIpcHandlers({
     handle('apply', async input => {
         const result = await controller.apply(input);
         applyWindowChrome(getMainWindow(), controller.config.theme);
-        if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: controller.config.startOnLogin, path: process.execPath });
+        if (app.isPackaged) {
+            app.setLoginItemSettings({
+                openAtLogin: controller.config.startOnLogin,
+                path: process.execPath,
+                args: ['--hidden']
+            });
+        }
         trayManager.refresh();
         return result;
     });
     handle('save', input => {
         const config = controller.save(input);
         applyWindowChrome(getMainWindow(), config.theme);
-        if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: config.startOnLogin, path: process.execPath });
+        if (app.isPackaged) {
+            app.setLoginItemSettings({
+                openAtLogin: config.startOnLogin,
+                path: process.execPath,
+                args: ['--hidden']
+            });
+        }
         trayManager.refresh();
         return config;
     });
@@ -153,11 +172,39 @@ function registerIpcHandlers({
         };
     });
     handle('access-devices', () => controller.phase === 'running' ? controller.api('/api/access-devices') : { items: [] });
-    handle('revoke-device', id => {
+    handle('rename-device', (id, name) => controller.renameDevice(id, name));
+    handle('revoke-device', async id => {
         if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) throw new Error('设备身份无效');
+        const choice = await dialog.showMessageBox(getMainWindow(), {
+            type: 'warning',
+            buttons: ['取消', '撤销该设备'],
+            defaultId: 0,
+            cancelId: 0,
+            message: '确认撤销该手机设备的访问授权？',
+            detail: '撤销后该手机将立即断开连接，需重新扫描二维码配对。'
+        });
+        if (choice.response !== 1) return { cancelled: true };
         return controller.api(`/api/access-devices/${encodeURIComponent(id)}/revoke`, {});
     });
-    handle('revoke-devices', () => controller.api('/api/access-devices/revoke-all', {}));
+    handle('revoke-devices', async () => {
+        const choice = await dialog.showMessageBox(getMainWindow(), {
+            type: 'warning',
+            buttons: ['取消', '撤销全部设备'],
+            defaultId: 0,
+            cancelId: 0,
+            message: '确认撤销全部已配对手机？',
+            detail: '所有已配对手机都将立即断开，需重新扫码配对。'
+        });
+        if (choice.response !== 1) return { cancelled: true };
+        return controller.api('/api/access-devices/revoke-all', {});
+    });
+    handle('logs-query', filter => controller.logRing.query(filter || {}));
+    handle('export-diagnostics', async () => {
+        const version = typeof app.getVersion === 'function' ? app.getVersion() : '';
+        const bundle = await controller.buildDiagnosticBundle(version);
+        clipboard.writeText(bundle);
+        return { copied: true, length: bundle.length };
+    });
     handle('rotate', async () => {
         const choice = await dialog.showMessageBox(getMainWindow(), {
             type: 'warning',

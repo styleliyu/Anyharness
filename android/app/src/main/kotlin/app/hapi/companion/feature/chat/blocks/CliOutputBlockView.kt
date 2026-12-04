@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import app.hapi.companion.ui.markdown.LocalCodeWrapEnabled
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
@@ -29,21 +30,25 @@ fun CliOutputBlockView(block: CliOutputBlock, modifier: Modifier = Modifier) {
     TerminalText(text = block.text, modifier = modifier)
 }
 
-/** Shared terminal-look text panel (cli output + tool stdout). */
+/** Shared terminal-look text panel (cli output + tool stdout). Honors [softWrap] (RL-4). */
 @Composable
-internal fun TerminalText(text: String, modifier: Modifier = Modifier, isError: Boolean = false) {
+internal fun TerminalText(
+    text: String,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    softWrap: Boolean = LocalCodeWrapEnabled.current,
+) {
     val colors = MaterialTheme.hapi
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.codeBackground)
-            .horizontalScroll(rememberScrollState()),
-    ) {
+    val baseModifier = modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(10.dp))
+        .background(colors.codeBackground)
+    val boxModifier = if (softWrap) baseModifier else baseModifier.horizontalScroll(rememberScrollState())
+    Box(modifier = boxModifier) {
         Text(
             text = text,
             style = HapiTypography.code,
-            softWrap = false,
+            softWrap = softWrap,
             color = if (isError) MaterialTheme.colorScheme.error else colors.inlineCodeForeground,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         )

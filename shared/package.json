@@ -22,9 +22,6 @@
         "./sessionExport": "./src/sessionExport.ts",
         "./sessionLifecycle": "./src/sessionLifecycle.ts",
         "./types": "./src/types.ts",
-        "./voice": "./src/voice.ts",
-        "./voicePickerCatalog": "./src/voicePickerCatalog.ts",
-        "./voice-personality": "./src/voicePersonality.ts",
         "./usage": "./src/usage.ts",
         "./settingsFileLock": "./src/settingsFileLock.ts",
         "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts"

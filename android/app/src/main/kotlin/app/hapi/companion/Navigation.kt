@@ -40,9 +40,6 @@ import app.hapi.companion.feature.chat.ChatHost
 import app.hapi.companion.feature.chat.ChatViewModel
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.blocks.fetchGeneratedMediaFile
-import app.hapi.companion.feature.chat.composer.DictationController
-import app.hapi.companion.feature.chat.composer.HapiDictationApi
-import app.hapi.companion.feature.chat.composer.MediaRecorderDictation
 import app.hapi.companion.feature.files.ApiFilesGateway
 import app.hapi.companion.feature.files.FileViewerScreen
 import app.hapi.companion.feature.files.FileViewerStrings
@@ -67,9 +64,6 @@ import app.hapi.companion.feature.share.ShareScreen
 import app.hapi.companion.feature.share.ShareSessionGateway
 import app.hapi.companion.feature.share.ShareTarget
 import app.hapi.companion.feature.share.ShareTargetController
-import app.hapi.companion.feature.settings.SettingsGeneralScreen
-import app.hapi.companion.feature.settings.SettingsHubScreen
-import app.hapi.companion.feature.settings.SettingsViewModel
 import app.hapi.companion.feature.settings.StorageScreen
 import app.hapi.companion.feature.settings.StorageViewModel
 import app.hapi.companion.feature.settings.UsageScreen
@@ -144,13 +138,7 @@ object Routes {
     const val PAIRING_SCAN = "pairing/scan"
     const val PAIRING_MANUAL = "pairing/manual"
 
-    /**
-     * Settings hub (category directory) + flat subpage routes (B-M4e → P2
-     * hub IA). Usage/Storage are owner-only dashboards reached straight from
-     * the hub rows; General holds the uncategorized items.
-     */
-    const val SETTINGS = "settings"
-    const val SETTINGS_GENERAL = "settings/general"
+    /** Subpage dashboards reachable from the unified Settings tab. */
     const val SETTINGS_USAGE = "settings/usage"
     const val SETTINGS_STORAGE = "settings/storage"
 }
@@ -358,43 +346,10 @@ fun HapiNavigation() {
                 onSignOut = { scope.launch { graph.signOut(activeHubUrl) } },
                 onOpenSession = { sessionId -> navController.navigate(Routes.chat(sessionId)) },
                 onNewSession = { navController.navigate(Routes.newSession()) },
-                onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 onOpenUsage = { navController.navigate(Routes.SETTINGS_USAGE) },
                 onOpenStorage = { navController.navigate(Routes.SETTINGS_STORAGE) },
                 connectionChrome = hubGraph.connectionChrome,
                 runnerSkewChrome = hubGraph.runnerSkewChrome,
-            )
-        }
-
-        composable(Routes.SETTINGS) {
-            val hubGraph = activeHubGraph ?: return@composable
-            val holder = viewModel<SettingsViewModelHolder>(
-                key = "settings:${hubGraph.hubUrl}",
-                factory = viewModelFactory { SettingsViewModelHolder(graph, hubGraph, probeHealth = false) },
-            )
-            val deviceLabel = remember(hubGraph.hubUrl) { mutableStateOf<String?>(null) }
-            LaunchedEffect(hubGraph.hubUrl) {
-                val claims = hubGraph.session.ensureFreshToken()?.let { app.hapi.data.auth.JwtPeek.peek(it) }
-                deviceLabel.value = claims?.deviceId?.let { "本机设备：$it\n电脑可单独撤销此设备；移除本机连接仅清除手机保存的凭据。" }
-                    ?: "当前使用旧共享凭据；请从电脑的新二维码重新配对，才能单独撤销此设备。"
-            }
-            SettingsHubScreen(
-                deviceLabel = deviceLabel.value,                hubUrl = hubGraph.hubUrl,
-                viewModel = holder.viewModel,
-                onOpenCategory = { route -> navController.navigate(route) },
-                onBack = { navController.popBackStack() },
-            )
-        }
-
-        composable(Routes.SETTINGS_GENERAL) {
-            val hubGraph = activeHubGraph ?: return@composable
-            val holder = viewModel<SettingsViewModelHolder>(
-                key = "settingsGeneral:${hubGraph.hubUrl}",
-                factory = viewModelFactory { SettingsViewModelHolder(graph, hubGraph) },
-            )
-            SettingsGeneralScreen(
-                viewModel = holder.viewModel,
-                onBack = { navController.popBackStack() },
             )
         }
 
@@ -508,7 +463,6 @@ fun HapiNavigation() {
                         popUpTo(Routes.CHAT) { inclusive = true }
                     }
                 },
-                dictation = holder.dictation,
                 onOpenFiles = { navController.navigate(Routes.files(sessionId)) },
                 onOpenFile = { path, line ->
                     // Chat citations open full mode; the cited line renders as
@@ -782,11 +736,11 @@ private class SessionListViewModelHolder : ViewModel() {
     }
 }
 
-/** Same shell for the per-session [ChatViewModel] (+ its dictation controller). */
+/** Same shell for the per-session [ChatViewModel]. */
 private class ChatViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,
-    appContext: Context,
+    @Suppress("UNUSED_PARAMETER") appContext: Context,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -803,18 +757,7 @@ private class ChatViewModelHolder(
         drafts = hubGraph.chatDrafts,
     )
 
-    /**
-     * Holder-scoped so a recording survives rotation; [onCleared] discards
-     * any take still open when the screen goes away for good.
-     */
-    val dictation = DictationController(
-        api = HapiDictationApi(hubGraph.session.api),
-        recorder = MediaRecorderDictation(appContext),
-        scope = scope,
-    )
-
     override fun onCleared() {
-        dictation.cancel()
         // Flush the full input before releasing the session holder.
         viewModel.stop()
         scope.cancel()
@@ -872,39 +815,7 @@ private class FileViewerViewModelHolder(
     }
 }
 
-/**
- * Shells for the settings graph (B-M4e). Settings/usage/storage are hub-scoped
- * (keys include the hub origin): a hub switch swaps in fresh state.
- */
-private class SettingsViewModelHolder(
-    graph: AppGraph,
-    hubGraph: HubGraph,
-    /** The hub directory needs only the owner gate; skip its About `/health` probe. */
-    probeHealth: Boolean = true,
-) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    val viewModel = SettingsViewModel(
-        themePrefs = graph.themePrefs,
-        languagePrefs = graph.languagePrefs,
-        hubUrl = hubGraph.hubUrl,
-        currentJwt = {
-            // Store reads may block (EncryptedSharedPreferences) and the
-            // fallback exchange is network I/O.
-            withContext(Dispatchers.IO) {
-                hubGraph.session.authenticator.currentJwt() ?: hubGraph.session.ensureFreshToken()
-            }
-        },
-        fetchHealth = { hubGraph.session.api.health() },
-        scope = scope,
-        probeHealth = probeHealth,
-    )
-
-    override fun onCleared() {
-        scope.cancel()
-    }
-}
-
+/** Shells for usage/storage dashboards reached from the unified Settings tab. */
 private class UsageViewModelHolder(hubGraph: HubGraph) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 

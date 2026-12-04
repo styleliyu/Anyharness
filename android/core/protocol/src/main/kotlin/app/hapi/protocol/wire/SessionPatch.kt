@@ -57,8 +57,6 @@ data class SessionPatch(
     val collaborationMode: String? = null,
     val copilotAgentMode: String? = null,
     val backgroundTaskCount: Int? = null,
-    /** Bare refetch trigger for `GET /sessions/:id/scratchlist`; carries no data. */
-    val scratchlistUpdatedAt: Long? = null,
     val contentRevision: Long? = null,
     val readState: SessionReadState? = null,
 )
@@ -70,8 +68,9 @@ object SessionPatches {
         "metadata", "agentState", "todos", "teamState",
         "model", "modelReasoningEffort", "effort", "serviceTier",
         "permissionMode", "collaborationMode", "copilotAgentMode",
-        "backgroundTaskCount", "scratchlistUpdatedAt",
-        // Web-only status-panel list; accepted so the patch is not refetched.
+        "backgroundTaskCount",
+        // Legacy / web-only keys: accepted and ignored so patches don't trigger a full refetch.
+        "scratchlistUpdatedAt",
         "backgroundTasks",
     )
 
@@ -143,7 +142,6 @@ object SessionPatches {
                     if (mode == "fleet") "interactive" else mode
                 },
                 backgroundTaskCount = obj["backgroundTaskCount"]?.let { it.intOrNull ?: return null },
-                scratchlistUpdatedAt = obj["scratchlistUpdatedAt"]?.let { it.longOrNull ?: return null },
             )
         } catch (_: Exception) {
             null

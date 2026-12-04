@@ -56,6 +56,7 @@ data class SessionMetadata(
     val runtimeConfiguration: RuntimeConfigurationStatus? = null,
     val harnessTask: HarnessTaskIdentity? = null,
     val sessionOrigin: String? = null,
+    val workspaceKind: String? = null,
 )
 
 @Serializable

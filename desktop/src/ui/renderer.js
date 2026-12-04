@@ -8,12 +8,16 @@ import {
     resetAgentAuto,
     bindAgentsEvents
 } from './pages/agents.js';
-import { renderSettingsPage, bindSettingsEvents } from './pages/settings.js';
+import { renderSettingsPage, bindSettingsEvents, renderLogOutput } from './pages/settings.js';
 
 function renderChrome() {
     const snap = state.snapshot;
     if (!snap) return;
     applyThemeDom(snap.config?.theme || 'light');
+    if (snap.appVersion) {
+        const verEl = $('app-version');
+        if (verEl) verEl.textContent = `v${snap.appVersion}`;
+    }
 
     const running = snap.phase === 'running';
     const starting = snap.phase === 'starting' || snap.reloadingRunner;
@@ -227,9 +231,38 @@ function bindGlobalEvents() {
             }
             return;
         }
+        if (target.dataset.renameId) {
+            state.renamingDeviceId = target.dataset.renameId;
+            renderConnectPage(refreshPairing);
+            return;
+        }
+        if (target.dataset.renameCancel) {
+            state.renamingDeviceId = null;
+            renderConnectPage(refreshPairing);
+            return;
+        }
+        if (target.dataset.renameSave) {
+            const devId = target.dataset.renameSave;
+            const input = document.querySelector(`[data-rename-input="${devId}"]`);
+            const nextName = input?.value?.trim();
+            if (!nextName) {
+                showToast('设备名称不能为空', true);
+                return;
+            }
+            try {
+                await api['rename-device'](devId, nextName);
+                state.renamingDeviceId = null;
+                showToast('已更新设备名称');
+                await refreshDevices();
+            } catch (error) {
+                showToast(error.message || '重命名失败', true);
+            }
+            return;
+        }
         if (target.dataset.revokeId) {
             try {
-                await api['revoke-device'](target.dataset.revokeId);
+                const res = await api['revoke-device'](target.dataset.revokeId);
+                if (res?.cancelled) return;
                 showToast('已撤销该手机设备授权');
                 await refreshDevices();
             } catch (error) {
@@ -284,6 +317,18 @@ function bindGlobalEvents() {
 }
 
 bindGlobalEvents();
+if (typeof api.onLogBatch === 'function') {
+    api.onLogBatch(batch => {
+        if (!Array.isArray(batch) || !batch.length) return;
+        state.logEntries.push(...batch);
+        if (state.logEntries.length > 1000) {
+            state.logEntries.splice(0, state.logEntries.length - 1000);
+        }
+        if (state.page === 'settings' && state.logsExpanded && !state.logPaused) {
+            renderLogOutput();
+        }
+    });
+}
 void refreshAll();
 setInterval(() => {
     if (state.page === 'connect' && document.visibilityState === 'visible') updateQrCountdownText(refreshPairing);

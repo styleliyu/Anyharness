@@ -73,7 +73,9 @@ class TrayManager {
             : this.controller.phase === 'starting'
                 ? '◐ 正在启动连接服务…'
                 : '○ 连接服务已停止';
-        const signature = `${running ? '1' : '0'}|${statusLabel}`;
+        const preventSleep = this.controller.config.preventSleep !== false;
+        const powerBlocking = Boolean(this.controller.powerGuard?.isBlocking?.());
+        const signature = `${running ? '1' : '0'}|${preventSleep ? '1' : '0'}|${powerBlocking ? '1' : '0'}|${statusLabel}`;
         if (signature === this.lastSignature) return;
         this.lastSignature = signature;
         this.tray.setToolTip(`AnyHarness · ${statusLabel}`);
@@ -84,6 +86,15 @@ class TrayManager {
             running
                 ? { label: '停止连接服务', click: () => { void this.controller.stop().finally(() => this.refresh()); } }
                 : { label: '启动连接服务', click: () => { void this.controller.start().catch(() => {}).finally(() => this.refresh()); } },
+            {
+                label: powerBlocking ? '活跃任务防休眠（已生效）' : '活跃任务自动防休眠',
+                type: 'checkbox',
+                checked: preventSleep,
+                click: () => {
+                    const next = { ...this.controller.config, preventSleep: !preventSleep };
+                    void Promise.resolve(this.controller.apply(next)).catch(() => {}).finally(() => this.refresh());
+                }
+            },
             { type: 'separator' },
             { label: '退出底座（Agent 进程保持独立运行）', click: () => this.app.quit() }
         ]));

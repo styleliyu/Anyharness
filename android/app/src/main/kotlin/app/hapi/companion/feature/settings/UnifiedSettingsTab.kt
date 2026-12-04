@@ -1,5 +1,8 @@
 package app.hapi.companion.feature.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -25,6 +28,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +41,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,22 +59,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hapi.companion.BuildConfig
+import app.hapi.companion.di.HubGraph
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.feature.files.FilePreviewCache
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
+import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
+import app.hapi.companion.feature.taskwatch.TaskWatchService
 import app.hapi.companion.feature.update.AppUpdatePanel
+import app.hapi.data.net.EndpointChannel
+import app.hapi.data.net.EndpointProbeResult
+import app.hapi.data.net.EndpointRouter
+import app.hapi.protocol.wire.MachineHealth
 import app.hapi.protocol.wire.SUPPORTED_PROTOCOL_VERSION
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
- * Unified 5-section Global Settings center (PRD #fr-3 §4.3 & DESIGN #arch-mobile-home §5.3):
- * 1. Host PC & Pairing Management
- * 2. Dynamic Island Preferences
- * 3. Appearance & Reading Typography
+ * Unified 5-section Global Settings center (PRD #sec-1-settings-taxonomy & FR-2.4):
+ * 1. Host PC, Dual-Channel Network & Diagnostics
+ * 2. Dynamic Island & Keep-Alive Preferences
+ * 3. Appearance (incl. Pure OLED) & Reading Typography
  * 4. Token Usage, Local File Cache & Hub Storage
- * 5. Updates & About (v0.5.0)
+ * 5. Redacted Diagnostic Export, Updates & About
  */
 @Composable
 internal fun UnifiedSettingsTab(
@@ -81,26 +99,58 @@ internal fun UnifiedSettingsTab(
     onSignOut: () -> Unit,
     onOpenUsage: () -> Unit,
     onOpenStorage: () -> Unit,
+    hubGraph: HubGraph? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val graph = LocalAppGraph.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val prefs = remember(context) { HarnessPrefs(context) }
 
     val theme by graph.themePrefs.settings.collectAsState(initial = ThemeSettings())
     val language by graph.languagePrefs.language.collectAsState(initial = AppLanguage.SYSTEM)
+    val endpointRouter = hubGraph?.session?.endpointRouter
+    val routeState = endpointRouter?.state?.collectAsState()?.value
+    val machines = hubGraph?.machineStore?.machines?.collectAsState()?.value.orEmpty()
+    val primaryMachine = remember(machines) { machines.firstOrNull { it.active } ?: machines.firstOrNull() }
 
-    var islandEnabled by remember { mutableStateOf(prefs.islandEnabled()) }
+    val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     var islandAutoHide by remember { mutableStateOf(prefs.islandAutoHideInApp()) }
-    var codeWrap by remember { mutableStateOf(prefs.codeWrapEnabled()) }
+    val codeWrap by HarnessPrefsRuntime.codeWrapEnabled.collectAsState()
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var cacheStats by remember { mutableStateOf(FilePreviewCache.stats(context)) }
     var cacheClearedHint by remember { mutableStateOf(false) }
+    var diagCopiedHint by remember { mutableStateOf(false) }
+    var showNetworkDiagnostics by remember { mutableStateOf(false) }
+
+    // Refresh overlay permission immediately when user returns from system settings (FR-2.4).
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                overlayGranted = Settings.canDrawOverlays(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
+        HarnessPrefsRuntime.syncFrom(context)
         overlayGranted = Settings.canDrawOverlays(context)
         cacheStats = FilePreviewCache.stats(context)
+    }
+
+    val channelLabel = when (routeState?.channel) {
+        EndpointChannel.LAN -> "局域网直连"
+        EndpointChannel.PUBLIC -> "公网中继"
+        null -> if (activeHubUrl.startsWith("http://")) "局域网直连" else "公网中继"
+    }
+    val rttBadge = routeState?.rttMs?.let { rtt ->
+        "${rtt}ms · ${rttQualityLabel(rtt)}"
+    }
+    val healthSummary = remember(primaryMachine?.health) {
+        formatMachineHealth(primaryMachine?.health)
     }
 
     Column(
@@ -110,8 +160,8 @@ internal fun UnifiedSettingsTab(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Host PC & Pairing Management
-        EditorialSettingsGroup(eyebrow = "01 · 工作电脑与配对管理") {
+        // 1. Host PC, Dual-Channel Network & Diagnostics
+        EditorialSettingsGroup(eyebrow = "01 · 工作电脑与网络诊断") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -123,30 +173,71 @@ internal fun UnifiedSettingsTab(
                         .clip(CircleShape)
                         .background(if (hostOnline) AnyHarnessColors.Sage else AnyHarnessColors.OfflineGray),
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "$hostLabel · ${if (hostOnline) "在线" else "离线"}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                        ) {
+                            Text(
+                                text = channelLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     Text(
-                        text = "$hostLabel · ${if (hostOnline) "在线" else "离线"}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = activeHubUrl,
+                        text = routeState?.activeUrl ?: activeHubUrl,
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val telemetryParts = buildList {
+                        rttBadge?.let { add("延迟 $it") }
+                        healthSummary?.let { add(it) }
+                    }
+                    if (telemetryParts.isNotEmpty()) {
+                        Text(
+                            text = telemetryParts.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (!deviceId.isNullOrBlank()) {
                         Text(
                             text = "设备标识：${deviceId.take(16)}…",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                 }
+            }
+
+            if (endpointRouter != null) {
+                SettingsCardDivider()
+                EditorialActionRow(
+                    title = "双通道测速与切换",
+                    subtitle = if (endpointRouter.lanUrl != null) {
+                        "实时检测局域网与公网隧道 RTT，可一键重新竞速"
+                    } else {
+                        "检测当前连接通道延迟与可达性"
+                    },
+                    trailingText = rttBadge ?: "测速",
+                    onClick = { showNetworkDiagnostics = true },
+                )
             }
 
             if (pairedHubs.size > 1) {
@@ -155,6 +246,8 @@ internal fun UnifiedSettingsTab(
                     Text("切换已配对电脑", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     pairedHubs.forEach { hub ->
                         val active = hub == activeHubUrl
+                        val displayTitle = if (active) hostLabel else formatHubAuthority(hub)
+                        val authority = formatHubAuthority(hub)
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -168,19 +261,42 @@ internal fun UnifiedSettingsTab(
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = Uri.parse(hub).authority ?: hub,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                active && hostOnline -> AnyHarnessColors.Sage
+                                                active -> AnyHarnessColors.OfflineGray
+                                                else -> MaterialTheme.colorScheme.outline
+                                            },
+                                        ),
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = displayTitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (displayTitle != authority) {
+                                        Text(
+                                            text = authority,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                                 if (active) {
                                     Text(
-                                        "当前",
+                                        if (hostOnline) "当前 · 在线" else "当前",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.tertiary,
                                         fontWeight = FontWeight.SemiBold,
@@ -218,11 +334,14 @@ internal fun UnifiedSettingsTab(
         EditorialSettingsGroup(eyebrow = "02 · 灵动岛偏好") {
             EditorialSwitchRow(
                 title = "启用灵动岛悬浮窗",
-                subtitle = "允许通过灵动岛在桌面及其他应用上方随时查看进度与审批",
+                subtitle = "关闭后将立即撤下悬浮窗并隐藏顶栏与会话内快捷入口",
                 checked = islandEnabled,
-                onCheckedChange = {
-                    islandEnabled = it
-                    prefs.setIslandEnabled(it)
+                onCheckedChange = { enabled ->
+                    prefs.setIslandEnabled(enabled)
+                    if (!enabled) {
+                        TaskWatchService.stop(context)
+                    }
+                    AppDiagnosticsLog.record("INFO", "Settings", "islandEnabled=$enabled")
                 },
             )
             SettingsCardDivider()
@@ -254,35 +373,36 @@ internal fun UnifiedSettingsTab(
         EditorialSettingsGroup(eyebrow = "03 · 外观与排版") {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Claude Editorial 主题", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    val choices = listOf(
-                        ThemeMode.LIGHT to "宣纸暖白",
-                        ThemeMode.DARK to "炭墨暖黑",
-                        ThemeMode.SYSTEM to "跟随系统",
-                    )
-                    choices.forEach { (mode, label) ->
-                        val selected = theme.mode == mode
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                            modifier = Modifier.weight(1f).clickable {
-                                scope.launch {
-                                    graph.themePrefs.setMode(mode)
-                                    graph.themePrefs.setDynamicColor(false)
+                val themeRows = listOf(
+                    listOf(ThemeMode.LIGHT to "宣纸暖白", ThemeMode.DARK to "炭墨暖黑"),
+                    listOf(ThemeMode.OLED to "纯黑 OLED", ThemeMode.SYSTEM to "跟随系统"),
+                )
+                themeRows.forEach { rowChoices ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        rowChoices.forEach { (mode, label) ->
+                            val selected = theme.mode == mode
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier.weight(1f).clickable {
+                                    scope.launch {
+                                        graph.themePrefs.setMode(mode)
+                                        graph.themePrefs.setDynamicColor(false)
+                                    }
+                                },
+                            ) {
+                                Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
                                 }
-                            },
-                        ) {
-                            Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = label,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
                             }
                         }
                     }
@@ -291,11 +411,11 @@ internal fun UnifiedSettingsTab(
             SettingsCardDivider()
             EditorialSwitchRow(
                 title = "代码块自动折行",
-                subtitle = "小屏阅读代码与命令输出时减少横向拖拽",
+                subtitle = "小屏阅读代码与命令输出时即时生效，减少横向拖拽",
                 checked = codeWrap,
-                onCheckedChange = {
-                    codeWrap = it
-                    prefs.setCodeWrapEnabled(it)
+                onCheckedChange = { enabled ->
+                    prefs.setCodeWrapEnabled(enabled)
+                    AppDiagnosticsLog.record("INFO", "Settings", "codeWrapEnabled=$enabled")
                 },
             )
             SettingsCardDivider()
@@ -379,8 +499,31 @@ internal fun UnifiedSettingsTab(
             )
         }
 
-        // 5. About & Companion App Update
-        EditorialSettingsGroup(eyebrow = "05 · 关于与版本更新") {
+        // 5. Diagnostics, About & Companion App Update
+        EditorialSettingsGroup(eyebrow = "05 · 诊断与关于") {
+            EditorialActionRow(
+                title = "复制脱敏诊断包",
+                subtitle = "导出网络通道、最近运行日志与崩溃堆栈（自动脱敏所有 Token 与密钥）",
+                trailingText = if (diagCopiedHint) "已复制" else "一键导出",
+                onClick = {
+                    val bundle = AppDiagnosticsLog.exportRedactedBundle(
+                        context = context,
+                        extraSummary = mapOf(
+                            "protocolVersion" to "v$SUPPORTED_PROTOCOL_VERSION",
+                            "hostLabel" to hostLabel,
+                            "hostOnline" to hostOnline.toString(),
+                            "channel" to channelLabel,
+                            "rttMs" to (routeState?.rttMs?.toString() ?: "n/a"),
+                            "activeUrl" to (routeState?.activeUrl ?: activeHubUrl),
+                            "health" to (healthSummary ?: "n/a"),
+                        ),
+                    )
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("AnyHarness Diagnostics", bundle))
+                    diagCopiedHint = true
+                },
+            )
+            SettingsCardDivider()
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -416,6 +559,164 @@ internal fun UnifiedSettingsTab(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (showNetworkDiagnostics && endpointRouter != null) {
+        NetworkDiagnosticsDialog(
+            router = endpointRouter,
+            onDismiss = { showNetworkDiagnostics = false },
+        )
+    }
+}
+
+@Composable
+private fun NetworkDiagnosticsDialog(
+    router: EndpointRouter,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val currentRoute by router.state.collectAsState()
+    var probing by remember { mutableStateOf(true) }
+    var lanResult by remember { mutableStateOf<EndpointProbeResult?>(null) }
+    var publicResult by remember { mutableStateOf<EndpointProbeResult?>(null) }
+    var switchNote by remember { mutableStateOf<String?>(null) }
+
+    fun runProbe() {
+        probing = true
+        switchNote = null
+        scope.launch {
+            val (lan, pub) = router.probeBoth()
+            lanResult = lan
+            publicResult = pub
+            probing = false
+            AppDiagnosticsLog.record(
+                "INFO",
+                "NetDiag",
+                "probe lan=${lan?.ok}/${lan?.rttMs}ms pub=${pub.ok}/${pub.rttMs}ms active=${currentRoute.channel}",
+            )
+        }
+    }
+
+    LaunchedEffect(router) { runProbe() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("双通道网络诊断", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "当前通道：${if (currentRoute.channel == EndpointChannel.LAN) "局域网直连" else "公网中继"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (probing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("正在并行探测局域网与公网延迟…", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    if (router.lanUrl != null) {
+                        ProbeResultRow(
+                            label = "局域网直连",
+                            endpoint = router.lanUrl.orEmpty(),
+                            result = lanResult,
+                        )
+                    } else {
+                        Text(
+                            text = "局域网直连：未配置局域网地址",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ProbeResultRow(
+                        label = "主连接 / 公网中继",
+                        endpoint = router.primaryUrl,
+                        result = publicResult,
+                    )
+                }
+                switchNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !probing,
+                onClick = {
+                    scope.launch {
+                        probing = true
+                        val next = router.selectBestEndpoint(isWifi = router.lanUrl != null)
+                        val (lan, pub) = router.probeBoth()
+                        lanResult = lan
+                        publicResult = pub
+                        probing = false
+                        switchNote = "已切换至 ${if (next.channel == EndpointChannel.LAN) "局域网直连" else "公网中继"}"
+                    }
+                },
+            ) {
+                Text("重新竞速切换")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(enabled = !probing, onClick = { runProbe() }) { Text("重新测速") }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ProbeResultRow(
+    label: String,
+    endpoint: String,
+    result: EndpointProbeResult?,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    text = endpoint,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val rtt = result?.rttMs
+            val statusText = when {
+                result == null -> "—"
+                result.ok && rtt != null -> "${rtt}ms · ${rttQualityLabel(rtt)}"
+                result.ok -> "可达"
+                else -> "不可达"
+            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (result?.ok == true) AnyHarnessColors.Sage else MaterialTheme.colorScheme.error,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 
@@ -519,6 +820,31 @@ private fun EditorialActionRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+private fun rttQualityLabel(rttMs: Long): String = when {
+    rttMs <= 80L -> "极佳"
+    rttMs <= 200L -> "良好"
+    rttMs <= 450L -> "一般"
+    else -> "偏慢"
+}
+
+private fun formatHubAuthority(hubUrl: String): String =
+    runCatching { Uri.parse(hubUrl).authority }.getOrNull()?.takeIf { it.isNotBlank() } ?: hubUrl
+
+private fun formatMachineHealth(health: MachineHealth?): String? {
+    if (health == null) return null
+    val parts = buildList {
+        health.cpuPercent?.let { add("CPU ${it.roundToInt()}%") }
+        health.memoryPercent?.let { add("内存 ${it.roundToInt()}%") }
+        health.uptimeSeconds?.let { sec ->
+            val hours = (sec / 3600.0).toInt()
+            if (hours >= 24) add("已运行 ${hours / 24}天${hours % 24}时")
+            else if (hours >= 1) add("已运行 ${hours}小时")
+            else add("已运行 ${(sec / 60.0).toInt().coerceAtLeast(1)}分")
+        }
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
 private fun formatCacheBytes(bytes: Long): String = when {

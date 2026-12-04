@@ -84,20 +84,17 @@ import app.hapi.companion.feature.diff.fetchSessionGitChanges
 import app.hapi.companion.feature.home.AgentFlavorBadge
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.home.taskStatusLabel
+import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
 import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchService
 import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.git.GitStatusFiles
-import app.hapi.companion.feature.chat.composer.DictationErrorKind
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
 import app.hapi.companion.feature.chat.attachments.CameraCapture
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.composer.ChatComposer
-import app.hapi.companion.feature.chat.composer.DictationController
-import app.hapi.companion.feature.chat.composer.DictationEvent
-import app.hapi.companion.feature.chat.composer.DictationState
 import app.hapi.companion.feature.chat.composer.GitBranchGlyph
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.feature.chat.composer.WindowStatusGlyph
@@ -138,8 +135,6 @@ internal fun ChatScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
-    /** null ⇒ mic button hidden (tests / previews without a controller). */
-    dictation: DictationController? = null,
     /** Top-bar folder icon → session files browser (B-M4c). */
     onOpenFiles: () -> Unit = {},
     /** Markdown file citations → file viewer (full mode; optional line hint). */
@@ -184,8 +179,9 @@ internal fun ChatScreen(
     val appGraph = LocalAppGraph.current
     val activeHubGraph by appGraph.activeHubGraph.collectAsState()
     val effectiveHub = hub ?: activeHubGraph
+    val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     val watchTarget by TaskWatchRuntime.target.collectAsState()
-    val isWatchedOnIsland = activeHubGraph != null &&
+    val isWatchedOnIsland = islandEnabled && activeHubGraph != null &&
         watchTarget?.hubUrl == activeHubGraph?.hubUrl &&
         watchTarget?.sessionId == viewModel.sessionId
     LaunchedEffect(effectiveHub, viewModel.sessionId, showChangesTab, gitRefreshTick) {
@@ -218,56 +214,7 @@ internal fun ChatScreen(
     }
 
     val context = LocalContext.current
-    // ------------------------------------------------------------ dictation --
-    val dictationState = dictation?.state?.collectAsState()?.value ?: DictationState.Idle
-    val dictationAvailable = dictation?.isAvailable?.collectAsState()?.value ?: false
-    LaunchedEffect(dictation) {
-        dictation?.refreshAvailability()
-    }
-    LaunchedEffect(dictation, context) {
-        dictation?.events?.collect { event ->
-            when (event) {
-                is DictationEvent.Transcribed -> viewModel.appendDictatedText(event.text)
-                DictationEvent.NoProvider -> snackbarHostState.showSnackbar(
-                    context.getString(R.string.chat_notice_no_transcription),
-                )
-                is DictationEvent.Error -> snackbarHostState.showSnackbar(
-                    event.detail ?: context.getString(
-                        when (event.kind) {
-                            DictationErrorKind.StartFailed -> R.string.chat_dictation_start_failed
-                            DictationErrorKind.HubUnreachable -> R.string.chat_dictation_hub_unreachable
-                            DictationErrorKind.RecordingFailed -> R.string.chat_dictation_recording_failed
-                            DictationErrorKind.NoAudio -> R.string.chat_dictation_no_audio
-                            DictationErrorKind.TranscriptionFailed -> R.string.chat_dictation_failed
-                        },
-                    ),
-                )
-            }
-        }
-    }
     val scope = rememberCoroutineScope()
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            dictation?.toggle()
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.chat_notice_mic_permission))
-            }
-        }
-    }
-    val onDictationToggle: () -> Unit = toggle@{
-        val controller = dictation ?: return@toggle
-        // Stopping never needs the permission; starting checks + requests it.
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        when {
-            dictationState !is DictationState.Idle -> controller.toggle()
-            granted -> controller.toggle()
-            else -> micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
     val slashSuggestions by viewModel.slashSuggestions.collectAsState()
     val mentionSuggestions by viewModel.mentionSuggestions.collectAsState()
 
@@ -375,7 +322,7 @@ internal fun ChatScreen(
 
     fun toggleWatchOnIsland(enabled: Boolean) {
         val active = activeHubGraph ?: return
-        if (!enabled) {
+        if (!enabled || !islandEnabled) {
             TaskWatchService.stop(context)
             return
         }
@@ -448,6 +395,7 @@ internal fun ChatScreen(
                             header = state.header,
                             gitChanges = gitChanges,
                             contextUsage = state.contextUsage,
+                            islandEnabled = islandEnabled,
                             isWatchedOnIsland = isWatchedOnIsland,
                             onToggleWatchOnIsland = ::toggleWatchOnIsland,
                             onCopyPath = { path -> copyToClipboard("完整路径", path) },
@@ -554,9 +502,6 @@ internal fun ChatScreen(
                         pendingSchedule = pendingSchedule,
                         onScheduleSelected = viewModel::setPendingSchedule,
                         onClearSchedule = { viewModel.setPendingSchedule(null) },
-                        dictation = if (dictationAvailable) dictationState else null,
-                        onDictationToggle = onDictationToggle,
-                        onDictationCancel = { dictation?.cancel() },
                         modelPillLabel = modelPillLabel,
                         onOpenModelPicker = if (modelPillLabel != null) {
                             { configSheetSection = ConfigSheetSection.MODEL }
@@ -799,6 +744,7 @@ private fun WindowStatusPopover(
     header: ChatHeaderUi,
     gitChanges: GitStatusFiles?,
     contextUsage: ContextUsageIndicator?,
+    islandEnabled: Boolean,
     isWatchedOnIsland: Boolean,
     onToggleWatchOnIsland: (Boolean) -> Unit,
     onCopyPath: (String) -> Unit,
@@ -929,32 +875,34 @@ private fun WindowStatusPopover(
             }
         }
 
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 4.dp),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        )
+        if (islandEnabled) {
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            )
 
-        // Background Dynamic Island watch switch
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggleWatchOnIsland(!isWatchedOnIsland) }
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text("退后台关注至灵动岛", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "切出主软件后自动浮现追踪",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // Background Dynamic Island watch switch
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleWatchOnIsland(!isWatchedOnIsland) }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("退后台关注至灵动岛", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "切出主软件后自动浮现追踪",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = isWatchedOnIsland,
+                    onCheckedChange = onToggleWatchOnIsland,
                 )
             }
-            Switch(
-                checked = isWatchedOnIsland,
-                onCheckedChange = onToggleWatchOnIsland,
-            )
         }
 
         HorizontalDivider(

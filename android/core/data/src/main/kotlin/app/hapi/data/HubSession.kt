@@ -39,7 +39,7 @@ class HubSession internal constructor(
     /** Directory for the generated-image disk cache; null disables caching (tests). */
     imageCacheDir: File? = null,
     imageCacheMaxBytes: Long = DEFAULT_IMAGE_CACHE_BYTES,
-    private val endpointRouter: EndpointRouter? = null,
+    val endpointRouter: EndpointRouter? = null,
     enforceCleartextLanOnly: Boolean = false,
 ) : Closeable {
     /** Public production entry point: HTTPS or RFC1918 private LAN HTTP only (RL-7). */

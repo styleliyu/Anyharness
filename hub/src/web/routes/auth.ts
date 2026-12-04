@@ -4,18 +4,48 @@ import { AuthRequestSchema } from '@hapi/protocol'
 import { getConfiguration } from '../../configuration'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
-import { validateTelegramInitData } from '../telegramInitData'
 import { getOrCreateOwnerId } from '../../config/ownerId'
 import type { WebAppEnv } from '../middleware/auth'
 import type { Store } from '../../store'
+import { AuthFailureRateLimiter } from '../rateLimit'
 
-export function createAuthRoutes(jwtSecret: Uint8Array, store: Store): Hono<WebAppEnv> {
+function extractDeviceModel(headers: { deviceModel?: string; userAgent?: string }, bodyModel?: unknown): string | null {
+    if (typeof bodyModel === 'string' && bodyModel.trim()) {
+        return bodyModel.trim().slice(0, 80)
+    }
+    if (headers.deviceModel && headers.deviceModel.trim()) {
+        return headers.deviceModel.trim().slice(0, 80)
+    }
+    const ua = headers.userAgent?.trim()
+    if (!ua) return null
+    const androidMatch = ua.match(/Android\s+[\d.]+;\s*([^;)]+)/i)
+    if (androidMatch?.[1]?.trim()) {
+        return androidMatch[1].trim().slice(0, 80)
+    }
+    return ua.slice(0, 80)
+}
+
+export function createAuthRoutes(
+    jwtSecret: Uint8Array,
+    store: Store,
+    rateLimiter: AuthFailureRateLimiter = new AuthFailureRateLimiter()
+): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
     app.post('/auth', async (c) => {
+        const clientKey = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+            || c.req.header('cf-connecting-ip')?.trim()
+            || 'direct'
+        const verdict = rateLimiter.check(clientKey)
+        if (!verdict.allowed) {
+            c.header('Retry-After', String(verdict.retryAfterSec))
+            return c.json({ error: 'Too many failed authentication attempts' }, 429)
+        }
+
         const json = await c.req.json().catch(() => null)
         const parsed = AuthRequestSchema.safeParse(json)
         if (!parsed.success) {
+            rateLimiter.recordFailure(clientKey)
             return c.json({ error: 'Invalid body' }, 400)
         }
 
@@ -27,50 +57,45 @@ export function createAuthRoutes(jwtSecret: Uint8Array, store: Store): Hono<WebA
         let device: { id: string; version: number } | undefined
         let deviceAccessToken: string | undefined
 
-        // Access Token authentication (CLI_API_TOKEN)
+        const bodyDeviceModel = json && typeof json === 'object' ? (json as Record<string, unknown>).deviceModel : undefined
+        const deviceModel = extractDeviceModel(
+            {
+                deviceModel: c.req.header('x-device-model'),
+                userAgent: c.req.header('user-agent')
+            },
+            bodyDeviceModel
+        )
+
+        // Access Token authentication (CLI_API_TOKEN or device token ahp./ahd.)
         if ('accessToken' in parsed.data) {
             if (parsed.data.accessToken.startsWith('ahp.') || parsed.data.accessToken.startsWith('ahd.')) {
-                const exchanged = store.accessDevices.exchange(parsed.data.accessToken)
-                if (!exchanged) return c.json({ error: 'Device credential invalid, revoked or pairing code expired' }, 401)
+                const exchanged = store.accessDevices.exchange(parsed.data.accessToken, { deviceModel })
+                if (!exchanged) {
+                    rateLimiter.recordFailure(clientKey)
+                    return c.json({ error: 'Device credential invalid, revoked or pairing code expired' }, 401)
+                }
                 userId = await getOrCreateOwnerId()
-                firstName = 'Device User'; namespace = exchanged.device.namespace
+                firstName = 'Device User'
+                namespace = exchanged.device.namespace
                 device = { id: exchanged.device.id, version: exchanged.device.version }
                 deviceAccessToken = exchanged.deviceAccessToken
             } else {
-            const configuration = getConfiguration()
-            const parsedToken = parseAccessToken(parsed.data.accessToken)
-            if (!parsedToken || !constantTimeEquals(parsedToken.baseToken, configuration.cliApiToken)) {
-                return c.json({ error: 'Invalid access token' }, 401)
-            }
-            userId = await getOrCreateOwnerId()
-            firstName = 'Web User'
-            namespace = parsedToken.namespace
+                const configuration = getConfiguration()
+                const parsedToken = parseAccessToken(parsed.data.accessToken)
+                if (!parsedToken || !constantTimeEquals(parsedToken.baseToken, configuration.cliApiToken)) {
+                    rateLimiter.recordFailure(clientKey)
+                    return c.json({ error: 'Invalid access token' }, 401)
+                }
+                userId = await getOrCreateOwnerId()
+                firstName = 'Web User'
+                namespace = parsedToken.namespace
             }
         } else {
-            const configuration = getConfiguration()
-            if (!configuration.telegramEnabled || !configuration.telegramBotToken) {
-                return c.json({ error: 'Telegram authentication is disabled. Configure TELEGRAM_BOT_TOKEN.' }, 503)
-            }
-
-            // Telegram initData authentication
-            const result = validateTelegramInitData(parsed.data.initData, configuration.telegramBotToken)
-            if (!result.ok) {
-                return c.json({ error: result.error }, 401)
-            }
-
-            const telegramUserId = String(result.user.id)
-            const storedUser = store.users.getUser('telegram', telegramUserId)
-            if (!storedUser) {
-                return c.json({ error: 'not_bound' }, 401)
-            }
-
-            userId = await getOrCreateOwnerId()
-            username = result.user.username
-            firstName = result.user.first_name
-            lastName = result.user.last_name
-            namespace = storedUser.namespace
+            rateLimiter.recordFailure(clientKey)
+            return c.json({ error: 'Access token is required' }, 400)
         }
 
+        rateLimiter.recordSuccess(clientKey)
         c.header('Cache-Control', 'no-store')
         const token = await new SignJWT({ uid: userId, ns: namespace, ...(device ? { did: device.id, dv: device.version } : {}) })
             .setProtectedHeader({ alg: 'HS256' })

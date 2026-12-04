@@ -173,8 +173,7 @@ function createApp(session: Session, opts?: {
                 schemaVersion: 2,
                 exportedAt: 1_762_000_000_000,
                 session,
-                messages: [],
-                scratchlist: []
+                messages: []
             }
         })),
         listSlashCommands: opts?.listSlashCommands ?? (async () => ({
@@ -490,8 +489,7 @@ describe('sessions routes', () => {
             schemaVersion: 2,
             exportedAt: 1_762_000_000_000,
             session,
-            messages: [],
-            scratchlist: []
+            messages: []
         })
     })
 
@@ -524,8 +522,7 @@ describe('sessions routes', () => {
                     schemaVersion: 2,
                     exportedAt: 1_762_000_000_000,
                     session,
-                    messages,
-                    scratchlist: []
+                    messages
                 }
             })
         })
@@ -562,8 +559,7 @@ describe('sessions routes', () => {
             schemaVersion: 2 as const,
             exportedAt: 1_762_000_000_000,
             session,
-            messages: [],
-            scratchlist: []
+            messages: []
         }
         const { app } = createApp(session, {
             getSessionExport: (_sessionId, _session, options) => {

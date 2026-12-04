@@ -1,0 +1,138 @@
+const { describe, expect, test } = require('bun:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { WorkspaceService } = require('./services/workspace-service.cjs');
+
+describe('Stage 3 Desktop workspace consistency & scratch isolation', () => {
+    test('syncProjectVisibility patches Hub project visibility to removed and restores visible (FR-3.1)', async () => {
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-ws-sync-'));
+        const repoDir = path.join(home, 'repo-a');
+        fs.mkdirSync(repoDir, { recursive: true });
+        const canonicalRepo = fs.realpathSync(repoDir);
+
+        const calls = [];
+        let projectRow = {
+            projectId: 'proj-1',
+            machineId: 'm-1',
+            path: canonicalRepo,
+            displayName: 'repo-a',
+            visibility: 'visible',
+            revision: 3
+        };
+
+        const service = new WorkspaceService({
+            home,
+            getConfig: () => ({ workspaceRoots: [canonicalRepo], hiddenWorkspaces: [], manualWorkspaces: [] }),
+            isRunning: () => true,
+            hasAuth: () => true,
+            getMachineId: () => 'm-1',
+            api: async (route, body, method) => {
+                calls.push({ route, body, method });
+                if (route.startsWith('/api/projects?')) {
+                    return { items: [projectRow], nextCursor: null };
+                }
+                if (method === 'PATCH' && route === '/api/projects/proj-1') {
+                    projectRow = { ...projectRow, visibility: body.visibility, revision: projectRow.revision + 1 };
+                    return { project: projectRow };
+                }
+                throw new Error(`Unexpected route ${method} ${route}`);
+            }
+        });
+
+        const hideRes = await service.syncProjectVisibility(canonicalRepo, false);
+        expect(hideRes.synced).toBe(true);
+        expect(hideRes.action).toBe('removed');
+        expect(projectRow.visibility).toBe('removed');
+        expect(calls.some(c => c.method === 'PATCH' && c.body?.visibility === 'removed' && c.body?.expectedRevision === 3)).toBe(true);
+
+        const restoreRes = await service.syncProjectVisibility(canonicalRepo, true);
+        expect(restoreRes.synced).toBe(true);
+        expect(restoreRes.action).toBe('restored');
+        expect(projectRow.visibility).toBe('visible');
+
+        fs.rmSync(home, { recursive: true, force: true });
+    });
+
+    test('controlled scratch workspace is isolated, excluded from project cards, and rejects outside paths (FR-3.2, RL-8)', async () => {
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-ws-scratch-'));
+        const projectDir = path.join(home, 'project-alpha');
+        const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-ws-outside-'));
+        fs.mkdirSync(projectDir, { recursive: true });
+        const canonicalProject = fs.realpathSync(projectDir);
+
+        const config = {
+            workspaceRoots: [canonicalProject],
+            hiddenWorkspaces: [],
+            manualWorkspaces: []
+        };
+        const service = new WorkspaceService({
+            home,
+            getConfig: () => config,
+            isRunning: () => true,
+            hasAuth: () => true,
+            getMachineId: () => 'm-1',
+            api: async (route) => {
+                if (route.startsWith('/api/projects')) return { items: [], nextCursor: null };
+                if (route.startsWith('/api/sessions')) {
+                    return {
+                        sessions: [
+                            {
+                                id: 'sess-scratch-empty',
+                                active: true,
+                                thinking: false,
+                                updatedAt: 2000,
+                                metadata: { flavor: 'agy', path: '', name: '自由讨论', workspaceKind: 'scratch' }
+                            },
+                            {
+                                id: 'sess-scratch-dir',
+                                active: false,
+                                thinking: false,
+                                updatedAt: 1500,
+                                metadata: { flavor: 'codex', path: service.ensureScratchDirectory(), name: '随手问问' }
+                            },
+                            {
+                                id: 'sess-project',
+                                active: true,
+                                thinking: false,
+                                updatedAt: 1000,
+                                metadata: { flavor: 'agy', path: canonicalProject, name: '项目任务' }
+                            }
+                        ]
+                    };
+                }
+                return {};
+            }
+        });
+
+        const scratchDir = service.ensureScratchDirectory();
+        expect(fs.existsSync(scratchDir)).toBe(true);
+        expect(service.isScratchPath(scratchDir)).toBe(true);
+        expect(service.isScratchPath(canonicalProject)).toBe(false);
+
+        const runnerRoots = service.runnerWorkspaceRoots(config);
+        expect(runnerRoots).toContain(canonicalProject);
+        expect(runnerRoots).toContain(scratchDir);
+        // Original config.workspaceRoots is NOT polluted with scratch
+        expect(config.workspaceRoots).toEqual([canonicalProject]);
+
+        // Sandbox guard allows project + scratch, rejects arbitrary outside directory (RL-8)
+        expect(service.resolveAllowedDirectory(scratchDir)).toBe(scratchDir);
+        expect(service.resolveAllowedDirectory(canonicalProject)).toBe(canonicalProject);
+        expect(() => service.resolveAllowedDirectory(outsideDir)).toThrow();
+
+        // listWorkspaces excludes scratch from ordinary project cards
+        const list = await service.listWorkspaces({ agyHomes: [], codexHomes: [], dshHomes: [] });
+        expect(list.some(item => service.isScratchPath(item.path))).toBe(false);
+        expect(list.some(item => item.path === canonicalProject)).toBe(true);
+
+        // activeSessions marks both empty-path and scratch-dir sessions as scratch
+        const { items } = await service.activeSessions();
+        expect(items.find(s => s.id === 'sess-scratch-empty')?.workspaceKind).toBe('scratch');
+        expect(items.find(s => s.id === 'sess-scratch-dir')?.workspaceKind).toBe('scratch');
+        expect(items.find(s => s.id === 'sess-project')?.workspaceKind).toBe('project');
+
+        fs.rmSync(home, { recursive: true, force: true });
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+    });
+});

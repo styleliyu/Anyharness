@@ -153,7 +153,16 @@ describe('persistent desktop configuration', () => {
         expect(controller.jwt).toBe('test-jwt');
         expect(spawned).toEqual([
             ['runner', 'stop'],
-            ['runner', 'start-sync', '--workspace-root', fs.realpathSync(rootA), '--workspace-root', fs.realpathSync(rootB)]
+            [
+                'runner',
+                'start-sync',
+                '--workspace-root',
+                fs.realpathSync(rootA),
+                '--workspace-root',
+                fs.realpathSync(rootB),
+                '--workspace-root',
+                controller.workspaceService.ensureScratchDirectory()
+            ]
         ]);
         expect(controller.environment.HAPI_AGY_PATH).toBe(fakeAgy);
 

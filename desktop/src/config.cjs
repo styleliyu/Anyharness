@@ -145,6 +145,9 @@ function validateConfig(input, options = {}) {
         cloudflaredToken,
         publicUrl,
         startOnLogin: input.startOnLogin === true,
+        preventSleep: input.preventSleep !== false,
+        closeToTray: input.closeToTray !== false,
+        trayHintShown: input.trayHintShown === true,
         theme: input.theme === 'dark' ? 'dark' : 'light'
     };
 }
@@ -166,6 +169,9 @@ function loadConfig(home, pruned = null) {
         cloudflaredToken: '',
         publicUrl: '',
         startOnLogin: false,
+        preventSleep: true,
+        closeToTray: true,
+        trayHintShown: false,
         theme: 'light'
     };
     const removed = Array.isArray(pruned) ? pruned : [];
@@ -191,7 +197,7 @@ function buildEnvironment(home, config, token, port, inherited = process.env) {
     const listenHost = config.lanEnabled !== false ? '0.0.0.0' : '127.0.0.1';
     Object.assign(env, { HAPI_HOME: path.join(home, 'hub'), HAPI_API_URL: `http://127.0.0.1:${port}`,
         HAPI_LISTEN_HOST: listenHost, HAPI_LISTEN_PORT: String(port), CLI_API_TOKEN: token,
-        HAPI_ANDROID_PUSH: 'off', HAPI_IOS_PUSH: 'off', TELEGRAM_NOTIFICATION: 'false', SERVERCHAN_NOTIFICATION: 'false',
+        HAPI_ANDROID_PUSH: 'off',
         HAPI_WORKSPACE_ACCESS: 'scoped',
         DSH_HOME: path.join(home, 'dsh'), NO_PROXY: 'localhost,127.0.0.1,::1' });
     if (config.publicUrl && (config.ingressMode === 'custom' || !config.ingressMode)) env.HAPI_PUBLIC_URL = config.publicUrl;

@@ -95,6 +95,9 @@ export function createEventsRoutes(
             if (deviceId && store && !store.accessDevices.valid(namespace, deviceId, c.get('deviceVersion') ?? -1)) {
                 unsubscribeRevocation?.(); stream.abort(); return
             }
+            if (deviceId && store) {
+                store.accessDevices.touch(namespace, deviceId, c.req.header('x-device-model'))
+            }
             // Reconnects supply the last SSE id they saw; when the manager
             // still has everything after it, the missed events are replayed
             // here and the client skips its REST resync (`resume: 'ok'`).
@@ -104,6 +107,7 @@ export function createEventsRoutes(
                 all,
                 sessionId: resolvedSessionId,
                 machineId,
+                deviceId: deviceId ?? null,
                 visibility,
                 resumeFrom,
                 send: (event, eventId) => stream.writeSSE({ data: JSON.stringify(event), id: eventId }),

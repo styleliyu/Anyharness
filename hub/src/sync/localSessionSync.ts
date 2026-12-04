@@ -64,9 +64,14 @@ function buildMirrorMetadata(
     const resolvedName = existing?.titleLocked && existing.name
         ? existing.name
         : (local.title || existing?.name)
+    const trimmedCwd = local.cwd?.trim() || ''
+    const isScratch = local.workspaceKind === 'scratch' || !trimmedCwd
+    const resolvedPath = isScratch
+        ? (trimmedCwd || existing?.path || '')
+        : (trimmedCwd || existing?.path || dirname(local.file))
     return {
         ...(existing ?? {}),
-        path: local.cwd || existing?.path || dirname(local.file),
+        path: resolvedPath,
         host: existing?.host || machine.metadata?.host || machine.id,
         os: existing?.os || machine.metadata?.platform || process.platform,
         name: resolvedName,
@@ -75,6 +80,7 @@ function buildMirrorMetadata(
         flavor: local.flavor,
         [field]: local.nativeSessionId,
         sessionOrigin: existing?.sessionOrigin ?? local.origin,
+        workspaceKind: existing?.workspaceKind ?? (isScratch ? 'scratch' : 'project'),
         localSessionMirror: {
             file: local.file,
             modifiedAt: local.modifiedAt,
@@ -148,7 +154,8 @@ export class LocalSessionSynchronizer {
         let skipped = 0
 
         for (const local of response.sessions) {
-            if (!local.cwd) {
+            const isScratch = local.workspaceKind === 'scratch' || (!local.cwd?.trim() && local.flavor === 'agy')
+            if (!local.cwd?.trim() && !isScratch) {
                 skipped += 1
                 continue
             }

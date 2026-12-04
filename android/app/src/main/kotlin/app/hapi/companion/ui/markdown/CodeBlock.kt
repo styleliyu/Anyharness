@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
@@ -69,14 +70,21 @@ private object HighlightCache {
     }
 }
 
+/** App-wide code soft-wrap preference provided by MainActivity from HarnessPrefsRuntime (RL-4). */
+val LocalCodeWrapEnabled = compositionLocalOf { true }
+
 /**
- * Fenced-code surface: language chip + copy button header, horizontally
- * scrolling monospaced body with `highlights`-based syntax coloring computed
- * off the main thread ([produceState] + LRU cache). Long blocks (>
- * [MAX_HIGHLIGHT_LINES] lines) and unknown languages stay plain.
+ * Fenced-code surface: language chip + copy button header, monospaced body with
+ * `highlights`-based syntax coloring computed off the main thread. Honors [softWrap]
+ * (defaults to [LocalCodeWrapEnabled]) so toggling "代码块自动折行" takes immediate effect.
  */
 @Composable
-fun CodeBlock(code: String, language: String?, modifier: Modifier = Modifier) {
+fun CodeBlock(
+    code: String,
+    language: String?,
+    modifier: Modifier = Modifier,
+    softWrap: Boolean = LocalCodeWrapEnabled.current,
+) {
     val colors = MaterialTheme.hapi
 
     Column(
@@ -107,17 +115,18 @@ fun CodeBlock(code: String, language: String?, modifier: Modifier = Modifier) {
             FullTextAction(code, compact = true)
         }
         val highlighted = rememberHighlightedCode(code, language, colors.isDark)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
+        val bodyModifier = if (softWrap) {
+            Modifier.fillMaxWidth()
+        } else {
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        }
+        Box(modifier = bodyModifier) {
             Text(
                 text = highlighted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
-                softWrap = false,
+                softWrap = softWrap,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             )
         }

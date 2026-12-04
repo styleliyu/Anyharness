@@ -35,53 +35,23 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getOrCreateCliApiToken } from './config/cliApiToken'
-import { applyProviderCredentialsFromSettings } from './config/providerCredentials'
 import { getSettingsFile } from './config/settings'
 import { loadServerSettings, type ServerSettings, type ServerSettingsResult } from './config/serverSettings'
 
 export type ConfigSource = 'env' | 'file' | 'default'
 
 export interface ConfigSources {
-    telegramBotToken: ConfigSource
-    telegramNotification: ConfigSource
-    serverChanSendKey: ConfigSource
-    serverChanNotification: ConfigSource
-    serverChanBackgroundOnly: ConfigSource
     listenHost: ConfigSource
     listenPort: ConfigSource
     publicUrl: ConfigSource
     corsOrigins: ConfigSource
     androidPushMode: ConfigSource
     fcmServiceAccountPath: ConfigSource
-    iosPushMode: ConfigSource
     iosPushRelayUrl: ConfigSource
-    apnsKeyP8Path: ConfigSource
-    apnsKeyId: ConfigSource
-    apnsTeamId: ConfigSource
-    apnsBundleId: ConfigSource
-    apnsEnv: ConfigSource
     cliApiToken: 'env' | 'file' | 'generated'
 }
 
 class Configuration {
-    /** Telegram Bot API token */
-    public readonly telegramBotToken: string | null
-
-    /** Telegram bot enabled status (token present) */
-    public readonly telegramEnabled: boolean
-
-    /** Telegram notifications enabled */
-    public readonly telegramNotification: boolean
-
-    /** Server酱 SendKey/AppKey */
-    public readonly serverChanSendKey: string | null
-
-    /** Server酱 notifications enabled */
-    public readonly serverChanNotification: boolean
-
-    /** Only send Server酱 notifications when no visible HAPI client exists */
-    public readonly serverChanBackgroundOnly: boolean
-
     /** CLI auth token (shared secret) */
     public cliApiToken: string
 
@@ -112,17 +82,10 @@ class Configuration {
     /** Allowed CORS origins for Mini App + Socket.IO (comma-separated env override) */
     public readonly corsOrigins: string[]
 
-    // Push delivery (FCM + iOS/APNs) — nullable strings interpreted by
-    // fcm/fcmConfig.ts and push-ios/iosPushConfig.ts.
+    // Push delivery (Android FCM / relay)
     public readonly androidPushMode: string | null
     public readonly fcmServiceAccountPath: string | null
-    public readonly iosPushMode: string | null
     public readonly iosPushRelayUrl: string | null
-    public readonly apnsKeyP8Path: string | null
-    public readonly apnsKeyId: string | null
-    public readonly apnsTeamId: string | null
-    public readonly apnsBundleId: string | null
-    public readonly apnsEnv: string | null
 
     /** Sources of each configuration value */
     public readonly sources: ConfigSources
@@ -139,25 +102,13 @@ class Configuration {
         this.settingsFile = getSettingsFile(dataDir)
 
         // Apply server settings
-        this.telegramBotToken = serverSettings.telegramBotToken
-        this.telegramEnabled = Boolean(this.telegramBotToken)
-        this.telegramNotification = serverSettings.telegramNotification
-        this.serverChanSendKey = serverSettings.serverChanSendKey
-        this.serverChanNotification = serverSettings.serverChanNotification
-        this.serverChanBackgroundOnly = serverSettings.serverChanBackgroundOnly
         this.listenHost = serverSettings.listenHost
         this.listenPort = serverSettings.listenPort
         this.publicUrl = serverSettings.publicUrl
         this.corsOrigins = serverSettings.corsOrigins
         this.androidPushMode = serverSettings.androidPushMode
         this.fcmServiceAccountPath = serverSettings.fcmServiceAccountPath
-        this.iosPushMode = serverSettings.iosPushMode
         this.iosPushRelayUrl = serverSettings.iosPushRelayUrl
-        this.apnsKeyP8Path = serverSettings.apnsKeyP8Path
-        this.apnsKeyId = serverSettings.apnsKeyId
-        this.apnsTeamId = serverSettings.apnsTeamId
-        this.apnsBundleId = serverSettings.apnsBundleId
-        this.apnsEnv = serverSettings.apnsEnv
 
         // CLI API token - will be set by _setCliApiToken() before create() returns
         this.cliApiToken = ''
@@ -198,10 +149,6 @@ class Configuration {
         if (settingsResult.savedToFile) {
             console.log(`[Hub] Configuration saved to ${getSettingsFile(dataDir)}`)
         }
-
-        // 3b. Apply Settings-managed provider credentials into process.env
-        // (env vars set at process start still win; no restart needed for UI saves)
-        await applyProviderCredentialsFromSettings(dataDir)
 
         // 4. Create configuration instance
         const config = new Configuration(

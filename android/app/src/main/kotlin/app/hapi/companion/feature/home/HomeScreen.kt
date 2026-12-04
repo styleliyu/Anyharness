@@ -39,6 +39,7 @@ import app.hapi.companion.R
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.settings.UnifiedSettingsTab
+import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
 import app.hapi.data.auth.JwtPeek
 
@@ -102,8 +103,9 @@ fun HomeScreen(
             ?: "工作电脑"
     }
     val hostOnline = remember(machines) { machines.any { it.active } }
+    val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     val islandTarget by app.hapi.companion.feature.taskwatch.TaskWatchRuntime.target.collectAsState()
-    val islandActive = islandTarget != null
+    val islandActive = islandEnabled && islandTarget != null
     val homeContext = LocalContext.current
 
     val bestWatchCandidate = remember(sessions) {
@@ -136,7 +138,13 @@ fun HomeScreen(
                     onOpenFilters = {},
                     onSwitchHub = onSwitchHub,
                     onPairAnotherHub = onPairAnotherHub,
-                    onOpenSettings = onOpenSettings,
+                    onOpenSettings = onOpenSettings ?: if (unifiedMode) {
+                        {
+                            currentTab = HomeTab.Settings
+                            selectedDirectoryKey = null
+                            searchExpanded = false
+                        }
+                    } else null,
                     onSignOut = { showSignOutConfirm = true },
                     projectMode = true,
                     editorialTitle = when (currentTab) {
@@ -148,7 +156,7 @@ fun HomeScreen(
                     hostLabel = if (unifiedMode) hostLabel else null,
                     hostOnline = if (unifiedMode) hostOnline else null,
                     islandActive = islandActive,
-                    onLaunchIsland = if (unifiedMode && currentTab != HomeTab.Settings && (islandActive || bestWatchCandidate != null)) {
+                    onLaunchIsland = if (unifiedMode && islandEnabled && currentTab != HomeTab.Settings && (islandActive || bestWatchCandidate != null)) {
                         {
                             if (islandActive) {
                                 app.hapi.companion.feature.taskwatch.TaskWatchService.stop(homeContext)
@@ -265,6 +273,7 @@ fun HomeScreen(
                         onSignOut = { showSignOutConfirm = true },
                         onOpenUsage = { onOpenUsage?.invoke() },
                         onOpenStorage = { onOpenStorage?.invoke() },
+                        hubGraph = hubGraph,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

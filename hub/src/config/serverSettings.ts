@@ -20,46 +20,24 @@ const OLD_SETTINGS_FIELDS = ['webappHost', 'webappPort', 'webappUrl'] as const
 const PUSH_SETTING_KEYS = [
     ['fcmServiceAccountPath', 'FCM_SERVICE_ACCOUNT_PATH'],
     ['androidPushMode', 'HAPI_ANDROID_PUSH'],
-    ['iosPushMode', 'HAPI_IOS_PUSH'],
     ['iosPushRelayUrl', 'HAPI_PUSH_RELAY_URL'],
-    ['apnsKeyP8Path', 'APNS_KEY_P8_PATH'],
-    ['apnsKeyId', 'APNS_KEY_ID'],
-    ['apnsTeamId', 'APNS_TEAM_ID'],
-    ['apnsBundleId', 'APNS_BUNDLE_ID'],
-    ['apnsEnv', 'APNS_ENV'],
 ] as const
 
 export type PushSettingKey = (typeof PUSH_SETTING_KEYS)[number][0]
 
 export interface ServerSettings {
-    telegramBotToken: string | null
-    telegramNotification: boolean
-    serverChanSendKey: string | null
-    serverChanNotification: boolean
-    serverChanBackgroundOnly: boolean
     listenHost: string
     listenPort: number
     publicUrl: string
     corsOrigins: string[]
     androidPushMode: string | null
     fcmServiceAccountPath: string | null
-    iosPushMode: string | null
     iosPushRelayUrl: string | null
-    apnsKeyP8Path: string | null
-    apnsKeyId: string | null
-    apnsTeamId: string | null
-    apnsBundleId: string | null
-    apnsEnv: string | null
 }
 
 export interface ServerSettingsResult {
     settings: ServerSettings
     sources: {
-        telegramBotToken: 'env' | 'file' | 'default'
-        telegramNotification: 'env' | 'file' | 'default'
-        serverChanSendKey: 'env' | 'file' | 'default'
-        serverChanNotification: 'env' | 'file' | 'default'
-        serverChanBackgroundOnly: 'env' | 'file' | 'default'
         listenHost: 'env' | 'file' | 'default'
         listenPort: 'env' | 'file' | 'default'
         publicUrl: 'env' | 'file' | 'default'
@@ -126,95 +104,13 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
 
         let needsSave = false
         const sources: ServerSettingsResult['sources'] = {
-            telegramBotToken: 'default',
-            telegramNotification: 'default',
-            serverChanSendKey: 'default',
-            serverChanNotification: 'default',
-            serverChanBackgroundOnly: 'default',
             listenHost: 'default',
             listenPort: 'default',
             publicUrl: 'default',
             corsOrigins: 'default',
             androidPushMode: 'default',
             fcmServiceAccountPath: 'default',
-            iosPushMode: 'default',
             iosPushRelayUrl: 'default',
-            apnsKeyP8Path: 'default',
-            apnsKeyId: 'default',
-            apnsTeamId: 'default',
-            apnsBundleId: 'default',
-            apnsEnv: 'default',
-        }
-        // telegramBotToken: env > file > null
-        let telegramBotToken: string | null = null
-        if (process.env.TELEGRAM_BOT_TOKEN) {
-            telegramBotToken = process.env.TELEGRAM_BOT_TOKEN
-            sources.telegramBotToken = 'env'
-            if (settings.telegramBotToken === undefined) {
-                settings.telegramBotToken = telegramBotToken
-                needsSave = true
-            }
-        } else if (settings.telegramBotToken !== undefined) {
-            telegramBotToken = settings.telegramBotToken
-            sources.telegramBotToken = 'file'
-        }
-
-        // telegramNotification: env > file > true
-        let telegramNotification = true
-        if (process.env.TELEGRAM_NOTIFICATION !== undefined) {
-            telegramNotification = process.env.TELEGRAM_NOTIFICATION === 'true'
-            sources.telegramNotification = 'env'
-            if (settings.telegramNotification === undefined) {
-                settings.telegramNotification = telegramNotification
-                needsSave = true
-            }
-        } else if (settings.telegramNotification !== undefined) {
-            telegramNotification = settings.telegramNotification
-            sources.telegramNotification = 'file'
-        }
-
-        // serverChanSendKey: env > file > null
-        let serverChanSendKey: string | null = null
-        if (process.env.SERVERCHAN_SENDKEY) {
-            serverChanSendKey = process.env.SERVERCHAN_SENDKEY
-            sources.serverChanSendKey = 'env'
-            if (settings.serverChanSendKey === undefined) {
-                settings.serverChanSendKey = serverChanSendKey
-                needsSave = true
-            }
-        } else if (settings.serverChanSendKey !== undefined) {
-            serverChanSendKey = settings.serverChanSendKey
-            sources.serverChanSendKey = 'file'
-        }
-
-        // serverChanNotification: env > file > true
-        let serverChanNotification = true
-        if (process.env.SERVERCHAN_NOTIFICATION !== undefined) {
-            serverChanNotification = process.env.SERVERCHAN_NOTIFICATION === 'true'
-            sources.serverChanNotification = 'env'
-            if (settings.serverChanNotification === undefined) {
-                settings.serverChanNotification = serverChanNotification
-                needsSave = true
-            }
-        } else if (settings.serverChanNotification !== undefined) {
-            serverChanNotification = settings.serverChanNotification
-            sources.serverChanNotification = 'file'
-        }
-
-        // serverChanBackgroundOnly: env > file > false
-        let serverChanBackgroundOnly = false
-        if (process.env.SERVERCHAN_BACKGROUND_ONLY !== undefined) {
-            serverChanBackgroundOnly = process.env.SERVERCHAN_BACKGROUND_ONLY === 'true'
-            sources.serverChanBackgroundOnly = 'env'
-            if (settings.serverChanBackgroundOnly === undefined) {
-                settings.serverChanBackgroundOnly = serverChanBackgroundOnly
-                needsSave = true
-            }
-        } else if (typeof settings.serverChanBackgroundOnly === 'boolean') {
-            serverChanBackgroundOnly = settings.serverChanBackgroundOnly
-            sources.serverChanBackgroundOnly = 'file'
-        } else if (settings.serverChanBackgroundOnly !== undefined) {
-            throw new Error('serverChanBackgroundOnly must be a boolean')
         }
 
         // listenHost: env > file > default
@@ -279,18 +175,11 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
             corsOrigins = deriveCorsOrigins(publicUrl)
         }
 
-        // Push settings: env > file > null, env persisted on first sight —
-        // one loop instead of nine copies of the per-field block above.
+        // Push settings: env > file > null, env persisted on first sight.
         const push: Record<PushSettingKey, string | null> = {
             androidPushMode: null,
             fcmServiceAccountPath: null,
-            iosPushMode: null,
             iosPushRelayUrl: null,
-            apnsKeyP8Path: null,
-            apnsKeyId: null,
-            apnsTeamId: null,
-            apnsBundleId: null,
-            apnsEnv: null,
         }
         for (const [key, envName] of PUSH_SETTING_KEYS) {
             const envValue = process.env[envName]?.trim()
@@ -312,11 +201,6 @@ export async function loadServerSettings(dataDir: string): Promise<ServerSetting
             write: needsSave,
             result: {
                 settings: {
-                    telegramBotToken,
-                    telegramNotification,
-                    serverChanSendKey,
-                    serverChanNotification,
-                    serverChanBackgroundOnly,
                     listenHost,
                     listenPort,
                     publicUrl,

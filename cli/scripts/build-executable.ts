@@ -140,7 +140,6 @@ function getPlatformDir(platform: string, arch: string): string {
 function assertArchivesExist(projectRoot: string, platform: string, arch: string): void {
     const platformDir = getPlatformDir(platform, arch);
     const archives = [
-        join(projectRoot, 'tools', 'archives', `difftastic-${platformDir}.tar.gz`),
         join(projectRoot, 'tools', 'archives', `ripgrep-${platformDir}.tar.gz`)
     ];
 

@@ -28,7 +28,6 @@ import androidx.navigation.navArgument
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.FullTextAction
 import app.hapi.companion.feature.chat.blocks.*
-import app.hapi.companion.feature.chat.composer.DictationController
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.theme.HapiTypography
@@ -44,7 +43,6 @@ internal fun ChatHost(
     media: ChatMedia,
     onBack: () -> Unit,
     onNavigateToSession: (String) -> Unit,
-    dictation: DictationController?,
     onOpenFiles: () -> Unit,
     onOpenFile: (String, Int?) -> Unit,
     task: app.hapi.protocol.wire.HarnessTask? = null,
@@ -60,7 +58,6 @@ internal fun ChatHost(
     val state by viewModel.uiState.collectAsState()
     val reset by viewModel.inspection.reset.collectAsState()
     var handledReset by rememberSaveable(viewModel.sessionId) { mutableLongStateOf(0L) }
-    val latestDictation by rememberUpdatedState(dictation)
     val latestKeyboard by rememberUpdatedState(keyboard)
     val latestBack by rememberUpdatedState(onBack)
     val latestNavigate by rememberUpdatedState(onNavigateToSession)
@@ -83,7 +80,6 @@ internal fun ChatHost(
     fun pauseReading() {
         reading.followsTail = false
         viewModel.beginInspection()
-        latestDictation?.cancel()
         latestKeyboard?.hide()
     }
     val actions = remember(viewModel, navigation, reading) {
@@ -135,7 +131,7 @@ internal fun ChatHost(
                 composable("thread") {
                     ChatScreen(
                         viewModel, media, onBack, snackbarHostState = snackbar,
-                        dictation = dictation, onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
+                        onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
                         transcriptList = transcriptList, readingState = reading,
                         task = latestTask, hub = hub,
                         onOpenProjectTask = { item ->

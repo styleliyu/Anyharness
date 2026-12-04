@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import type { CodexPermissionMode } from '@hapi/protocol/types';
-import type { CodexPermissionHandler } from './permissionHandler';
 import type { CodexAppServerClient } from '../codexAppServerClient';
 
 type PermissionDecision = 'approved' | 'approved_for_session' | 'denied' | 'abort';
@@ -378,7 +377,9 @@ function isHapiBridgeElicitation(params: unknown): boolean {
 
 export function registerAppServerPermissionHandlers(args: {
     client: Pick<CodexAppServerClient, 'registerRequestHandler'>;
-    permissionHandler: Pick<CodexPermissionHandler, 'handleToolCall'>;
+    permissionHandler: {
+        handleToolCall(toolCallId: string, toolName: string, input: unknown): Promise<PermissionResult>;
+    };
     shared?: boolean;
     getPermissionMode?: () => CodexPermissionMode | undefined;
     onUserInputRequest?: (request: { id: string; input: unknown }) => Promise<

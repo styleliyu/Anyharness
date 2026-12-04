@@ -142,6 +142,20 @@ class EndpointRouter(
         }
     }
 
+    /**
+     * Runs a concurrent diagnostic speed-test against both [lanUrl] (if configured)
+     * and [primaryUrl] without mutating the active route.
+     */
+    suspend fun probeBoth(): Pair<EndpointProbeResult?, EndpointProbeResult> = coroutineScope {
+        val lanDeferred = lanUrl?.let { url ->
+            async { runCatching { probe(url, LAN_PROBE_TIMEOUT_MS) }.getOrElse { EndpointProbeResult(false) } }
+        }
+        val pubDeferred = async {
+            runCatching { probe(primaryUrl, PUBLIC_PROBE_TIMEOUT_MS) }.getOrElse { EndpointProbeResult(false) }
+        }
+        lanDeferred?.await() to pubDeferred.await()
+    }
+
     private fun applyRoute(
         httpUrl: HttpUrl,
         origin: String,

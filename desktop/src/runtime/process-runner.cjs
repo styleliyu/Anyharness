@@ -12,8 +12,9 @@ function redactLogLine(line, secrets = []) {
     return clean
         .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[JWT]')
         .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [已隐藏]')
-        .replace(/([?&](?:code|token|accessToken)=)[^&\s]+/gi, '$1[已隐藏]')
-        .replace(/(--token(?:=|\s+))[^\s"']+/gi, '$1[已隐藏]')
+        .replace(/\b(?:ahd|ahp)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[HAPI_TOKEN]')
+        .replace(/([?&](?:code|token|accessToken|managerToken)=)[^&\s]+/gi, '$1[已隐藏]')
+        .replace(/(--(?:token|manager-token|api-key)(?:=|\s+))[^\s"']+/gi, '$1[已隐藏]')
         .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[API_KEY]');
 }
 

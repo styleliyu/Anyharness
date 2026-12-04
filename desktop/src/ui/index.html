@@ -12,7 +12,7 @@
         <div class="titlebar-brand">
             <span class="asterisk">✳</span>
             <span class="titlebar-wordmark">AnyHarness<span class="dot">.</span></span>
-            <span class="titlebar-ver">v0.6.0</span>
+            <span class="titlebar-ver" id="app-version">v—</span>
         </div>
         <div class="titlebar-status" id="titlebar-status">
             <span class="status-dot" id="title-dot"></span>
@@ -281,6 +281,10 @@
                                 <label class="field-label" for="cloudflared-token-input">Tunnel Token（可选；留空自动启动零域名 Quick Tunnel，不落日志）</label>
                                 <input type="password" id="cloudflared-token-input" class="text-input mono" placeholder="可选：粘贴 Cloudflare Zero Trust Tunnel Token" autocomplete="off">
                             </div>
+                            <div class="field-group" style="margin-bottom: 8px;">
+                                <label class="field-label" for="cloudflared-public-url-input">Token 模式绑定的公开 HTTPS 域名（仅填写 Token 时需要）</label>
+                                <input type="url" id="cloudflared-public-url-input" class="text-input mono" placeholder="例如 https://hub.example.com（需与 Cloudflare Tunnel 路由一致）" autocomplete="off" spellcheck="false">
+                            </div>
                             <div class="btn-row">
                                 <button type="button" class="btn btn-primary" id="save-cloudflared-btn">保存并启用 cloudflared</button>
                                 <button type="button" class="btn btn-secondary" id="probe-channels-btn">探测双通道延迟</button>
@@ -328,10 +332,24 @@
                             </div>
                             <div class="pref-row">
                                 <div>
-                                    <div class="pref-title">登录 Windows 时自动启动底座</div>
-                                    <div class="pref-sub">开机自动常驻托盘，手机随时一键连回本机 Agent</div>
+                                    <div class="pref-title">登录 Windows 时自动启动底座（静默常驻托盘）</div>
+                                    <div class="pref-sub">开机自动带 --hidden 静默常驻托盘，手机随时一键连回本机 Agent</div>
                                 </div>
                                 <button type="button" class="switch" role="switch" aria-checked="false" id="sw-autostart"><span class="switch-thumb"></span></button>
+                            </div>
+                            <div class="pref-row">
+                                <div>
+                                    <div class="pref-title">活跃任务自动防休眠（推荐）</div>
+                                    <div class="pref-sub" id="settings-power-sub">存在运行中的会话时阻止 Windows 休眠，全部空闲后自动释放</div>
+                                </div>
+                                <button type="button" class="switch" role="switch" aria-checked="true" id="sw-prevent-sleep"><span class="switch-thumb"></span></button>
+                            </div>
+                            <div class="pref-row no-border">
+                                <div>
+                                    <div class="pref-title">点击关闭主窗口时缩至系统托盘</div>
+                                    <div class="pref-sub">关闭时保持 Hub 与 Runner 后台常驻；关闭此开关则直接退出底座</div>
+                                </div>
+                                <button type="button" class="switch" role="switch" aria-checked="true" id="sw-close-to-tray"><span class="switch-thumb"></span></button>
                             </div>
                         </div>
                     </article>
@@ -367,15 +385,32 @@
                         <div class="eyebrow-sm">DIAGNOSTICS &amp; MAINTENANCE</div>
                         <h2 class="card-title">脱敏运行日志与数据维护</h2>
                         <div class="btn-row">
+                            <button type="button" class="btn btn-primary" id="export-diag-btn">一键复制脱敏诊断包</button>
                             <button type="button" class="btn btn-secondary" id="open-data-btn">打开本机数据目录 ↗</button>
                             <button type="button" class="btn btn-ghost-danger" id="rotate-creds-btn">更换旧共享凭据</button>
                         </div>
                         <div class="inline-drawer">
                             <button type="button" class="drawer-toggle compact" id="logs-toggle" aria-expanded="false">
-                                <span>展开最近脱敏运行日志</span>
+                                <span>展开结构化脱敏运行日志（平时静默收起）</span>
                                 <svg class="ico-sm chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
                             </button>
                             <div class="drawer-content hidden" id="logs-body">
+                                <div class="log-toolbar">
+                                    <select id="log-filter-source" class="log-select" aria-label="日志来源">
+                                        <option value="all">全部来源</option>
+                                        <option value="hub">Hub</option>
+                                        <option value="runner">Runner</option>
+                                        <option value="tunnel">Tunnel</option>
+                                        <option value="desktop">Desktop</option>
+                                    </select>
+                                    <select id="log-filter-level" class="log-select" aria-label="日志级别">
+                                        <option value="all">全部级别</option>
+                                        <option value="warn">仅警告及以上</option>
+                                        <option value="error">仅错误</option>
+                                    </select>
+                                    <input type="text" id="log-filter-keyword" class="text-input log-search" placeholder="筛选关键词…" autocomplete="off" spellcheck="false">
+                                    <button type="button" class="btn btn-secondary btn-xs" id="log-pause-btn">暂停滚屏</button>
+                                </div>
                                 <pre class="log-box" id="log-output">暂无日志输出</pre>
                             </div>
                         </div>

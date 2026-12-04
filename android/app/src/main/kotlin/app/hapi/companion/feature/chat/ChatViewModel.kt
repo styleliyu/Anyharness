@@ -3,56 +3,39 @@ package app.hapi.companion.feature.chat
 import androidx.annotation.MainThread
 import app.hapi.companion.feature.chat.attachments.ComposerAttachments
 import app.hapi.companion.feature.chat.attachments.PrepareResult
-import app.hapi.companion.feature.chat.composer.appendSharedText
+import app.hapi.companion.feature.chat.blocks.planProposalMarkdown
+import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.DraftQuote
+import app.hapi.companion.feature.chat.composer.MentionSuggestion
+import app.hapi.companion.feature.chat.composer.PendingSchedule
+import app.hapi.companion.feature.sessions.SessionListViewModel
+import app.hapi.companion.feature.sessions.formatReopenError
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
 import app.hapi.companion.feature.share.SharedFileStatus
-import app.hapi.companion.feature.chat.blocks.planProposalMarkdown
-import app.hapi.companion.feature.chat.composer.ChatDrafts
-import app.hapi.companion.feature.chat.composer.SavedComposer
-import app.hapi.companion.feature.chat.composer.SavedInput
-import app.hapi.companion.feature.chat.composer.DraftQuote
-import app.hapi.companion.feature.chat.attachments.DraftAttachment
-import app.hapi.companion.feature.chat.composer.MentionSuggestion
-import app.hapi.companion.feature.chat.composer.Mentions
-import app.hapi.companion.feature.chat.composer.PendingSchedule
-import app.hapi.companion.feature.chat.composer.ScheduleSend
-import app.hapi.companion.feature.chat.composer.SlashCommands
-import app.hapi.companion.feature.chat.composer.appendTranscript
 import app.hapi.companion.ui.markdown.MarkdownRenderCache
-import app.hapi.protocol.chat.AgentTextBlock
-import app.hapi.protocol.chat.AgentReasoningBlock
-import app.hapi.protocol.chat.AggregatedAssistantMeta
-import app.hapi.companion.feature.sessions.SessionListViewModel
-import app.hapi.companion.feature.sessions.formatReopenError
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
-import app.hapi.data.api.AgentControlApi
-import app.hapi.data.api.HarnessApi
-import app.hapi.protocol.wire.HarnessTaskControl
-import app.hapi.protocol.wire.HarnessTaskControlRequest
-import app.hapi.protocol.wire.SavedTaskControl
-import app.hapi.protocol.wire.QueueControl
-import app.hapi.protocol.wire.QueueControlRequest
 import app.hapi.data.sse.SseEngine
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.data.sse.SyncEventRouter
 import app.hapi.data.sse.SyncTargets
+import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.data.store.LastSeenStore
 import app.hapi.data.store.MachineListStore
 import app.hapi.data.store.MessageWindowStore
 import app.hapi.data.store.MessageWindowStores
-import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.catalog.Flavors
-import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
-import app.hapi.protocol.catalog.PermissionModes
+import app.hapi.protocol.chat.AgentReasoningBlock
+import app.hapi.protocol.chat.AgentTextBlock
+import app.hapi.protocol.chat.AggregatedAssistantMeta
 import app.hapi.protocol.chat.ChatBlock
 import app.hapi.protocol.chat.NormalizedMessage
-import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolCallBlock
+import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.aggregateResponseGroups
@@ -60,33 +43,28 @@ import app.hapi.protocol.chat.buildVisibleChatBlocks
 import app.hapi.protocol.chat.getInputStringAny
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.chat.reduceChatBlocks
-import app.hapi.protocol.window.MessageStatus
-import app.hapi.protocol.window.MessageWindowState
 import app.hapi.protocol.window.MessageViewMode
+import app.hapi.protocol.window.MessageWindowState
 import app.hapi.protocol.window.OlderLoadOutcome
 import app.hapi.protocol.window.WindowMessage
-import app.hapi.protocol.window.asWindowMessage
 import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.ApprovePermissionRequest
-import app.hapi.protocol.wire.AttachmentMetadata
-import app.hapi.protocol.wire.CodexModelSummary
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.Machine
+import app.hapi.protocol.wire.QueueControl
+import app.hapi.protocol.wire.QueueControlRequest
+import app.hapi.protocol.wire.SavedTaskControl
 import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionReadState
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SlashCommand
-import app.hapi.protocol.wire.arrayOrNull
 import app.hapi.protocol.wire.objOrNull
 import app.hapi.protocol.wire.stringOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -98,303 +76,35 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** Chat top-bar model: title cascade + status + meta line. */
-data class ChatHeaderUi(
-    val title: String,
-    /** "Flavor · machine · worktree/path" meta line; null when nothing known. */
-    val subtitle: String?,
-    /** Raw `metadata.flavor` — drives the brand icon next to the meta line. */
-    val flavor: String? = null,
-    /** Raw custom `metadata.name` (rename-dialog prefill; the title cascade may show more). */
-    val name: String? = null,
-    val active: Boolean,
-    val thinking: Boolean,
-    /** Short project folder name (e.g. `AnyHarness`) for clean Tier 2 subtitle. */
-    val projectName: String? = null,
-    /** Full host workspace path (copyable inside the Tier 2 window status popover). */
-    val fullPath: String? = null,
-    /** Worktree / git branch name if known. */
-    val branch: String? = null,
-    /** `'remote' | 'local-cli' | 'local-gui'`. */
-    val sessionOrigin: String? = null,
-    /** Native agent resume handle (`claudeSessionId`, `codexSessionId`, `agySessionId`, `dshSessionId`, ...). */
-    val nativeSessionId: String? = null,
-)
-
-/** Optimistic-permission UI state layered over the reduced blocks (M3b). */
-enum class PermissionRowOverride {
-    /** Decision POSTed; waiting for the agentState patch to settle it. */
-    Resolving,
-
-    /** The hub said the request is no longer pending (404/409) — benign. */
-    AlreadyHandled,
-}
-/** What [ChatScreen] renders. */
-data class ChatUiState(
-    val sessionId: String,
-    val header: ChatHeaderUi,
-    /** Raw agent flavor id (`claude`, `codex`, …); drives permission button sets. */
-    val flavor: String?,
-    /** Workspace root, for path display in tool cards. */
-    val basePath: String?,
-    val blocks: List<VisibleChatBlock>,
-    /** Per-request optimistic permission state, keyed by request id. */
-    val permissionOverrides: Map<String, PermissionRowOverride>,
-    val hasMore: Boolean,
-    val isLoadingOlder: Boolean,
-    val isSyncingTail: Boolean,
-    /** First sync still running and nothing (snapshot included) to show yet. */
-    val isInitialLoading: Boolean,
-    /** Initial load produced nothing and the last attempt failed → error state. */
-    val loadFailed: Boolean,
-    /** Tail sync warning — the connection/staleness banner. */
-    val warning: String?,
-    /** Bumps on tail-side content changes. */
-    val tailRevision: Long,
-    val historyVersion: Long = 0,
-    val messagesVersion: Long = 0,
-    val requiresLatestReset: Boolean = false,
-    val processSteps: Map<String, Int> = emptyMap(),
-    val readThroughRevision: Long? = null,
-    val renderedReadState: SessionReadState? = null,
-    /** Summed usage metadata per response group, keyed by first-block id. */
-    val messageAggregates: Map<String, AggregatedAssistantMeta> = emptyMap(),
-    /** Context-remaining readout for the composer strip; null until usage arrives. */
-    val managedIdentity: app.hapi.protocol.wire.HarnessTaskIdentity? = null,
-    val contextUsage: ContextUsageIndicator? = null,
-)
-
-/** Composer bar state (M3a). */
-data class ComposerUiState(
-    val text: String,
-    /** A send (or its inactive-session resume) is in flight — spinner on the send button. */
-    val isSending: Boolean,
-    /** A turn is active: long-press send offers Steer; an empty draft shows Stop. */
-    val canSteer: Boolean,
-    /** Local focus intent; does not replace or send the draft. */
-    val focusRequest: Long = 0,
-    val isImportingShare: Boolean = false,
-    /**
-     * Where the caret rests after a VM-driven text change (mention insert,
-     * draft prefill, send-clear) — consumed by the composer when it adopts
-     * external text. `-1` ⇒ the text tail; tracks the live caret otherwise.
-     */
-    val caretPosition: Int = -1,
-    val selectionStart: Int = -1,
-    val sendBlocked: Boolean = false,
-)
-
-data class ShareImportFailure(val fileId: String, val status: SharedFileStatus)
-
-/** One row of the queued-messages bar (uninvoked sends). */
-data class QueuedRowUi(
-    val id: String,
-    val localId: String?,
-    val text: String,
-    val attachmentNames: List<String>,
-    val scheduledAt: Long?,
-    /**
-     * Server echo has landed (`id != localId`) and no queued operation is in
-     * flight — Cancel/Edit act only then (web `computeCanCancel`).
-     */
-    val canAct: Boolean,
-    /** Steer offered: turn active, not future-scheduled, actionable. */
-    val canSteer: Boolean,
-    /** Native delivery outcome is unknown; show explicit retry instead of normal Steer. */
-    val indeterminate: Boolean = false,
-)
-
-/** Session config sheet model (M3b switching). */
-data class SessionConfigUi(
-    val flavor: String?,
-    val active: Boolean,
-    /** Terminal-controlled sessions reject config posts with 409. */
-    val controlledByUser: Boolean,
-    /** Raw wire mode; may be outside [permissionModes] (render verbatim). */
-    val permissionMode: String?,
-    /** Catalog modes for this flavor; empty → hide the section (pi). */
-    val permissionModes: List<PermissionMode>,
-    val model: String?,
-    /** null → hide the model section (flavor without a known catalog). */
-    val modelOptions: List<CatalogOption>?,
-    /** True while the codex model catalog loads (sheet shows a spinner row). */
-    val modelOptionsLoading: Boolean,
-    /** Claude `effort` or codex `modelReasoningEffort`, whichever applies. */
-    val effort: String?,
-    /** null → hide the effort section. */
-    val effortOptions: List<CatalogOption>?,
-    val runtimeStatus: String? = null,
-    val catalogRefreshPending: Boolean = false,
-    val changeDisabled: Boolean = false,
-    val taskControlPhase: String? = null,
-)
-
-/** One-shot side effects for the screen. */
-sealed interface ChatEvent {
-    /** Resume/reopen returned a different session id — renavigate to it. */
-    data class SessionSuperseded(val sessionId: String) : ChatEvent
-
-    /** The session was deleted — leave the chat screen. */
-    data object SessionDeleted : ChatEvent
-
-    /** Transient failure/notice for a snackbar (resolved to a string at the UI layer). */
-    data class Notice(val notice: ChatNotice) : ChatEvent
-}
-
 /**
- * Semantic snackbar notices (B-M5a): the ViewModel stays string-free so the
- * UI layer localizes; `detail` carries server/exception text and, when
- * present, is shown verbatim (matching the previous `message ?: fallback`
- * behavior).
- */
-sealed interface ChatNotice {
-    data object AttachmentsUploading : ChatNotice
-    data object ResumeFailed : ChatNotice
-    data object QueuedEditKeptDraft : ChatNotice
-    data object QueuedEditScheduleDropped : ChatNotice
-    data object ScheduleAttachmentConflict : ChatNotice
-    data object QueuedAlreadyDelivered : ChatNotice
-    data object PermissionAlreadyHandled : ChatNotice
-
-    /** `DELETE` answered 409 — the session is still active (archive first). */
-    data object DeleteConflictActive : ChatNotice
-
-    data class AbortFailed(val detail: String?) : ChatNotice
-    data class RenameFailed(val detail: String?) : ChatNotice
-    data class DeleteFailed(val detail: String?) : ChatNotice
-    data class ReopenFailed(val detail: String?) : ChatNotice
-    data class CancelQueuedFailed(val detail: String?) : ChatNotice
-    data class SteerFailed(val detail: String?) : ChatNotice
-    data class PermissionRequestFailed(val detail: String?) : ChatNotice
-    data class ModelsLoadFailed(val detail: String?) : ChatNotice
-    data class ReadStateFailed(val detail: String?) : ChatNotice
-    data class ConfigUpdateFailed(val detail: String?) : ChatNotice
-}
-
-/** A permission decision the UI can request (bodies mirror `PermissionFooter.tsx`). */
-sealed interface PermissionAction {
-    /** Plain allow — `{}` (claude family) or `{"decision":"approved"}` (codex family). */
-    data object Allow : PermissionAction
-
-    /** Claude: `{"allowTools":[…]}`; everyone else: `{"decision":"approved_for_session"}`. */
-    data object AllowForSession : PermissionAction
-
-    /** Claude edit tools: `{"mode":"acceptEdits"}`. */
-    data object AllowAllEdits : PermissionAction
-
-    /** Plain deny — `{}`. */
-    data object Deny : PermissionAction
-
-    /** Codex family: deny with `{"decision":"abort"}`. */
-    data object Abort : PermissionAction
-
-    /** Deny/abort with an optional operator follow-up note explaining why. */
-    data class DenyWithNote(val note: String, val abort: Boolean = false) : PermissionAction
-
-    /** AskUserQuestion: flat `{"<key>": ["label", …]}`. */
-    data class FlatAnswers(val answers: Map<String, List<String>>) : PermissionAction
-
-    /** request_user_input: nested `{"<fieldId>": {"answers": […]}}`. */
-    data class NestedAnswers(val answers: Map<String, List<String>>) : PermissionAction
-}
-
-/**
- * Per-session chat state machine. The M2 read-only slice (SSE pipe + window +
- * pipeline, see below) plus the B-M3ab interaction layer:
- *
- * - **Composer** ([composer]/[setComposerText]/[sendMessage]): optimistic send
- *   (`appendOptimistic` → POST → status settle), queue-by-default with an
- *   explicit steer intent, failed rows retried via [retryFailedMessage];
- *   `session_inactive` (409) auto-resumes once and retries, following a
- *   superseding session id with a window seed + draft move +
- *   [ChatEvent.SessionSuperseded]. Drafts persist per session via [ChatDrafts].
- * - **Queued bar** ([queuedRows]): uninvoked sends with Cancel (DELETE,
- *   invoked-race ingested), Edit (cancel + prefill) and Steer (POST steer).
- * - **Permissions** ([resolvePermission]): flavor-exact approve/deny bodies,
- *   optimistic [PermissionRowOverride]s settled by the agentState patch.
- * - **Config** ([config]/[setPermissionMode]/[setModel]/[setEffort]): catalog
- *   pickers with optimistic detail updates, rolled back to server truth on
- *   error; codex model catalog fetched per session ([loadModelOptions]).
- *
- * B-M3f adds:
- * - **Attachments** ([attachments], a [ComposerAttachments] tray): picks are
- *   prepared by the screen (ContentResolver read + image downscale) and
- *   uploaded immediately; [sendMessage] refuses while any chip is unsettled,
- *   then rides the Ready set as `SendMessageRequest.attachments` — the
- *   optimistic row carries them so the user bubble shows thumbnails at once,
- *   and [retryFailedMessage] re-extracts them from the row's wire content.
- *   Attachments are NOT part of drafts (v1 simplification vs the web's
- *   IndexedDB attachment drafts): leaving the chat for good
- *   ([discardAttachments], holder `onCleared`) drops un-sent chips after a
- *   best-effort hub delete.
- *
- * B-M3ce adds:
- * - **Slash commands** ([slashSuggestions]/[selectSlashCommand]): `/token`
- *   composer input opens the dropdown; sources = `metadata.slashCommands`
- *   names + the lazily-fetched `GET /slash-commands` list (RPC wins dedupe).
- * - **Dictation hand-off** ([appendDictatedText]): the screen-owned
- *   `DictationController` emits transcripts; they append via `appendTranscript`.
- * - **Session ops** ([renameSession]/[deleteSession]/[reopenSession]):
- *   store-optimistic rename, delete (409-aware) with [ChatEvent.SessionDeleted],
- *   reopen reusing the supersede path (window seed + draft move +
- *   [ChatEvent.SessionSuperseded]) and [formatReopenError] for 422s.
- *
- * B-M16a adds:
- * - **Composer mentions** ([mentionSuggestions]/[selectMentionSuggestion]): an
- *   active `@word` at the composer tail opens the mention dropdown. Sources:
- *   cached session rows (`matchSessionsForMention` — content gate, scored,
- *   self-excluded) merged ahead of `GET /files` hits (codex/copilot only,
- *   limit 50, silent on failure); selection swaps the whole word for the
- *   suggestion's insert text (Copy-reference prose / flavor `@path` form).
- *
- * B-M16b adds:
- * - **Scheduled send** ([pendingSchedule]/[setPendingSchedule]): the composer
- *   clock pick (web `ScheduleTimePicker`) resolves `scheduledAt` at the send
- *   instant inside [sendMessage] (a pending pick downgrades steer to queue),
- *   absolute picks auto-clear when their instant passes, and the queued
- *   bar's Edit re-arms a future fire time as a new pick
- *   (`computeEditPendingSchedule`).
- *
- * M2 core (unchanged): owns the session-scope SSE subscription while
- * [start]ed (dual-subscription model: `HubGraph` owns the global pipe) and
- * routes engine events into the shared [SyncTargets]; opens the
- * [MessageWindowStore], activates it, tail-syncs and reconciles queued state;
- * runs the normalize → reduce → toolGroups pipeline over the window + the
- * detail's `agentState` on [pipelineDispatcher], throttled to one run per
- * [pipelineIntervalMs]; stamps the [LastSeenStore] watermark.
- *
- * Plain constructor — JVM tests drive it with fake stores and a scripted
- * transport; Navigation hosts it behind a lifecycle-aware holder.
+ * Per-session chat coordinator composing:
+ * - [SessionCapabilityController] (models, effort, permission modes, task control)
+ * - [ChatComposerController] (drafts, quotes, attachments, share import, `@`/`/`, schedule)
+ * - [ChatQueueController] (send, queue, steer, retry, cooldown resume, queue control)
+ * while owning the SSE subscription, history paging, transcript pipeline, permissions,
+ * and session lifecycle actions.
  */
 class ChatViewModel(
     val sessionId: String,
@@ -409,162 +119,11 @@ class ChatViewModel(
     private val drafts: ChatDrafts? = null,
     private val pipelineDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val pipelineIntervalMs: Long = PIPELINE_INTERVAL_MS,
-    private val draftSaveDebounceMs: Long = DRAFT_SAVE_DEBOUNCE_MS,
-    private val now: () -> Long = System::currentTimeMillis,
-    /** Web `makeClientSideId('local')` twin; injectable for deterministic tests. */
-    private val localIdGenerator: () -> String = { "local-${UUID.randomUUID()}" },
-    /** Serialized UI event loop; JVM tests inject their UI dispatcher. */
+    draftSaveDebounceMs: Long = DRAFT_SAVE_DEBOUNCE_MS,
+    now: () -> Long = System::currentTimeMillis,
+    localIdGenerator: () -> String = { "local-${UUID.randomUUID()}" },
     uiDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
-    private var pendingQueueRequest: QueueControlRequest? = null
-    private var pendingTaskControl: SavedTaskControl? = null
-    private val taskControlState = MutableStateFlow<HarnessTaskControl?>(null)
-    val editingQueue = MutableStateFlow(false)
-    val hasQueueDraft = MutableStateFlow(false)
-    val quotes = MutableStateFlow<List<DraftQuote>>(emptyList())
-    fun addQuote(text: String) { quotes.value += DraftQuote(UUID.randomUUID().toString(), text); scope.launch { saveComposerState() } }
-    fun removeQuote(id: String) { quotes.value = quotes.value.filterNot { it.id == id }; scope.launch { saveComposerState() } }
-    private var parkedNormal: SavedInput? = null
-    private var parkedEdit: SavedInput? = null
-    private var publishedDraft: SavedComposer? = null
-    private fun savedInput() = SavedInput(composerDraft.value.text, attachments.snapshot(), quotes.value, composerDraft.value.selectionStart, composerDraft.value.selectionEnd)
-    private fun applyInput(input: SavedInput) {
-        replaceComposerTextRaw(input.text)
-        attachments.restore(input.attachments)
-        quotes.value = input.quotes
-        if (input.selectionStart >= 0 && input.selectionEnd >= 0) composerDraft.value = ComposerDraft(input.text,
-            input.selectionStart.coerceIn(0, input.text.length), input.selectionEnd.coerceIn(0, input.text.length))
-    }
-    private fun savedComposer() = SavedComposer(savedInput(), editingQueue.value, parkedNormal, parkedEdit)
-    private fun shareDraft() {
-        val live = drafts?.live(sessionId) ?: return
-        live.value = savedComposer()
-        publishedDraft = live.value
-    }
-    private fun applyComposer(saved: SavedComposer) {
-        applyInput(saved.current)
-        parkedNormal = saved.normal; parkedEdit = saved.edit
-        editingQueue.value = saved.editing
-        hasQueueDraft.value = saved.editing || saved.edit != null
-    }
-    private suspend fun saveComposerState() {
-        shareDraft()
-        drafts?.saveState(sessionId, "composer", HapiJson.encodeToString(SavedComposer.serializer(), savedComposer()))
-    }
-    fun switchQueueDraft() {
-        if (editingQueue.value) {
-            parkedEdit = savedInput()
-            applyInput(parkedNormal ?: SavedInput())
-            editingQueue.value = false
-        } else if (parkedEdit != null) {
-            parkedNormal = savedInput()
-            applyInput(parkedEdit!!)
-            editingQueue.value = true
-        }
-        scope.launch { saveComposerState() }
-    }
-    val queueBusy = MutableStateFlow(false)
-    val queueControl = sessionStore.sessionDetail(sessionId).map { it?.queueControl }
-        .stateIn(scope, SharingStarted.Eagerly, null)
-
-    fun controlQueue(action: String) {
-        val taskId = currentDetail()?.metadata?.harnessTask?.taskId
-        if (taskId != null && api is HarnessApi && currentDetail()?.metadata?.harnessTask?.role != "worker") { controlTaskQueue(taskId, action, api); return }
-        val endpoint = api as? AgentControlApi ?: return
-        if (queueBusy.value) return
-        val state = currentDetail()?.queueControl ?: return
-        val request = pendingQueueRequest ?: QueueControlRequest(
-            if (!state.settled) state.action ?: action else action,
-            if (!state.settled) state.operationId ?: UUID.randomUUID().toString() else UUID.randomUUID().toString(),
-            state.revision, state.runtimeId, state.turnId)
-        queueBusy.value = true
-        scope.launch {
-            try {
-                pendingQueueRequest = request
-                drafts?.saveState(sessionId, "queue-control", app.hapi.protocol.wire.HapiJson.encodeToString(QueueControlRequest.serializer(), request))
-                val result = endpoint.controlQueue(sessionId, request).queueControl
-                sessionStore.updateDetailLocal(sessionId) { detail ->
-                    if (result.revision >= (detail.queueControl?.revision ?: -1)) detail.copy(queueControl = result) else detail
-                }
-                if (result.settled) {
-                    pendingQueueRequest = null
-                    drafts?.saveState(sessionId, "queue-control", "")
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                if (error is ApiError && error.status == 409) {
-                    pendingQueueRequest = null
-                    drafts?.saveState(sessionId, "queue-control", "")
-                    try { sessionStore.loadSessionDetail(sessionId) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* The original conflict still needs to be shown. */ }
-                }
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.AbortFailed(error.message)))
-            } finally { queueBusy.value = false }
-        }
-    }
-
-    private fun controlTaskQueue(taskId: String, action: String, endpoint: HarnessApi) {
-        if (queueBusy.value || !draftReady.isCompleted) return
-        val displayedTurnId = currentDetail()?.queueControl?.turnId
-        queueBusy.value = true
-        scope.launch {
-            try {
-                val read = endpoint.getHarnessTaskControl(taskId)
-                taskControlState.value = read.control
-                if (action == "query") {
-                    if (read.control.phase == "synced") {
-                        pendingTaskControl = null
-                        drafts?.saveState(sessionId, "task-control", "")
-                    }
-                    sessionStore.loadSessionDetail(sessionId)
-                    return@launch
-                }
-                val main = read.mainMember ?: error("任务运行绑定尚未确认")
-                val native = currentDetail()?.queueControl ?: error("任务队列尚未就绪")
-                check(main.runtimeId == native.runtimeId && main.sessionId == sessionId) { "运行绑定已变化，请重新打开任务" }
-                val saved = if (action == "stop-new") null else pendingTaskControl
-                check(saved == null || saved.taskId == taskId) { "原控制操作属于另一任务，请重新打开原任务核对" }
-                val request = saved?.request ?: if (read.control.phase != "synced" && action != "stop-new") {
-                    read.request ?: error("原任务控制结果待确认，暂不创建新的停止或恢复操作")
-                } else HarnessTaskControlRequest(UUID.randomUUID().toString(), if (action == "stop-new") "stop" else action, read.control.revision,
-                    main.runtimeId ?: error("任务运行端尚未就绪"), read.control.executionId, main.bindingRevision, displayedTurnId)
-                pendingTaskControl = SavedTaskControl(taskId, request)
-                drafts?.saveState(sessionId, "task-control", HapiJson.encodeToString(SavedTaskControl.serializer(), pendingTaskControl!!))
-                val result = endpoint.controlHarnessTask(taskId, request)
-                val observed = endpoint.getHarnessTaskControl(taskId).control
-                taskControlState.value = observed
-                if (result.operation.state == "succeeded" || (observed.phase == "synced" && observed.operationId == request.operationId)) {
-                    pendingTaskControl = null
-                    drafts?.saveState(sessionId, "task-control", "")
-                } else _events.tryEmit(ChatEvent.Notice(ChatNotice.AbortFailed("任务控制结果待确认，草稿已保留。可再次点击查询原操作。")))
-                sessionStore.loadSessionDetail(sessionId)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                if (error is ApiError && error.status in listOf(400, 404, 409, 422)) {
-                    // A rejected request is not silently rebuilt against a new binding.
-                    pendingTaskControl = null
-                    drafts?.saveState(sessionId, "task-control", "")
-                    try { taskControlState.value = endpoint.getHarnessTaskControl(taskId).control }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* Preserve the rejected request's current state. */ }
-                }
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.AbortFailed(error.message)))
-            } finally { queueBusy.value = false }
-        }
-    }
-
-    private suspend fun refreshTaskControl() {
-        val taskId = currentDetail()?.metadata?.harnessTask?.taskId ?: return
-        val endpoint = api as? HarnessApi ?: return
-        try { taskControlState.value = endpoint.getHarnessTaskControl(taskId).control }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { /* Preserve the last confirmed state during reconnect. */ }
-    }
-    // The holder's scope is a Default worker scope, NOT the coordinator's
-    // executor. Share its lifetime, but serialize all history/lifecycle state
-    // with Compose callbacks. Use queued Main (not Main.immediate), so a
-    // synchronous completion cannot clear a job before its handle is assigned.
     private val uiScope = CoroutineScope(scope.coroutineContext + uiDispatcher)
     private val workerContext = scope.coroutineContext.minusKey(Job)
     private val router = SyncEventRouter(syncTargets)
@@ -593,126 +152,14 @@ class ChatViewModel(
     private var transcriptVisible = true
     internal val inspection = ChatInspectionState()
     private val transcriptProjection = TranscriptProjection()
-    val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
-        .stateIn(scope, SharingStarted.Eagerly, false)
-
-    @MainThread
-    internal fun setTranscriptVisible(visible: Boolean) {
-        transcriptVisible = visible
-        if (!visible) {
-            historyDemand = false
-            cancelHistory()
-        }
-    }
-
-    /** The UI calls only after laying out the observed tail in a resumed screen. */
-    @MainThread
-    internal fun markDisplayed(revision: Long?, serverState: SessionReadState?) {
-        val rendered = uiState.value
-        if (!started || !transcriptVisible || !readerFollowsTail || revision == null ||
-            rendered.isSyncingTail || rendered.isInitialLoading || rendered.loadFailed ||
-            rendered.warning != null || rendered.requiresLatestReset) return
-        scope.launch {
-            try { lastSeenStore.markSeen(sessionId, revision, serverState) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { _events.tryEmit(ChatEvent.Notice(ChatNotice.ReadStateFailed(error.message))) }
-        }
-    }
-
-    /** An explicit task entry clears its blue dot independently of scroll position. */
-    internal fun markEntered() {
-        scope.launch {
-            initJob?.join()
-            val detail = currentDetail() ?: return@launch
-            if (!started || detailLoadFailed.value) return@launch
-            val revision = detail.contentRevision ?: return@launch
-            try { lastSeenStore.markSeen(sessionId, revision, detail.readState) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { _events.tryEmit(ChatEvent.Notice(ChatNotice.ReadStateFailed(failure.message))) }
-        }
-    }
-
-    @MainThread
-    internal fun beginInspection() {
-        jumpJob?.cancel()
-        jumpJob = null
-        mutableJumpingLatest.value = false
-        readingViewportChanged(followsTail = false, needsOlder = false)
-        setTranscriptVisible(false)
-    }
     private var historyPumpScheduled = false
     private var lastHistoryLayout: Pair<Long, Boolean>? = null
     private var lastHistoryEpoch: Long? = null
     private var started = false
     private var everStarted = false
-    private var draftJob: Job? = null
 
-    // ------------------------------------------------------------ M3 state --
-
-    /** Composer text + live caret, updated atomically (mirrors the composer's TextFieldValue). */
-    private data class ComposerDraft(
-        val text: String = "",
-        val selectionStart: Int = 0,
-        val selectionEnd: Int = 0,
-    )
-
-    private val composerDraft = MutableStateFlow(ComposerDraft())
-    private val sendInFlight = MutableStateFlow(false)
-    private val importingShare = MutableStateFlow(false)
-    private val draftReady = CompletableDeferred<Unit>()
-    private val importedShares = mutableSetOf<String>()
-    private val importedShareTexts = mutableSetOf<String>()
-    private val importedSharedFiles = mutableSetOf<String>()
-    private val shareImportMutex = Mutex()
-
-    /**
-     * Pending scheduled-send pick (B-M16b, web SessionChat `pendingSchedule`):
-     * null = immediate send; a pick makes the next Send carry
-     * `scheduledAt` resolved at the send instant. Owned here so the queued
-     * bar's Edit can re-arm it ([editQueuedMessage]) and the expiry auto-clear
-     * below survives UI recomposition.
-     */
-    private val mutablePendingSchedule = MutableStateFlow<PendingSchedule?>(null)
-
-    /** The composer clock-button state; collected by [ChatScreen]. */
-    val pendingSchedule: StateFlow<PendingSchedule?> = mutablePendingSchedule.asStateFlow()
-
-    /**
-     * Monotonic revision of the pending-schedule slot (web
-     * `pendingScheduleRevision`): bumped by EVERY schedule interaction —
-     * picks, clears, send-consume clears, expiry auto-clears and edit
-     * restores. Value equality cannot tell a pick from a pick→clear→re-pick
-     * of the same value; the revision can, which is what the queued-edit
-     * restore guard ([editQueuedMessage]) needs.
-     */
-    private val pendingScheduleRevision = AtomicLong(0L)
-
-    /**
-     * Serializes the pending-schedule transition (value swap + expiry
-     * registration) across the Main thread (picker callbacks, send) and the
-     * edit-restore coroutine on the holder's Default scope. Without the lock
-     * an AtomicReference job handle still leaves a window: a restore could
-     * publish pick A, a Main callback could select B before A's expiry job
-     * is stored (B finds no timer to cancel), and A's stale timer would then
-     * clear B at A's deadline — the next Send going out immediately despite
-     * the newer pick. The mutex makes value+timer one critical section; the
-     * revision check inside the timer is the second layer (an obsolete timer
-     * can never clear a newer pick). Guarded by [scheduleMutex].
-     */
-    private val scheduleMutex = Mutex()
-
-    /** Expiry auto-clear job for the current pick; guarded by [scheduleMutex]. */
-    private var pendingScheduleExpiryJob: Job? = null
-
-    /**
-     * Composer attachment tray (B-M3f). The screen feeds prepared picks in
-     * and renders `attachments.items`; [sendMessage] consumes the Ready set.
-     */
-    val attachments = ComposerAttachments(api = api, sessionId = sessionId, scope = scope)
-    private val queuedOpPending = MutableStateFlow(false)
     private val permissionOverrides = MutableStateFlow<Map<String, PermissionRowOverride>>(emptyMap())
-    private val configOpPending = MutableStateFlow(false)
-    private val composerFocusRequest = MutableStateFlow(0L)
+    private val sessionOpPending = MutableStateFlow(false)
     private data class CodexPlanOperations(
         val pendingPlanId: String? = null,
         val implementedPlanIds: Set<String> = emptySet(),
@@ -721,29 +168,65 @@ class ChatViewModel(
     )
     private val codexPlanOperations = MutableStateFlow(CodexPlanOperations())
 
-    private sealed interface CodexModels {
-        data object Idle : CodexModels
-        data object Loading : CodexModels
-        data class Loaded(val models: List<CodexModelSummary>) : CodexModels
-        data object Failed : CodexModels
-    }
-
-    private val codexModels = MutableStateFlow<CodexModels>(CodexModels.Idle)
-
-    private sealed interface SlashFetch {
-        data object Idle : SlashFetch
-        data object Loading : SlashFetch
-        data class Loaded(val commands: List<SlashCommand>) : SlashFetch
-        data object Failed : SlashFetch
-    }
-
-    private val slashFetch = MutableStateFlow<SlashFetch>(SlashFetch.Idle)
-    private val sessionOpPending = MutableStateFlow(false)
-
     private val _events = MutableSharedFlow<ChatEvent>(extraBufferCapacity = 16)
-
-    /** One-shot effects: renavigation on supersede, snackbar notices. */
     val events: SharedFlow<ChatEvent> = _events.asSharedFlow()
+
+    val reconnecting: StateFlow<Boolean> = sseEngine.reconnecting(subscriptionKey)
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    private fun summaryFlow() = sessionStore.sessions
+        .map { list -> list.firstOrNull { it.id == sessionId } }
+        .distinctUntilChanged()
+
+    private val capabilityController = SessionCapabilityController(
+        sessionId = sessionId,
+        api = api,
+        sessionStore = sessionStore,
+        scope = scope,
+        drafts = drafts,
+        summaryFlow = summaryFlow(),
+        emitEvent = { _events.tryEmit(it) },
+    )
+
+    private val composerController = ChatComposerController(
+        sessionId = sessionId,
+        api = api,
+        sessionStore = sessionStore,
+        scope = scope,
+        uiScope = uiScope,
+        drafts = drafts,
+        draftSaveDebounceMs = draftSaveDebounceMs,
+        now = now,
+    )
+
+    private val queueController = ChatQueueController(
+        sessionId = sessionId,
+        api = api,
+        sessionStore = sessionStore,
+        messageWindows = messageWindows,
+        scope = scope,
+        uiScope = uiScope,
+        drafts = drafts,
+        now = now,
+        localIdGenerator = localIdGenerator,
+        capability = capabilityController,
+        composer = composerController,
+        awaitWindowStore = { awaitWindowStore() },
+        isSessionThinking = { currentSessionState().thinking },
+        emitEvent = { _events.tryEmit(it) },
+    )
+
+    // Public controller-backed state flows
+    val editingQueue: MutableStateFlow<Boolean> get() = composerController.editingQueue
+    val hasQueueDraft: MutableStateFlow<Boolean> get() = composerController.hasQueueDraft
+    val quotes: MutableStateFlow<List<DraftQuote>> get() = composerController.quotes
+    val attachments: ComposerAttachments get() = composerController.attachments
+    val pendingSchedule: StateFlow<PendingSchedule?> get() = composerController.pendingSchedule
+    val slashSuggestions: StateFlow<List<SlashCommand>> get() = composerController.slashSuggestions
+    val mentionSuggestions: StateFlow<List<MentionSuggestion>> get() = composerController.mentionSuggestions
+    val queueBusy: MutableStateFlow<Boolean> get() = queueController.queueBusy
+    val queueControl: StateFlow<QueueControl?> get() = queueController.queueControl
+    val config: StateFlow<SessionConfigUi> get() = capabilityController.config
 
     // Pipeline memo state — touched only inside the single uiState map stage.
     private val normalizeCache = HashMap<String, NormalizeCacheEntry>()
@@ -775,8 +258,6 @@ class ChatViewModel(
                 permissionOverrides,
             ) { values: Array<Any?> -> pipelineInputs(values) }
         }
-        // The web samples pipeline runs through React batching; here: emit the
-        // first value immediately, then at most one (latest) run per interval.
         .conflate()
         .transform { inputs ->
             emit(inputs)
@@ -786,13 +267,12 @@ class ChatViewModel(
         .flowOn(pipelineDispatcher)
         .stateIn(scope, SharingStarted.Eagerly, initialState())
 
-    /** Composer bar state (text is VM-owned so drafts and edit-prefill flow through it). */
     val composer: StateFlow<ComposerUiState> = combine(
-        composerDraft,
-        sendInFlight,
+        composerController.composerDraft,
+        queueController.sendInFlight,
         sessionStateFlow(),
-        composerFocusRequest,
-        importingShare,
+        composerController.composerFocusRequest,
+        composerController.importingShare,
     ) { draft, sending, session, focusRequest, importing ->
         ComposerUiState(
             text = draft.text,
@@ -806,116 +286,79 @@ class ChatViewModel(
         )
     }.stateIn(scope, SharingStarted.Eagerly, ComposerUiState(text = "", isSending = false, canSteer = false))
 
-    /** Uninvoked sends for the queued bar, ordered like the web (immediate first, then scheduled). */
     @OptIn(ExperimentalCoroutinesApi::class)
     val queuedRows: StateFlow<List<QueuedRowUi>> = windowStore
         .filterNotNull()
         .flatMapLatest { store ->
-            combine(store.state, queuedOpPending, sessionStateFlow()) { window, opPending, session ->
-                buildQueuedRows(window, opPending, session.thinking)
+            combine(store.state, queueController.queuedOpPending, sessionStateFlow()) { window, opPending, session ->
+                queueController.buildQueuedRows(window, opPending, session.thinking)
             }
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    /** Plan availability updates independently of the transcript pipeline. */
     val codexPlanActions: StateFlow<CodexPlanActions> = combine(
-        sessionStore.sessionDetail(sessionId), codexPlanOperations, sendInFlight, configOpPending,
+        sessionStore.sessionDetail(sessionId),
+        codexPlanOperations,
+        queueController.sendInFlight,
+        capabilityController.configOpPending,
     ) { detail, operations, sending, configuring ->
         buildCodexPlanActions(detail, operations, sending || configuring)
     }.stateIn(scope, SharingStarted.Eagerly, CodexPlanActions())
 
-    /** Session config sheet model. */
-    val config: StateFlow<SessionConfigUi> = combine(
-        sessionStore.sessionDetail(sessionId),
-        summaryFlow(),
-        codexModels,
-        configOpPending,
-        taskControlState,
-    ) { detail, summary, models, _, _ ->
-        buildConfigUi(detail, summary, models)
-    }.stateIn(
-        scope,
-        SharingStarted.Eagerly,
-        buildConfigUi(
-            sessionStore.currentDetail(sessionId),
-            sessionStore.sessions.value.firstOrNull { it.id == sessionId },
-            CodexModels.Idle,
-        ),
-    )
-
-    /**
-     * Slash-command dropdown rows (B-M3ce): non-empty only while the composer
-     * text is a lone `/token`. Sources: the session's `metadata.slashCommands`
-     * names merged with the `GET /slash-commands` RPC list (fetched lazily on
-     * the first `/`), RPC entries winning dedupe.
-     */
-    val slashSuggestions: StateFlow<List<SlashCommand>> = combine(
-        composerDraft,
-        slashFetch,
-        sessionStore.sessionDetail(sessionId),
-    ) { draft, fetch, detail ->
-        val query = SlashCommands.queryOf(draft.text) ?: return@combine emptyList()
-        val fetched = (fetch as? SlashFetch.Loaded)?.commands
-        SlashCommands.filter(SlashCommands.merge(detail?.metadata?.slashCommands, fetched), query)
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
-
-    /**
-     * Mention dropdown rows (B-M16a): non-empty only while the composer caret
-     * sits in an active `@word` (web `findActiveWord` rules — see [Mentions];
-     * a selected range suppresses detection). Sources merge like the web
-     * (`[...sessionHits, ...fileHits]`):
-     * - Sessions from the cached list (`matchSessionsForMention`: content
-     *   filter + score, current session excluded, limit 20) — pure client.
-     * - Files via `GET /api/sessions/:id/files` (limit 50) — codex/copilot
-     *   flavors only; RPC failure is silently an empty file leg (web parity).
-     * Each query change restarts the file leg (flatMapLatest = the web's
-     * generation guard); the file leg emits an empty batch BEFORE awaiting
-     * the RPC, so the new query's session hits publish immediately and the
-     * previous query's rows never linger through the request (the web hides
-     * suggestions the moment the input no longer matches).
-     */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val mentionSuggestions: StateFlow<List<MentionSuggestion>> = composerDraft
-        .map { Mentions.mentionQueryOf(it.text, it.selectionStart, it.selectionEnd) }
-        .distinctUntilChanged()
-        .flatMapLatest { query ->
-            if (query == null) {
-                flowOf(emptyList())
-            } else {
-                val sessionFlow = sessionStore.sessions
-                    .map { sessions -> Mentions.sessionSuggestions(sessions, query, excludeId = sessionId) }
-                val fileFlow = sessionStore.sessionDetail(sessionId)
-                    .map { detail -> detail?.metadata?.flavor }
-                    .distinctUntilChanged()
-                    .flatMapLatest { flavor ->
-                        if (flavor == null || flavor !in Mentions.FILE_MENTION_FLAVORS) {
-                            flowOf(emptyList())
-                        } else {
-                            flow {
-                                // Invalidate the previous query's rows right away
-                                // (review fix): `combine` can publish this query's
-                                // session hits while the file RPC is in flight.
-                                emit(emptyList())
-                                val files = try {
-                                    val response = api.searchSessionFiles(sessionId, query, Mentions.FILE_SEARCH_LIMIT)
-                                    if (response.success) response.files.orEmpty() else emptyList()
-                                } catch (cancellation: CancellationException) {
-                                    throw cancellation
-                                } catch (_: Exception) {
-                                    emptyList()
-                                }
-                                emit(files.map { Mentions.fileSuggestion(flavor, it) })
-                            }
-                        }
-                    }
-                combine(sessionFlow, fileFlow) { sessionHits, fileHits -> sessionHits + fileHits }
-            }
-        }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
-
     // ------------------------------------------------------------ lifecycle --
 
-    /** Idempotent; the conversation host starts this, the holder calls [stop] on exit. */
+    @MainThread
+    internal fun setTranscriptVisible(visible: Boolean) {
+        transcriptVisible = visible
+        if (!visible) {
+            historyDemand = false
+            cancelHistory()
+        }
+    }
+
+    @MainThread
+    internal fun markDisplayed(revision: Long?, serverState: SessionReadState?) {
+        val rendered = uiState.value
+        if (!started || !transcriptVisible || !readerFollowsTail || revision == null ||
+            rendered.isSyncingTail || rendered.isInitialLoading || rendered.loadFailed ||
+            rendered.warning != null || rendered.requiresLatestReset
+        ) return
+        scope.launch {
+            try {
+                lastSeenStore.markSeen(sessionId, revision, serverState)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.ReadStateFailed(error.message)))
+            }
+        }
+    }
+
+    internal fun markEntered() {
+        scope.launch {
+            initJob?.join()
+            val detail = capabilityController.currentDetail() ?: return@launch
+            if (!started || detailLoadFailed.value) return@launch
+            val revision = detail.contentRevision ?: return@launch
+            try {
+                lastSeenStore.markSeen(sessionId, revision, detail.readState)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.ReadStateFailed(failure.message)))
+            }
+        }
+    }
+
+    @MainThread
+    internal fun beginInspection() {
+        jumpJob?.cancel()
+        jumpJob = null
+        mutableJumpingLatest.value = false
+        readingViewportChanged(followsTail = false, needsOlder = false)
+        setTranscriptVisible(false)
+    }
+
     @MainThread
     fun start() {
         if (started) return
@@ -946,36 +389,33 @@ class ChatViewModel(
                 }
             }
 
-            // Subscribe only after the window exists: every routed message
-            // event / gap resync then finds a peekable window, and the
-            // collector registers before `subscribe` because the engine's
-            // SharedFlow has zero replay.
             sseJob = scope.launch {
                 sseEngine.events(subscriptionKey)
                     .onSubscription { sseEngine.subscribe(subscriptionKey) }
                     .collect {
                         router.route(subscriptionKey, it)
                         val event = (it as? app.hapi.data.sse.EngineEvent.Sync)?.event
-                        if (event is app.hapi.protocol.wire.SyncEvent.HarnessChanged && event.resourceId == currentDetail()?.metadata?.harnessTask?.taskId) refreshTaskControl()
+                        if (event is app.hapi.protocol.wire.SyncEvent.HarnessChanged &&
+                            event.resourceId == capabilityController.currentDetail()?.metadata?.harnessTask?.taskId
+                        ) {
+                            capabilityController.refreshTaskControl()
+                        }
                     }
             }
 
             launch(workerContext) {
                 if (preservingHistory) return@launch
                 runCatching { store.syncTail() }
-                // Only run queued-state reconciliation when local queued/sending rows exist;
-                // otherwise reconcileQueuedState would trigger a redundant second syncTail RPC.
                 if (store.queuedReconcileCandidateLocalIds().isNotEmpty()) {
                     runCatching { store.reconcileQueuedState() }
                 }
             }
             launch(workerContext) { restoreDraft() }
             withContext(workerContext) { loadDetail() }
-            withContext(workerContext) { refreshTaskControl() }
+            withContext(workerContext) { capabilityController.refreshTaskControl() }
         }
     }
 
-    /** Tears the session pipe down (engine keeps the resume cursor). */
     @MainThread
     fun stop() {
         started = false
@@ -988,48 +428,11 @@ class ChatViewModel(
         jumpJob?.cancel()
         jumpJob = null
         mutableJumpingLatest.value = false
-        flushPendingDraft()
+        composerController.flushPendingDraft()
         sseEngine.unsubscribe(subscriptionKey)
         sessionStore.releaseDetail(sessionId)
     }
 
-    /**
-     * A debounced draft save cancelled by screen exit would lose the last
-     * keystrokes; flush it on a detached scope — [scope] is torn down right
-     * after [stop] returns (the web analogue is the beforeunload persist).
-     */
-    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
-    private fun flushPendingDraft() {
-        draftJob?.cancel()
-        val store = drafts ?: return
-        if (!draftReady.isCompleted && drafts.live(sessionId)?.value == null &&
-            composerDraft.value.text.isEmpty() && attachments.snapshot().isEmpty() && quotes.value.isEmpty()) return
-        val saved = drafts?.live(sessionId)?.value ?: savedComposer()
-        kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
-            runCatching {
-                store.save(sessionId, saved.current.text)
-                store.saveState(sessionId, "composer", HapiJson.encodeToString(SavedComposer.serializer(), saved))
-            }
-        }
-    }
-
-    init {
-        uiScope.launch {
-            draftReady.await()
-            val live = drafts?.live(sessionId)
-            if (live != null) launch {
-                live.collect { saved -> if (saved != null && saved !== publishedDraft && saved != savedComposer()) applyComposer(saved) }
-            }
-            combine(composerDraft, attachments.items, quotes, editingQueue) { _, _, _, _ -> savedComposer() }.collectLatest { saved ->
-                shareDraft()
-                delay(draftSaveDebounceMs)
-                drafts?.save(sessionId, saved.current.text)
-                drafts?.saveState(sessionId, "composer", HapiJson.encodeToString(SavedComposer.serializer(), saved))
-            }
-        }
-    }
-
-    /** Initial-load error state → try again (detail + tail). */
     fun retry() {
         sseEngine.requestReconnect(subscriptionKey)
         scope.launch {
@@ -1038,7 +441,6 @@ class ChatViewModel(
         }
     }
 
-    /** Explicit retry/continue. Ordinary paging is driven by viewport coverage. */
     @MainThread
     fun loadOlder() {
         mutableHistoryPaging.value = mutableHistoryPaging.value.resume()
@@ -1054,7 +456,10 @@ class ChatViewModel(
         historyDemand = needsOlder
         val store = windowStore.value
         if (changed && !mutableJumpingLatest.value && store != null) {
-            if (followsTail && store.state.value.requiresLatestReset) { jumpToLatest(); return }
+            if (followsTail && store.state.value.requiresLatestReset) {
+                jumpToLatest()
+                return
+            }
             val previous = windowModeJob
             windowModeJob = uiScope.launch {
                 previous?.join()
@@ -1099,7 +504,8 @@ class ChatViewModel(
         val window = store.state.value
         if (!started || !transcriptVisible || mutableJumpingLatest.value || !historyDemand || !window.hasMore ||
             window.isSyncingTail || window.isLoadingMore || olderJob != null ||
-            mutableHistoryPaging.value.phase != ChatHistoryPagingState.Phase.Idle) return
+            mutableHistoryPaging.value.phase != ChatHistoryPagingState.Phase.Idle
+        ) return
         val request = mutableHistoryPaging.value.begin()
         mutableHistoryPaging.value = request
         val gate = AtomicBoolean(true)
@@ -1116,10 +522,9 @@ class ChatViewModel(
             historyGate = null
             mutableHistoryPaging.value = mutableHistoryPaging.value.received(outcome, request.generation)
             acknowledgeHistoryLayout()
-            // Tail sync may have completed while olderJob blocked observer
-            // pumps. An invalidated page has no layout callback to wake us.
             if (outcome == OlderLoadOutcome.Stopped(OlderLoadOutcome.StopReason.Invalidated) ||
-                outcome == OlderLoadOutcome.Stopped(OlderLoadOutcome.StopReason.EpochReset)) {
+                outcome == OlderLoadOutcome.Stopped(OlderLoadOutcome.StopReason.EpochReset)
+            ) {
                 scheduleHistoryPump()
             }
             mutableHistoryPaging.value.retryDelayMillis?.let { milliseconds ->
@@ -1190,546 +595,69 @@ class ChatViewModel(
         }
     }
 
-    // ------------------------------------------------------------- composer --
-
-    fun setComposerText(text: String) = setComposerText(text, text.length)
-
-    /**
-     * [setComposerText] with an explicit resting caret (mention insert lands
-     * mid-draft); every other programmatic set rests at the tail. The caret
-     * only moves when the text actually changes, so a same-text call never
-     * teleports the user's caret.
-     */
-    private fun setComposerText(text: String, caret: Int) {
-        if (importingShare.value) return
-        // Fetch the RPC command list on the transition INTO slash mode (the
-        // web refetches when the menu opens) — not on every keystroke, so a
-        // wedged CLI cannot be hammered while the user types a command.
-        val enteredSlashMode = SlashCommands.queryOf(text) != null &&
-            SlashCommands.queryOf(composerDraft.value.text) == null
-        if (text != composerDraft.value.text) {
-            composerDraft.value = ComposerDraft(text, caret, caret)
-        }
-        shareDraft()
-        if (enteredSlashMode) loadSlashCommands()
-        draftJob?.cancel()
-        val store = drafts ?: return
-        draftJob = scope.launch {
-            delay(draftSaveDebounceMs)
-            runCatching { store.save(sessionId, text) }
+    private suspend fun restoreDraft() {
+        if (composerController.draftReady.isCompleted) return
+        try {
+            capabilityController.pendingTaskControl = drafts?.loadState(sessionId, "task-control")?.let {
+                runCatching { HapiJson.decodeFromString(SavedTaskControl.serializer(), it) }.getOrNull()
+            }
+            queueController.pendingQueueRequest = drafts?.loadState(sessionId, "queue-control")?.let {
+                runCatching { HapiJson.decodeFromString(QueueControlRequest.serializer(), it) }.getOrNull()
+            }
+            composerController.restoreComposerDraft()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Ordinary chat remains usable when local draft storage fails.
+        } finally {
+            composerController.draftReady.complete(Unit)
         }
     }
 
-    /**
-     * User edit from the composer's TextFieldValue — one atomic text+caret
-     * update, so detection never observes a transient text/selection mix.
-     */
-    fun onComposerChange(text: String, selectionStart: Int, selectionEnd: Int) {
-        if (importingShare.value) return
-        // Fetch the RPC command list on the transition INTO slash mode (the
-        // web refetches when the menu opens) — not on every keystroke, so a
-        // wedged CLI cannot be hammered while the user types a command.
-        val enteredSlashMode = SlashCommands.queryOf(text) != null &&
-            SlashCommands.queryOf(composerDraft.value.text) == null
-        composerDraft.value = ComposerDraft(text, selectionStart, selectionEnd)
-        shareDraft()
-        if (enteredSlashMode) loadSlashCommands()
-        draftJob?.cancel()
-        val store = drafts ?: return
-        draftJob = scope.launch {
-            delay(draftSaveDebounceMs)
-            runCatching { store.save(sessionId, text) }
-        }
-    }
+    // ------------------------------------------------- controller delegations --
 
-    /**
-     * Raw text swap for paths that must bypass [setComposerText]'s guards
-     * (share import) or skip its draft debounce (send-clear, prefill
-     * restore) — keeps the caret resting at the tail.
-     */
-    private fun replaceComposerTextRaw(text: String) {
-        if (text == composerDraft.value.text) return
-        val tail = text.length
-        composerDraft.value = ComposerDraft(text, tail, tail)
-    }
-
-    /** Commit the latest keystrokes before a share picker can reopen this session under a new ID. */
-    suspend fun persistComposerDraft() {
-        draftReady.await()
-        draftJob?.cancelAndJoin()
-        drafts?.save(sessionId, composerDraft.value.text)
-        saveComposerState()
-    }
-
-    /** Caller is the chat entry's Main-thread effect; cancellation preserves the inbox batch. */
+    fun addQuote(text: String) = composerController.addQuote(text)
+    fun removeQuote(id: String) = composerController.removeQuote(id)
+    fun switchQueueDraft() = composerController.switchQueueDraft()
+    fun setComposerText(text: String) = composerController.setComposerText(text)
+    fun onComposerChange(text: String, selectionStart: Int, selectionEnd: Int) =
+        composerController.onComposerChange(text, selectionStart, selectionEnd)
+    suspend fun persistComposerDraft() = composerController.persistComposerDraft()
     suspend fun importShare(
         share: PendingShare,
         complete: suspend (ShareImportFailure?) -> Unit = {},
         prepare: suspend (SharedFile) -> PrepareResult,
-    ): ShareImportFailure? = shareImportMutex.withLock {
-        check(share.canImport)
-        importingShare.value = true
-        try {
-            if (share.id in importedShares) {
-                complete(null)
-                return@withLock null
-            }
-            draftReady.await()
-            draftJob?.cancelAndJoin()
-            if (share.text.isNotBlank() && share.id !in importedShareTexts) {
-                val appended = drafts?.appendSharedText(sessionId, share.id, composerDraft.value.text, share.text)
-                    ?: appendSharedText(composerDraft.value.text, share.text)
-                replaceComposerTextRaw(appended)
-                importedShareTexts += share.id
-            }
-            for (file in share.files) {
-                if (file.id in importedSharedFiles) continue
-                when (val result = prepare(file)) {
-                    is PrepareResult.Ready -> {
-                        attachments.add(result.attachment)
-                        importedSharedFiles += file.id
-                    }
-                    is PrepareResult.TooLarge -> return@withLock ShareImportFailure(file.id, SharedFileStatus.TooLarge).also { complete(it) }
-                    is PrepareResult.Unreadable -> return@withLock ShareImportFailure(file.id, SharedFileStatus.Unreadable).also { complete(it) }
-                }
-            }
-            importedShares += share.id
-            complete(null)
-            composerFocusRequest.value += 1
-            null
-        } finally {
-            importingShare.value = false
-        }
-    }
+    ): ShareImportFailure? = composerController.importShare(share, complete, prepare)
+    fun insertComposerText(text: String) = composerController.insertComposerText(text)
+    fun selectSlashCommand(command: SlashCommand) = composerController.selectSlashCommand(command)
+    fun selectMentionSuggestion(suggestion: MentionSuggestion) = composerController.selectMentionSuggestion(suggestion)
+    fun setPendingSchedule(pending: PendingSchedule?) = composerController.setPendingSchedule(pending)
+    fun discardAttachments() = composerController.discardAttachments()
 
-    /** Dictation transcript arrived: append with a space separator (web `appendTranscript`). */
-    fun appendDictatedText(transcript: String) {
-        setComposerText(appendTranscript(composerDraft.value.text, transcript))
-    }
+    fun controlQueue(action: String) = queueController.controlQueue(action)
+    fun sendMessage(steer: Boolean = false) = queueController.sendMessage(steer)
+    fun scheduleCooldownResume(delayMs: Long, prompt: String = "继续"): Boolean =
+        queueController.scheduleCooldownResume(delayMs, prompt)
+    fun retryFailedMessage(localId: String) = queueController.retryFailedMessage(localId)
+    fun cancelQueuedMessage(messageId: String) = queueController.cancelQueuedMessage(messageId)
+    fun retryIndeterminateMessage(messageId: String) = queueController.retryIndeterminateMessage(messageId)
+    fun editQueuedMessage(messageId: String) = queueController.editQueuedMessage(messageId)
+    fun steerQueuedMessage(messageId: String) = queueController.steerQueuedMessage(messageId)
 
-    fun insertComposerText(text: String) {
-        if (text.isBlank()) return
-        val current = composerDraft.value.text
-        setComposerText(if (current.isBlank()) text else "${current.trimEnd()}\n$text")
-    }
+    fun setPermissionMode(mode: PermissionMode) = capabilityController.setPermissionMode(mode)
+    fun setModel(model: String?) = capabilityController.setModel(model)
+    fun setEffort(effort: String?) = capabilityController.setEffort(effort)
+    fun confirmActualConfiguration() = capabilityController.confirmActualConfiguration()
+    fun refreshModelOptions() = capabilityController.refreshModelOptions()
+    fun loadModelOptions() = capabilityController.loadModelOptions()
 
-    /** Dropdown tap: replace the slash token with `/name ` ready for arguments. */
-    fun selectSlashCommand(command: SlashCommand) {
-        setComposerText("/${command.name} ")
-    }
+    // ---------------------------------------------------------- session ops --
 
-    /**
-     * Mention dropdown tap: replace the active `@word` at the composer caret
-     * with the suggestion's insert text (web `applySuggestion` — whole-word
-     * swap + trailing space, cursor landing after the insertion). Replacing
-     * the word closes the menu.
-     */
-    fun selectMentionSuggestion(suggestion: MentionSuggestion) {
-        val draft = composerDraft.value
-        val edit = Mentions.applySuggestion(draft.text, draft.selectionStart, draft.selectionEnd, suggestion.insertText)
-        setComposerText(edit.text, edit.cursorPosition)
-    }
-
-    /**
-     * Schedule-picker selection / clock-button clear (B-M16b). Mirrors the
-     * web SessionChat `updatePendingSchedule`: every call — including clears
-     * — bumps [pendingScheduleRevision], and absolute picks also arm an
-     * expiry auto-clear (a pick whose instant passes stops highlighting the
-     * clock instead of silently scheduling into the past; a within-grace
-     * past pick — still valid at validation time — clears immediately, the
-     * web's exact `remaining <= 0` behavior). Presets are send-relative and
-     * never expire on a timer.
-     *
-     * Mutual exclusion (wire: `scheduledAt` excludes attachments): arming a
-     * pick while the tray holds any chip is REJECTED here. The clock button
-     * disables with a non-empty tray, but the picker panel can stay open
-     * across an attachment add and the share-import path can drop a file in
-     * while a pick is armed — the ViewModel transition is the gate the UI
-     * gates only mirror; [sendMessage] validates again before consuming.
-     * Clearing is always allowed.
-     */
-    fun setPendingSchedule(pending: PendingSchedule?) {
-        // Fast path: apply inline while uncontended so UI callbacks (and the
-        // JVM tests driving them) stay synchronous. When the edit-restore
-        // coroutine holds the lock, queue behind it on the holder scope.
-        if (scheduleMutex.tryLock()) {
-            try {
-                applyPendingScheduleLocked(pending)
-            } finally {
-                scheduleMutex.unlock()
-            }
-        } else {
-            scope.launch { scheduleMutex.withLock { applyPendingScheduleLocked(pending) } }
-        }
-    }
-
-    /**
-     * The transition itself — caller must hold [scheduleMutex]. Atomic by
-     * construction: the value swap, the revision bump and the expiry-job
-     * registration happen with no interleaving point between them.
-     */
-    private fun applyPendingScheduleLocked(pending: PendingSchedule?) {
-        if (pending != null && attachments.items.value.isNotEmpty()) return
-        pendingScheduleExpiryJob?.cancel()
-        pendingScheduleExpiryJob = null
-        mutablePendingSchedule.value = pending
-        val armedRevision = pendingScheduleRevision.incrementAndGet()
-        if (!ScheduleSend.shouldAutoClearPendingSchedule(pending)) return
-        val ms = (pending as PendingSchedule.Absolute).ms
-        val remaining = ms - now()
-        if (remaining <= 0) {
-            mutablePendingSchedule.value = null
-            return
-        }
-        pendingScheduleExpiryJob = scope.launch {
-            delay(remaining)
-            // Revision guard: only the timer armed by the CURRENT pick may
-            // clear it. A timer that lost a race (or an obsolete restore)
-            // sees a newer revision and no-ops instead of clobbering.
-            scheduleMutex.withLock {
-                if (pendingScheduleRevision.get() != armedRevision) return@withLock
-                mutablePendingSchedule.value = null
-                pendingScheduleRevision.incrementAndGet()
-            }
-        }
-    }
-
-    /**
-     * `GET /slash-commands` once per screen (near-static list; a failed fetch
-     * retries on the next `/`). RPC failure is silent — the metadata names
-     * still populate the menu, like the web's builtin fallback.
-     */
-    private fun loadSlashCommands() {
-        if (slashFetch.value is SlashFetch.Loading || slashFetch.value is SlashFetch.Loaded) return
-        slashFetch.value = SlashFetch.Loading
-        scope.launch {
-            slashFetch.value = try {
-                val response = api.getSlashCommands(sessionId)
-                val commands = response.commands
-                if (response.success && commands != null) SlashFetch.Loaded(commands) else SlashFetch.Failed
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                SlashFetch.Failed
-            }
-        }
-    }
-
-    /**
-     * Submit the composer. Delivery defaults to durable queue; [steer] is the
-     * explicit long-press intent that delivers into the active turn
-     * (`deliveryMode: "steer"` — `messageDelivery.ts` semantics; attachments
-     * may ride a steer, only `scheduledAt` excludes them).
-     *
-     * Ready attachments are consumed into `SendMessageRequest.attachments`;
-     * an unsettled chip (uploading/failed) blocks the send with a notice.
-     * Text may be empty when attachments exist (wire: text OR attachments).
-     *
-     * B-M16b: a pending schedule resolves here, at the send instant (web
-     * `resolvePendingSchedule(pending, Date.now())`) — presets are relative to
-     * the Send tap. A pending pick also downgrades a steer long-press to
-     * queue: the wire forbids `scheduledAt` + steer and the web forces the
-     * send intent to 'default' while a schedule is pending. The pick is
-     * cleared with the draft once the send consumes it.
-     */
-    fun sendMessage(steer: Boolean = false) {
-        sendMessageChecked(steer, false)
-    }
-
-    /**
-     * Arms a Hub-hosted auto-continue message for the 5h cooldown mini-plugin (PRD #fr-2)
-     * without touching or clearing the user's current unsent composer draft.
-     */
-    fun scheduleCooldownResume(delayMs: Long, prompt: String = "继续"): Boolean {
-        if (delayMs < 60_000L) return false
-        if (configOpPending.value || configurationBlocked(currentDetail())) return false
-        val cleanPrompt = prompt.trim().ifEmpty { "继续" }
-        val targetAt = now() + delayMs
-        scope.launch {
-            performSend(
-                text = cleanPrompt,
-                localId = localIdGenerator(),
-                createdAt = now(),
-                deliveryMode = "queue",
-                attachments = null,
-                scheduledAt = targetAt,
-                isRetry = false,
-            )
-        }
-        return true
-    }
-
-    private fun sendMessageChecked(steer: Boolean, referencesChecked: Boolean) {
-        if (configOpPending.value || configurationBlocked(currentDetail())) return
-        if (queueBusy.value || currentDetail()?.queueControl?.settled == false) return
-        if (sendInFlight.value || importingShare.value) return
-        if (attachments.hasUnsettled()) {
-            _events.tryEmit(ChatEvent.Notice(ChatNotice.AttachmentsUploading))
-            return
-        }
-        val input = savedInput()
-        val references = input.attachments.filter { it.computerReference }
-        val concreteApi = api as? app.hapi.data.api.HapiApi
-        if (!referencesChecked && references.isNotEmpty() && concreteApi != null) {
-            sendInFlight.value = true
-            uiScope.launch {
-                var valid = false
-                try {
-                    val base = currentDetail()?.metadata?.path.orEmpty().replace('\\', '/').trimEnd('/')
-                    for (reference in references) {
-                        val path = reference.metadata.path.replace('\\', '/')
-                        check(path.startsWith("$base/")) { "Computer attachment is outside the task directory: ${reference.metadata.filename}" }
-                        val relative = path.removePrefix("$base/")
-                        val directory = concreteApi.listSessionDirectory(sessionId, relative.substringBeforeLast('/', ""))
-                        check(directory.success && directory.entries.orEmpty().any { it.type == "file" && it.name == relative.substringAfterLast('/') }) {
-                            "Computer attachment is unavailable: ${reference.metadata.filename}"
-                        }
-                    }
-                    valid = savedInput() == input
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { _events.tryEmit(ChatEvent.Notice(ChatNotice.AbortFailed(failure.message))) }
-                finally { sendInFlight.value = false }
-                if (valid) sendMessageChecked(steer, true)
-            }
-            return
-        }
-        val text = (listOf(composerDraft.value.text.trim()) + quotes.value.map { quote -> quote.text.lines().joinToString("\n") { "> $it" } })
-            .filter { it.isNotBlank() }.joinToString("\n\n")
-        val scheduledAt = ScheduleSend.resolvePendingSchedule(mutablePendingSchedule.value, now())
-        // Mutual exclusion, checked BEFORE the draft clears or the tray
-        // consumes: a scheduled send cannot carry attachments on the wire,
-        // and the pre-consume order keeps both recoverable — the chips stay
-        // in the tray and the draft keeps its text so the operator can drop
-        // one side and re-tap Send. (Reaching performSend with the combo
-        // would throw on its invariant before a recoverable row exists.)
-        if (scheduledAt != null && attachments.items.value.isNotEmpty()) {
-            _events.tryEmit(ChatEvent.Notice(ChatNotice.ScheduleAttachmentConflict))
-            return
-        }
-        val attachmentMetadata = attachments.consume()
-        if (text.isEmpty() && attachmentMetadata == null) return
-        val deliveryMode = if (steer && scheduledAt == null) "steer" else "queue"
-        replaceComposerTextRaw("")
-        quotes.value = emptyList()
-        shareDraft()
-        // 分歧 (same intent as the web, Android-native restore): the web
-        // clears the pick in SessionChat only after the send is accepted and
-        // restores it on failure; the Android failed row already carries wire
-        // `scheduledAt` and `retryFailedMessage` re-fires with it — the retry
-        // IS the restore — so clearing at dispatch loses nothing.
-        setPendingSchedule(null)
-        draftJob?.cancel()
-        sendInFlight.value = true
-        scope.launch {
-            try {
-                runCatching { persistComposerDraft() }
-                // A scheduled /clear|/new goes out as a queued message like any
-                // other scheduled text (web gates the shortcut the same way).
-                if (attachmentMetadata == null && scheduledAt == null &&
-                    (text == "/clear" || text == "/new") &&
-                    sessionStore.sessionDetail(sessionId).first()?.metadata?.capabilities?.concurrentClients == true) {
-                    sendInFlight.value = true
-                    try {
-                        val result = api.clearConversation(sessionId)
-                        _events.tryEmit(ChatEvent.SessionSuperseded(result.sessionId))
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (error: Exception) {
-                        replaceComposerTextRaw(text)
-                        _events.tryEmit(ChatEvent.Notice(ChatNotice.ReopenFailed(error.message)))
-                    } finally { sendInFlight.value = false }
-                    return@launch
-                }
-                performSend(
-                    text = text,
-                    localId = localIdGenerator(),
-                    createdAt = now(),
-                    deliveryMode = deliveryMode,
-                    attachments = attachmentMetadata,
-                    scheduledAt = scheduledAt,
-                    isRetry = false,
-                )
-            } finally { sendInFlight.value = false }
-        }
-    }
-
-    /**
-     * The screen is going away for good (holder `onCleared`, not a config
-     * change): un-sent uploads are discarded after a best-effort hub delete.
-     * Attachments deliberately do not persist in drafts v1.
-     */
-    fun discardAttachments() {
-        attachments.discardAllDetached()
-    }
-
-    /** Tap-to-retry on a failed optimistic row: re-fires the send with the same localId. */
-    fun retryFailedMessage(localId: String) {
-        if (sendInFlight.value) return
-        scope.launch {
-            val store = awaitWindowStore()
-            val row = store.state.value.messages
-                .firstOrNull { it.localId == localId && it.status == MessageStatus.Failed }
-                ?: return@launch
-            val payload = sendPayloadOf(row) ?: return@launch
-            performSend(
-                text = payload.text,
-                localId = localId,
-                createdAt = row.createdAt,
-                // A retry cannot prove the original turn is still live —
-                // steer degrades to queue (web `getRetryDeliveryMode`).
-                deliveryMode = "queue",
-                attachments = payload.attachments,
-                scheduledAt = row.wire.scheduledAt,
-                isRetry = true,
-            )
-        }
-    }
-
-    private class SendPayload(val text: String, val attachments: List<AttachmentMetadata>?)
-
-    /** Extract text + attachments from an optimistic user row's wire content. */
-    private fun sendPayloadOf(row: WindowMessage): SendPayload? {
-        val inner = row.wire.content.objOrNull?.get("content").objOrNull ?: return null
-        val text = inner["text"].stringOrNull ?: return null
-        val attachments = inner["attachments"].arrayOrNull?.let { array ->
-            runCatching {
-                HapiJson.decodeFromJsonElement(ListSerializer(AttachmentMetadata.serializer()), array)
-            }.getOrNull()
-        }?.takeIf { it.isNotEmpty() }
-        return SendPayload(text, attachments)
-    }
-
-    private suspend fun performSend(
-        text: String,
-        localId: String,
-        createdAt: Long,
-        deliveryMode: String,
-        attachments: List<AttachmentMetadata>? = null,
-        scheduledAt: Long? = null,
-        isRetry: Boolean,
-    ) {
-        // Wire constraint (SendMessageRequestSchema): scheduled sends exclude
-        // attachments (and steer). No Android surface can produce the combo
-        // today — this trips loudly if a scheduled-send UI ever forgets it.
-        check(scheduledAt == null || attachments.isNullOrEmpty()) {
-            "scheduled sends cannot carry attachments"
-        }
-        sendInFlight.value = true
-        try {
-            val store = awaitWindowStore()
-            if (isRetry) {
-                store.updateStatus(localId, MessageStatus.Sending)
-            } else {
-                store.appendOptimistic(
-                    localId = localId,
-                    text = text,
-                    attachments = attachments,
-                    scheduledAt = scheduledAt,
-                    deliveryMode = deliveryMode,
-                    createdAt = createdAt,
-                )
-            }
-            val request = SendMessageRequest(
-                text = text,
-                localId = localId,
-                attachments = attachments,
-                scheduledAt = scheduledAt,
-                deliveryMode = deliveryMode,
-            )
-            try {
-                api.sendMessage(sessionId, request)
-                if (editingQueue.value) {
-                    editingQueue.value = false; hasQueueDraft.value = false; parkedEdit = null
-                    val normal = parkedNormal ?: SavedInput()
-                    val newer = savedInput()
-                    applyInput(normal.copy(text = app.hapi.companion.feature.chat.composer.appendSharedText(normal.text, newer.text),
-                        attachments = (normal.attachments + newer.attachments).distinctBy { it.metadata.id },
-                        quotes = normal.quotes + newer.quotes))
-                    parkedNormal = null
-                    persistComposerDraft()
-                }
-                store.updateStatus(localId, successStatus())
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                if (error is ApiError && error.code == "control_unsettled") {
-                    store.removeMessage(localId)
-                    replaceComposerTextRaw(app.hapi.companion.feature.chat.composer.appendSharedText(text, composerDraft.value.text))
-                    this@ChatViewModel.attachments.restore((attachments.orEmpty().map { DraftAttachment(it, false) } +
-                        this@ChatViewModel.attachments.snapshot()).distinctBy { it.metadata.id })
-                    persistComposerDraft()
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.AbortFailed("Queue control is not yet confirmed; input retained.")))
-                } else if (error.isSessionInactive()) {
-                    resumeAndRetry(store, request, localId)
-                } else {
-                    store.updateStatus(localId, MessageStatus.Failed)
-                }
-            }
-        } finally {
-            sendInFlight.value = false
-        }
-    }
-
-    /** Queued while a turn is active, sent otherwise (web `onMutate` successStatus). */
-    private fun successStatus(): MessageStatus =
-        if (currentSessionState().thinking) MessageStatus.Queued else MessageStatus.Sent
-
-    /**
-     * `session_inactive` recovery (web `resolveSessionId` semantics,
-     * `router.tsx`): one `POST /resume`, then retry the send against the id
-     * the hub returns. A different id supersedes this session — seed the new
-     * window from this one, migrate the draft, retarget the optimistic row,
-     * and tell the screen to renavigate.
-     */
-    private suspend fun resumeAndRetry(
-        store: MessageWindowStore,
-        request: SendMessageRequest,
-        localId: String,
-    ) {
-        val targetSessionId = try {
-            api.resumeSession(sessionId, currentDetail()?.permissionMode).sessionId
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            store.updateStatus(localId, MessageStatus.Failed)
-            _events.tryEmit(ChatEvent.Notice(ChatNotice.ResumeFailed))
-            return
-        }
-
-        val optimisticRow = store.state.value.messages.firstOrNull { it.localId == localId }
-        var targetStore = store
-        if (targetSessionId != sessionId) {
-            messageWindows.seed(sessionId, targetSessionId)
-            targetStore = messageWindows.open(targetSessionId)
-            if (optimisticRow != null) {
-                // Seeding copies rows across, but make the hand-off explicit:
-                // the pending row must live in the target window only.
-                targetStore.appendOptimistic(optimisticRow)
-                store.removeMessage(localId)
-            }
-            drafts?.let { runCatching { it.move(sessionId, targetSessionId) } }
-        }
-
-        // Resume succeeded: reflect activity locally, refresh the list row.
-        sessionStore.updateDetailLocal(sessionId) { it.copy(active = true) }
-        sessionStore.scheduleRefresh()
-
-        try {
-            api.sendMessage(targetSessionId, request)
-            targetStore.updateStatus(localId, successStatus())
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            targetStore.updateStatus(localId, MessageStatus.Failed)
-        }
-        if (targetSessionId != sessionId) {
-            _events.tryEmit(ChatEvent.SessionSuperseded(targetSessionId))
-        }
-    }
-
-    /** `POST /abort` — confirm-free stop of the active turn. */
     fun abortSession() {
-        if (currentDetail()?.metadata?.capabilities?.queueControl == true) { controlQueue("stop"); return }
+        if (capabilityController.currentDetail()?.metadata?.capabilities?.queueControl == true) {
+            controlQueue("stop")
+            return
+        }
         scope.launch {
             try {
                 api.abortSession(sessionId)
@@ -1741,9 +669,6 @@ class ChatViewModel(
         }
     }
 
-    // ---------------------------------------------------------- session ops --
-
-    /** `PATCH /sessions/:id` rename — optimistic name in the store, rolled forward on failure. */
     fun renameSession(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
@@ -1758,7 +683,6 @@ class ChatViewModel(
         }
     }
 
-    /** `DELETE /sessions/:id` — [ChatEvent.SessionDeleted] on success; 409 while active. */
     fun deleteSession() {
         if (!sessionOpPending.compareAndSet(expect = false, update = true)) return
         scope.launch {
@@ -1780,12 +704,6 @@ class ChatViewModel(
         }
     }
 
-    /**
-     * `POST /reopen` for an inactive session. A superseding id gets the same
-     * treatment as the send-resume path: window seed + draft move +
-     * [ChatEvent.SessionSuperseded]. 422 (metadata incomplete) surfaces via
-     * [formatReopenError].
-     */
     fun reopenSession() {
         if (!sessionOpPending.compareAndSet(expect = false, update = true)) return
         scope.launch {
@@ -1806,229 +724,8 @@ class ChatViewModel(
         }
     }
 
-    // ----------------------------------------------------------- queued bar --
-
-    /**
-     * Cancel one queued message: optimistic removal, `DELETE`; an `invoked`
-     * answer means the agent already consumed it — ingest the authoritative
-     * row as sent (web `useCancelQueuedMessage`). Errors restore the row.
-     */
-    fun cancelQueuedMessage(messageId: String) {
-        scope.launch { cancelQueuedInternal(messageId) }
-    }
-
-    /** @return the cancel verdict: `"cancelled"`, `"invoked"`, or null on guard/error. */
-    private suspend fun cancelQueuedInternal(messageId: String): String? {
-        val store = awaitWindowStore()
-        val row = store.state.value.messages.firstOrNull { it.id == messageId } ?: return null
-        if (!canActOnQueuedRow(row)) return null
-        if (!queuedOpPending.compareAndSet(expect = false, update = true)) return null
-        val localId = row.localId ?: row.id
-        store.removeMessage(localId)
-        return try {
-            val response = api.cancelMessage(sessionId, messageId)
-            val invokedMessage = response.message
-            if (response.status == "invoked" && invokedMessage != null) {
-                store.appendOptimistic(invokedMessage.asWindowMessage(MessageStatus.Sent))
-            } else if (response.status == "busy") {
-                store.appendOptimistic(row.copy(status = MessageStatus.Indeterminate))
-                runCatching { store.reconcileQueuedState() }
-            }
-            response.status
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            store.appendOptimistic(row)
-            _events.tryEmit(ChatEvent.Notice(ChatNotice.CancelQueuedFailed(error.message)))
-            null
-        } finally {
-            queuedOpPending.value = false
-        }
-    }
-
-    fun retryIndeterminateMessage(messageId: String) {
-        if (!queuedOpPending.compareAndSet(expect = false, update = true)) return
-        scope.launch {
-            try {
-                val response = api.retryIndeterminateMessage(sessionId, messageId)
-                val message = response.message
-                if (response.status == "invoked" && message != null) {
-                    val localId = message.localId
-                    val invokedAt = message.invokedAtOrNull
-                    if (localId != null && invokedAt != null) {
-                        awaitWindowStore().markConsumed(listOf(localId), invokedAt)
-                    }
-                }
-                if (response.status == "retried" || response.status == "already-queued") {
-                    response.localId?.let { awaitWindowStore().markRequeued(listOf(it)) }
-                } else if (response.status == "not-found") {
-                    awaitWindowStore().removeMessage(messageId)
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.CancelQueuedFailed("Message is no longer available")))
-                } else if (response.status == "retry-unavailable") {
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.CancelQueuedFailed("Delivery is still being resolved")))
-                }
-            } catch (error: Exception) {
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.CancelQueuedFailed(error.message)))
-            } finally {
-                queuedOpPending.value = false
-            }
-        }
-    }
-
-    /**
-     * Edit = cancel + prefill composer (kept when the operator typed
-     * meanwhile). B-M16b: a future `scheduledAt` re-arms the pending schedule
-     * as an absolute pick so a re-send keeps (or adjusts) the fire time;
-     * past/null clears it so the re-send goes out immediately (web
-     * `computeEditPendingSchedule`). The restore is guarded by the schedule
-     * revision, like the web's `pendingScheduleRevisionAtEdit` check in
-     * `onEdit`: every schedule interaction bumps the revision, so a pick —
-     * or a pick and an explicit clear of it — re-made while the cancel
-     * round-trip is in flight wins over the restore even when the slot's
-     * value lands back where it started (value equality cannot see that).
-     * The restore is also skipped (with a notice) when the attachment tray
-     * is non-empty — a schedule cannot carry attachments on the wire and
-     * the clock button is disabled while the tray is non-empty, so
-     * re-arming would arm a state the operator can neither see nor clear,
-     * and the send would crash on the scheduledAt+attachments invariant.
-     */
-    fun editQueuedMessage(messageId: String) {
-        // Snapshot on the calling thread: a single atomic read — any
-        // schedule interaction after the tap (pick, clear, expiry) bumps the
-        // revision and must win over the restore below.
-        val revisionAtEdit = pendingScheduleRevision.get()
-        scope.launch {
-            val store = awaitWindowStore()
-            val row = store.state.value.messages.firstOrNull { it.id == messageId } ?: return@launch
-            val preview = queuedPreview(row)
-            val editText = preview.text.ifEmpty { preview.attachmentNames.joinToString(", ") }
-            val restoredSchedule = ScheduleSend.computeEditPendingSchedule(row.wire.scheduledAt, now())
-            val composerAtEdit = composerDraft.value.text
-            when (cancelQueuedInternal(messageId)) {
-                "cancelled" -> {
-                    if (composerDraft.value.text == composerAtEdit) {
-                        if (!editingQueue.value) parkedNormal = savedInput()
-                        editingQueue.value = true
-                        hasQueueDraft.value = true
-                        attachments.restore(sendPayloadOf(row)?.attachments.orEmpty().map { DraftAttachment(it, false) })
-                        quotes.value = emptyList()
-                        setComposerText(editText)
-                        saveComposerState()
-                    } else {
-                        parkedEdit = SavedInput(editText, sendPayloadOf(row)?.attachments.orEmpty().map { DraftAttachment(it, false) })
-                        hasQueueDraft.value = true
-                        saveComposerState()
-                        _events.tryEmit(ChatEvent.Notice(ChatNotice.QueuedEditKeptDraft))
-                    }
-                    // Check + restore as one critical section, serialized
-                    // against picker picks and expiry timers by the same
-                    // mutex the transitions hold.
-                    scheduleMutex.withLock {
-                        if (pendingScheduleRevision.get() != revisionAtEdit) return@withLock
-                        if (restoredSchedule != null && attachments.items.value.isNotEmpty()) {
-                            _events.tryEmit(ChatEvent.Notice(ChatNotice.QueuedEditScheduleDropped))
-                        } else {
-                            applyPendingScheduleLocked(restoredSchedule)
-                        }
-                    }
-                }
-                "invoked" -> _events.tryEmit(ChatEvent.Notice(ChatNotice.QueuedAlreadyDelivered))
-                else -> Unit
-            }
-        }
-    }
-
-    /**
-     * Steer one queued message into the active turn. Non-optimistic: the
-     * `messages-consumed` event settles the row (web `useSteerQueuedMessage`);
-     * an `invoked` answer reconciles a missed consume.
-     */
-    fun steerQueuedMessage(messageId: String) {
-        scope.launch {
-            val store = awaitWindowStore()
-            val row = store.state.value.messages.firstOrNull { it.id == messageId } ?: return@launch
-            if (!canActOnQueuedRow(row) || row.wire.scheduledAt != null) return@launch
-            if (!queuedOpPending.compareAndSet(expect = false, update = true)) return@launch
-            try {
-                val response = api.steerMessage(sessionId, messageId)
-                when (response.status) {
-                    "failed" -> _events.tryEmit(
-                        ChatEvent.Notice(ChatNotice.SteerFailed(response.error)),
-                    )
-                    "invoked" -> {
-                        val message = response.message
-                        val invokedLocalId = message?.localId
-                        val invokedAt = message?.invokedAtOrNull
-                        if (invokedLocalId != null && invokedAt != null) {
-                            store.markConsumed(listOf(invokedLocalId), invokedAt)
-                        }
-                    }
-                    else -> Unit // "steered": messages-consumed removes the row.
-                }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.SteerFailed(error.message)))
-            } finally {
-                queuedOpPending.value = false
-            }
-        }
-    }
-
-    private fun canActOnQueuedRow(row: WindowMessage): Boolean {
-        val hasServerEcho = row.localId == null || row.id != row.localId
-        return hasServerEcho && !queuedOpPending.value
-    }
-
-    private class QueuedPreview(val text: String, val attachmentNames: List<String>)
-
-    private fun queuedPreview(row: WindowMessage): QueuedPreview {
-        val normalized = normalizeDecryptedMessage(row.wire) as? NormalizedMessage.User
-            ?: return QueuedPreview("", emptyList())
-        return QueuedPreview(
-            text = normalized.text.trim(),
-            attachmentNames = normalized.attachments?.map { it.filename } ?: emptyList(),
-        )
-    }
-
-    private fun buildQueuedRows(
-        window: MessageWindowState,
-        opPending: Boolean,
-        thinking: Boolean,
-    ): List<QueuedRowUi> {
-        val queued = window.messages.filter { it.isQueuedForInvocation }
-        // Web `sortQueuedMessages`: immediate first (submission order), then
-        // scheduled by fire time.
-        val sorted = queued.sortedWith(
-            compareBy<WindowMessage> { it.wire.scheduledAt != null }
-                .thenBy { it.wire.scheduledAt ?: it.createdAt },
-        )
-        return sorted.map { row ->
-            val preview = queuedPreview(row)
-            val hasServerEcho = row.localId == null || row.id != row.localId
-            val canAct = hasServerEcho && !opPending
-            QueuedRowUi(
-                id = row.id,
-                localId = row.localId,
-                text = preview.text,
-                attachmentNames = preview.attachmentNames,
-                scheduledAt = row.wire.scheduledAt,
-                canAct = canAct,
-                canSteer = currentDetail()?.metadata?.flavor != "dsh" && canAct && thinking && row.wire.scheduledAt == null
-                    && row.status != MessageStatus.Indeterminate,
-                indeterminate = row.status == MessageStatus.Indeterminate,
-            )
-        }
-    }
-
     // ---------------------------------------------------------- permissions --
 
-    /**
-     * Apply one permission decision. Wire bodies match the web
-     * `PermissionFooter`/`AskUserQuestionFooter`/`RequestUserInputFooter`
-     * exactly; 404/409 from the hub mean the request already settled
-     * elsewhere — surfaced as a benign [PermissionRowOverride.AlreadyHandled].
-     */
     fun resolvePermission(requestId: String, action: PermissionAction) {
         if (permissionOverrides.value.containsKey(requestId)) return
         permissionOverrides.update { it + (requestId to PermissionRowOverride.Resolving) }
@@ -2046,8 +743,6 @@ class ChatViewModel(
                     }
                     else -> api.approvePermission(sessionId, requestId, approveBody(requestId, action))
                 }
-                // Success: stay `Resolving`; the agentState patch clears the
-                // pending request and the pipeline prunes the override.
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
@@ -2063,8 +758,8 @@ class ChatViewModel(
     }
 
     private fun approveBody(requestId: String, action: PermissionAction): ApprovePermissionRequest {
-        val flavor = currentFlavor()
-        val request = currentDetail()?.agentState?.requests?.get(requestId)
+        val flavor = capabilityController.currentFlavor()
+        val request = capabilityController.currentDetail()?.agentState?.requests?.get(requestId)
         val toolName = request?.tool
         val codexUx = isCodexPermissionUx(flavor, toolName)
         return when (action) {
@@ -2076,14 +771,8 @@ class ChatViewModel(
                 if (flavor == "claude") {
                     val command = if (toolName == "Bash") {
                         getInputStringAny(request?.arguments, listOf("command", "cmd"))
-                    } else {
-                        null
-                    }
-                    val toolIdentifier = if (toolName == "Bash" && command != null) {
-                        "Bash($command)"
-                    } else {
-                        toolName ?: ""
-                    }
+                    } else null
+                    val toolIdentifier = if (toolName == "Bash" && command != null) "Bash($command)" else toolName ?: ""
                     ApprovePermissionRequest(allowTools = listOf(toolIdentifier))
                 } else {
                     ApprovePermissionRequest(decision = "approved_for_session")
@@ -2120,36 +809,39 @@ class ChatViewModel(
     // ---------------------------------------------------- Codex plan actions --
 
     private fun buildCodexPlanActions(
-        detail: Session?, operations: CodexPlanOperations, busy: Boolean,
+        detail: Session?,
+        operations: CodexPlanOperations,
+        busy: Boolean,
     ): CodexPlanActions = CodexPlanActions(
         proposalId = detail?.agentState?.codexPlanProposalId?.takeIf {
-            detail.active && detail.metadata?.flavor == "codex"
-                && detail.metadata?.capabilities?.concurrentClients == true
-                && it !in operations.implementedPlanIds
-                && it !in operations.continuedPlanIds
+            detail.active && detail.metadata?.flavor == "codex" &&
+                detail.metadata?.capabilities?.concurrentClients == true &&
+                it !in operations.implementedPlanIds &&
+                it !in operations.continuedPlanIds
         },
         pendingPlanId = operations.pendingPlanId,
         disabled = busy || detail?.thinking == true,
         errors = operations.errors,
     )
 
-    // Re-read live inputs for callbacks; a combined StateFlow can lag a UI tap.
     private fun currentCodexPlanActions() = buildCodexPlanActions(
-        sessionStore.currentDetail(sessionId), codexPlanOperations.value,
-        sendInFlight.value || configOpPending.value,
+        sessionStore.currentDetail(sessionId),
+        codexPlanOperations.value,
+        queueController.sendInFlight.value || capabilityController.configOpPending.value,
     )
 
     fun implementCodexPlan(planId: String) {
         val previous = codexPlanOperations.value
         if (!currentCodexPlanActions().forPlan(planId).canAct) return
-        if (!codexPlanOperations.compareAndSet(previous, previous.copy(
-                pendingPlanId = planId, errors = previous.errors - planId,
-            ))) return
+        if (!codexPlanOperations.compareAndSet(
+                previous,
+                previous.copy(pendingPlanId = planId, errors = previous.errors - planId),
+            )
+        ) return
         scope.launch {
             try {
                 try {
                     api.implementCodexPlan(sessionId, planId)
-                    // Acceptance wins over a failed or temporarily stale refresh.
                     codexPlanOperations.update { it.copy(implementedPlanIds = it.implementedPlanIds + planId) }
                 } catch (cancellation: CancellationException) {
                     throw cancellation
@@ -2161,8 +853,6 @@ class ChatViewModel(
                         it.copy(errors = it.errors + (planId to CodexPlanFailure(serverMessage ?: error.message)))
                     }
                 }
-                // Another client may have consumed/withdrawn the proposal, even
-                // after a failure. Refresh without resubmitting an uncertain POST.
                 try {
                     sessionStore.loadSessionDetail(sessionId)
                 } catch (cancellation: CancellationException) {
@@ -2181,239 +871,7 @@ class ChatViewModel(
         codexPlanOperations.update {
             it.copy(continuedPlanIds = it.continuedPlanIds + planId, errors = it.errors - planId)
         }
-        composerFocusRequest.update { it + 1 }
-    }
-
-    // ---------------------------------------------------------------- config --
-
-    /**
-     * Web's terminal-control flag (SessionChat.tsx:996):
-     * `controlledByUser && !concurrentClients` — shared-clients sessions
-     * report the flag but keep remote config switching.
-     */
-    private fun terminalControlled(detail: Session?): Boolean =
-        detail?.agentState?.controlledByUser == true && detail?.metadata?.capabilities?.concurrentClients != true
-
-    /**
-     * `POST /permission-mode` with an optimistic detail flip; server truth on
-     * error. Inactive sessions stay switchable (web parity — the send path
-     * auto-resumes); only copilot sessions under local terminal control lose
-     * the switcher (web withholds the callback, SessionChat.tsx:2159-2163).
-     */
-    fun setPermissionMode(mode: PermissionMode) {
-        if (currentFlavor() == "copilot" && terminalControlled(currentDetail())) return
-        runConfigChange(
-            optimistic = { it.copy(permissionMode = mode.wireId) },
-            call = { api.setPermissionMode(sessionId, mode.wireId) },
-        )
-    }
-
-    /** `POST /model` — null clears back to the agent default. */
-    fun setModel(model: String?) {
-        runConfigChange(
-            optimistic = { if (currentFlavor() in listOf("pi", "dsh")) it else it.copy(model = model) },
-            call = {
-                val flavor = currentFlavor()
-                if (flavor in listOf("pi", "dsh")) {
-                    val before = currentDetail()
-                    val oldModel = if (flavor == "pi") before?.metadata?.piSelectedModel?.let { "${it.provider}/${it.modelId}" } else before?.metadata?.dshSelectedModel
-                    val oldEffort = if (flavor == "pi") before?.effort else before?.metadata?.dshSelectedEffort
-                    if (oldModel != null && oldEffort != null) drafts?.saveState(sessionId, "thinking:$flavor:$oldModel", oldEffort)
-                }
-                api.setModel(sessionId, model)
-                if (flavor in listOf("pi", "dsh") && model != null) {
-                    sessionStore.loadSessionDetail(sessionId)
-                    val actual = currentDetail()
-                    val remembered = drafts?.loadState(sessionId, "thinking:$flavor:$model")
-                    val levels = if (flavor == "pi") actual?.metadata?.piAvailableThinkingLevels else actual?.metadata?.dshEffortOptions?.map { it.value }
-                    // Read capabilities after changing the model. An old preference is never sent blindly.
-                    if (remembered != null && remembered in levels.orEmpty()) api.setEffort(sessionId, remembered.takeUnless { it.isEmpty() })
-                }
-            },
-        )
-    }
-
-    /**
-     * Effort switch, flavor-routed: claude → `POST /effort`; codex/opencode →
-     * `POST /model-reasoning-effort`. Null clears.
-     */
-    fun setEffort(effort: String?) {
-        val usesReasoningEffort = currentFlavor() == "codex" || currentFlavor() == "opencode"
-        runConfigChange(
-            optimistic = {
-                if (currentFlavor() in listOf("pi", "dsh")) it else if (usesReasoningEffort) it.copy(modelReasoningEffort = effort) else it.copy(effort = effort)
-            },
-            call = {
-                if (usesReasoningEffort) {
-                    api.setModelReasoningEffort(sessionId, effort)
-                } else {
-                    api.setEffort(sessionId, effort)
-                }
-            },
-        )
-    }
-
-    fun confirmActualConfiguration() {
-        val endpoint = api as? HarnessApi ?: return
-        val detail = currentDetail() ?: return
-        val identity = detail.metadata?.harnessTask ?: return
-        val observation = detail.metadata?.runtimeConfiguration ?: return
-        runConfigChange(optimistic = { it }, call = {
-            val key = "config-confirm"
-            val saved = drafts?.loadState(sessionId, key)?.takeIf { it.isNotBlank() }
-            val body = saved?.let { HapiJson.parseToJsonElement(it).jsonObject } ?: buildJsonObject {
-                put("operationId", UUID.randomUUID().toString()); put("runtimeId", identity.runtimeId)
-                put("observedAt", observation.observedAt); put("action", if (observation.status == "unknown") "observe" else "accept")
-            }
-            drafts?.saveState(sessionId, key, body.toString())
-            val result = endpoint.confirmPiConfiguration(sessionId, body)
-            if (result.operation.state in listOf("succeeded", "failed")) drafts?.saveState(sessionId, key, "")
-            if (result.operation.state == "failed") error("实际配置已变化，请重新读取后确认")
-            if (result.operation.state != "succeeded") error("实际设置确认结果待核对，请保留草稿并查询原操作")
-        })
-    }
-
-    /** Fetch the codex model catalog for the picker (no-op for other flavors). */
-    fun refreshModelOptions() {
-        if (codexModels.value !is CodexModels.Loading) codexModels.value = CodexModels.Idle
-        loadModelOptions()
-    }
-
-    fun loadModelOptions() {
-        if (currentFlavor() == "pi" && api is HarnessApi) {
-            if (!configOpPending.compareAndSet(expect = false, update = true)) return
-            scope.launch {
-                try { api.refreshPiCatalog(sessionId); sessionStore.loadSessionDetail(sessionId) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(failure.message))) }
-                finally { configOpPending.value = false }
-            }
-            return
-        }
-        if (currentFlavor() !in listOf("codex", "dsh")) return
-        if (codexModels.value is CodexModels.Loading || codexModels.value is CodexModels.Loaded) return
-        codexModels.value = CodexModels.Loading
-        scope.launch {
-            codexModels.value = try {
-                val response = if (currentFlavor() == "dsh" && api is AgentControlApi) {
-                    val dsh = api.getDshModels(sessionId)
-                    app.hapi.protocol.wire.CodexModelsResponse(dsh.success, dsh.availableModels?.map {
-                        CodexModelSummary(it.modelId, it.name ?: it.modelId, it.modelId == dsh.currentModelId)
-                    }, dsh.error)
-                } else api.getSessionCodexModels(sessionId)
-                val models = response.models
-                if (response.success && models != null) {
-                    CodexModels.Loaded(models)
-                } else {
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error)))
-                    CodexModels.Failed
-                }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
-                CodexModels.Failed
-            }
-        }
-    }
-
-    private fun runConfigChange(optimistic: (Session) -> Session, call: suspend () -> Unit) {
-        if (!configOpPending.compareAndSet(expect = false, update = true)) return
-        sessionStore.updateDetailLocal(sessionId, optimistic)
-        scope.launch {
-            try {
-                call()
-                if (currentFlavor() in listOf("pi", "dsh")) sessionStore.loadSessionDetail(sessionId)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                // Roll back by rolling forward to server truth (an SSE patch
-                // may have moved other fields since the optimistic write).
-                runCatching { sessionStore.loadSessionDetail(sessionId) }
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.ConfigUpdateFailed(error.message)))
-            } finally {
-                configOpPending.value = false
-            }
-        }
-    }
-
-    private fun buildConfigUi(detail: Session?, summary: SessionSummary?, models: CodexModels): SessionConfigUi {
-        val flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor
-        val model = when (flavor) {
-            "pi" -> detail?.metadata?.piSelectedModel?.let { "${it.provider}/${it.modelId}" } ?: detail?.model
-            "dsh" -> detail?.metadata?.dshSelectedModel ?: detail?.model
-            else -> detail?.model
-        }
-        val modelOptions: List<CatalogOption>?
-        var modelOptionsLoading = false
-        var effort: String? = null
-        var effortOptions: List<CatalogOption>? = null
-
-        when (flavor) {
-            "pi" -> {
-                modelOptions = detail?.metadata?.piAvailableModels.orEmpty().filter { !it.provider.isNullOrBlank() }.map {
-                    CatalogOption("${it.provider}/${it.modelId}", "${it.name ?: it.modelId} · ${it.provider}")
-                }
-                effort = detail?.effort
-                effortOptions = detail?.metadata?.piAvailableThinkingLevels?.map { CatalogOption(it, if (it == "off") "关闭" else it) }
-            }
-            "claude" -> {
-                modelOptions = ModelCatalog.claudeModelOptions(model)
-                effort = detail?.effort
-                effortOptions = ModelCatalog.claudeEffortOptions(effort)
-            }
-            "codex", "dsh" -> {
-                when (models) {
-                    is CodexModels.Loaded -> {
-                        modelOptions = models.models.map { summaryRow ->
-                            CatalogOption(
-                                value = summaryRow.id,
-                                label = summaryRow.displayName + if (summaryRow.isDefault) " · default" else "",
-                            )
-                        }
-                        val selected = models.models.firstOrNull { it.id == model }
-                            ?: models.models.firstOrNull { it.isDefault }
-                        val efforts = selected?.supportedReasoningEfforts.orEmpty()
-                        if (flavor == "codex" && efforts.isNotEmpty()) {
-                            effort = detail?.modelReasoningEffort
-                            effortOptions = listOf(CatalogOption(null, "Default")) + efforts.map { level ->
-                                CatalogOption(level, level.replaceFirstChar { it.uppercaseChar() })
-                            }
-                        }
-                    }
-                    is CodexModels.Loading -> {
-                        modelOptions = emptyList()
-                        modelOptionsLoading = true
-                    }
-                    else -> modelOptions = emptyList()
-                }
-            }
-            else -> modelOptions = null // Generic fallback: hide the picker.
-        }
-
-        if (flavor == "dsh") {
-            effort = detail?.metadata?.dshSelectedEffort
-            effortOptions = detail?.metadata?.dshEffortOptions?.takeIf { it.isNotEmpty() }?.map {
-                CatalogOption(it.value.ifEmpty { null }, it.name ?: it.value.ifEmpty { "提供方默认" })
-            }
-        }
-
-        return SessionConfigUi(
-            flavor = flavor,
-            active = detail?.active ?: summary?.active ?: false,
-            controlledByUser = terminalControlled(detail),
-            permissionMode = detail?.permissionMode,
-            permissionModes = if (flavor == "dsh") emptyList() else PermissionModes.forFlavor(flavor),
-            model = model,
-            modelOptions = modelOptions,
-            modelOptionsLoading = modelOptionsLoading,
-            effort = effort,
-            effortOptions = effortOptions,
-            runtimeStatus = detail?.metadata?.runtimeConfiguration?.status,
-            catalogRefreshPending = detail?.metadata?.piCatalogRefreshPending == true,
-            taskControlPhase = taskControlState.value?.phase,
-            changeDisabled = configOpPending.value || (flavor in listOf("pi", "dsh") && (detail?.active != true || detail.thinking)),
-        )
+        composerController.bumpFocusRequest()
     }
 
     // ------------------------------------------------------------- internals --
@@ -2421,22 +879,17 @@ class ChatViewModel(
     private suspend fun awaitWindowStore(): MessageWindowStore =
         windowStore.filterNotNull().first()
 
-    private fun currentDetail(): Session? =
-        sessionStore.currentDetail(sessionId)
-
-    private fun currentFlavor(): String? =
-        currentDetail()?.metadata?.flavor
-            ?: sessionStore.sessions.value.firstOrNull { it.id == sessionId }?.metadata?.flavor
-
     private class SessionLiveState(val active: Boolean, val thinking: Boolean, val configurationBlocked: Boolean = false)
 
-    private fun configurationBlocked(detail: Session?): Boolean = (taskControlState.value?.phase?.let { it != "synced" } == true || pendingTaskControl != null) || (detail?.metadata?.let {
-        it.piCatalogRefreshPending || it.runtimeConfiguration?.status in listOf("applying", "partial", "unknown")
-    } ?: false)
-
     private fun currentSessionState(): SessionLiveState {
-        val detail = currentDetail()
-        if (detail != null) return SessionLiveState(detail.active, detail.thinking, configurationBlocked(detail) || configOpPending.value)
+        val detail = capabilityController.currentDetail()
+        if (detail != null) {
+            return SessionLiveState(
+                detail.active,
+                detail.thinking,
+                capabilityController.configurationBlocked(detail) || capabilityController.configOpPending.value,
+            )
+        }
         val summary = sessionStore.sessions.value.firstOrNull { it.id == sessionId }
         return SessionLiveState(summary?.active ?: false, summary?.thinking ?: false)
     }
@@ -2444,43 +897,15 @@ class ChatViewModel(
     private fun sessionStateFlow() = combine(
         sessionStore.sessionDetail(sessionId),
         summaryFlow(),
-        configOpPending,
-        taskControlState,
-        queueBusy,
+        capabilityController.configOpPending,
+        capabilityController.taskControlState,
+        queueController.queueBusy,
     ) { detail, summary, configuring, _, controlling ->
         SessionLiveState(
             active = detail?.active ?: summary?.active ?: false,
             thinking = detail?.thinking ?: summary?.thinking ?: false,
-            configurationBlocked = configurationBlocked(detail) || configuring || controlling,
+            configurationBlocked = capabilityController.configurationBlocked(detail) || configuring || controlling,
         )
-    }
-
-    private fun summaryFlow() = sessionStore.sessions
-        .map { list -> list.firstOrNull { it.id == sessionId } }
-        .distinctUntilChanged()
-
-    private suspend fun restoreDraft() {
-        if (draftReady.isCompleted) return
-        try {
-            pendingTaskControl = drafts?.loadState(sessionId, "task-control")?.let {
-                runCatching { HapiJson.decodeFromString(SavedTaskControl.serializer(), it) }.getOrNull()
-            }
-            pendingQueueRequest = drafts?.loadState(sessionId, "queue-control")?.let {
-                runCatching { HapiJson.decodeFromString(QueueControlRequest.serializer(), it) }.getOrNull()
-            }
-            val draft = drafts?.load(sessionId)
-            if (composerDraft.value.text.isEmpty() && draft != null) replaceComposerTextRaw(draft)
-            val live = drafts?.live(sessionId)?.value
-            val saved = live ?: drafts?.loadState(sessionId, "composer")?.let { runCatching { HapiJson.decodeFromString(SavedComposer.serializer(), it) }.getOrNull() }
-            if (saved != null && (live != null || composerDraft.value.text == saved.current.text ||
-                    (composerDraft.value.text.isBlank() && saved.current.text.isBlank()))) applyComposer(saved)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Ordinary chat remains usable when local draft storage fails.
-        } finally {
-            draftReady.complete(Unit)
-        }
     }
 
     private fun pipelineInputs(values: Array<Any?>): PipelineInputs {
@@ -2542,9 +967,6 @@ class ChatViewModel(
 
     private fun buildUiState(inputs: PipelineInputs): ChatUiState {
         val window = inputs.window
-
-        // Queued-not-yet-invoked rows belong to the composer bar, not the
-        // thread — shared predicate with the window store, like the web.
         val visibleMessages = window.messages.filter { !it.isQueuedForInvocation }
 
         val normalized = ArrayList<NormalizedMessage>(visibleMessages.size)
@@ -2556,11 +978,6 @@ class ChatViewModel(
                 cached.normalized?.let(normalized::add)
                 continue
             }
-            // Re-attach the window row's client-side status after normalizing
-            // the bare wire (web parity: `normalize.ts` copies `message.status`
-            // onto the normalized row). Without this, failed sends never render
-            // as failed and tap-to-retry can't trigger. Memo-safe: status
-            // changes always allocate a new row instance (B-M2c contract).
             val bare = normalizeDecryptedMessage(message.wire)
             val rowStatus = message.status
             val next = if (bare is NormalizedMessage.User && rowStatus != null) {
@@ -2589,27 +1006,22 @@ class ChatViewModel(
                 else -> null
             }
         }.toSet()
-        // buildUiState runs on pipelineDispatcher, before these rows reach UI.
         markdownCache.prepare(sources - previousMarkdownSources)
         previousMarkdownSources = sources
 
         prunePermissionOverrides(agentState, inputs.permissionOverrides)
 
         val isEmpty = visibleBlocks.isEmpty()
-        // syncGeneration 0 = no tail sync has even begun (the moment between
-        // open and syncTail) — still "loading", never a flash of empty state.
         val syncSettled = !window.isSyncingTail && window.syncGeneration > 0
         val flavor = inputs.detail?.metadata?.flavor ?: inputs.summary?.metadata?.flavor
-        // Composer-strip context readout rides the session-level usage
-        // projection; the window falls back to a flavor/model estimate when
-        // the usage signal omits one.
         val contextUsage = ContextUsage.indicator(
             usage = reduced.latestUsage,
             sessionModel = inputs.detail?.model,
             flavor = flavor,
         )
         return ChatUiState(
-            managedIdentity = inputs.detail?.metadata?.harnessTask,            sessionId = sessionId,
+            managedIdentity = inputs.detail?.metadata?.harnessTask,
+            sessionId = sessionId,
             header = buildHeader(inputs),
             flavor = flavor,
             basePath = inputs.detail?.metadata?.path ?: inputs.summary?.metadata?.path,
@@ -2635,8 +1047,6 @@ class ChatViewModel(
         )
     }
 
-    // Web's assistant-ui drops blank reasoning parts; hide them before native
-    // presentation too, including in nested agent processes.
     private fun filterEmptyReasoning(blocks: List<ChatBlock>): List<ChatBlock> =
         blocks.filterNot { it is AgentReasoningBlock && it.text.isBlank() }.onEach { block ->
             if (block is ToolCallBlock && block.children.isNotEmpty()) {
@@ -2644,15 +1054,11 @@ class ChatViewModel(
             }
         }
 
-    /** A settled request (gone from `agentState.requests`) drops its override. */
     private fun prunePermissionOverrides(
         agentState: AgentState?,
         overrides: Map<String, PermissionRowOverride>,
     ) {
-        if (overrides.isEmpty()) return
-        // A missing agentState means the detail is (re)loading, not that the
-        // requests settled — never prune on absence of evidence.
-        if (agentState == null) return
+        if (overrides.isEmpty() || agentState == null) return
         val pendingIds = agentState.requests?.keys ?: emptySet()
         val stale = overrides.keys.filter { it !in pendingIds }
         if (stale.isEmpty()) return
@@ -2662,14 +1068,9 @@ class ChatViewModel(
     private fun buildHeader(inputs: PipelineInputs): ChatHeaderUi {
         val detail = inputs.detail
         val summary = inputs.summary
-
-        // Detail first — the fresher source once loaded (this pipe patches it
-        // live); a detail without usable metadata falls through to the list
-        // summary, then to the id prefix (`getSessionTitle` cascade).
         val title = detail?.let(::detailTitle)
             ?: summary?.let(SessionListViewModel::sessionTitle)
             ?: sessionId.take(8)
-
         val flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor
         val machineId = detail?.metadata?.machineId ?: summary?.metadata?.machineId
         val machineLabel = machineId?.let { id ->
@@ -2722,7 +1123,6 @@ class ChatViewModel(
         )
     }
 
-    /** Detail title cascade; null when the metadata carries nothing usable. */
     private fun detailTitle(detail: Session): String? {
         val metadata = detail.metadata ?: return null
         metadata.name?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -2734,18 +1134,9 @@ class ChatViewModel(
     }
 
     private companion object {
-        /** Web-equivalent render batching for the pipeline (the "sample(100ms)"). */
         const val PIPELINE_INTERVAL_MS: Long = 100
-
         const val DRAFT_SAVE_DEBOUNCE_MS: Long = 300
 
-        fun Exception.isSessionInactive(): Boolean =
-            this is ApiError && status == 409 && code == "session_inactive"
-
-        /**
-         * Codex-style approval UX (`PermissionFooter.isCodexSession`): codex
-         * family or cursor flavor, or a codex-dialect tool name.
-         */
         fun isCodexPermissionUx(flavor: String?, toolName: String?): Boolean =
             Flavors.isCodexFamily(flavor) ||
                 flavor == "cursor" ||

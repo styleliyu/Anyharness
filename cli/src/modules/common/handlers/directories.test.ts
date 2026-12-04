@@ -120,7 +120,7 @@ describe('directory RPC handlers', () => {
         expect(parsed.entries).toEqual([{ path: 'linked' }])
     })
 
-    it('rejects listDirectory and getDirectoryTree on a symlinked directory pointing outside workspace', async () => {
+    it('rejects listDirectory on a symlinked directory pointing outside workspace', async () => {
         outsideDir = await createTempDir('hapi-dir-escape-outside')
         await writeFile(join(outsideDir, 'secret.txt'), 'secret')
         try {
@@ -135,12 +135,5 @@ describe('directory RPC handlers', () => {
         })) as { success: boolean; error?: string }
         expect(listRes.success).toBe(false)
         expect(listRes.error).toContain('outside')
-
-        const treeRes = JSON.parse(await rpc.handleRequest({
-            method: 'session-test:getDirectoryTree',
-            params: JSON.stringify({ path: 'escape-dir', maxDepth: 2 })
-        })) as { success: boolean; error?: string }
-        expect(treeRes.success).toBe(false)
-        expect(treeRes.error).toContain('outside')
     })
 })

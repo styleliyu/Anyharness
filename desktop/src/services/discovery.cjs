@@ -260,12 +260,18 @@ function collectFastCandidates(id, spec, config, ctx) {
         ], 'Antigravity 常见安装目录');
     }
     if (id === 'dsh') {
-        add('D:\\DLH\\resources\\runtime\\cli\\bin\\dsh.cmd', '本机 DeepSeek Harness');
         addInDirs([
+            env.DSH_BIN,
+            env.DSH_HOME && path.join(env.DSH_HOME, 'bin'),
+            env.DSH_HOME && path.join(env.DSH_HOME, 'resources', 'runtime', 'cli', 'bin'),
             env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin'),
+            env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness', 'bin'),
             env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'DeepSeek-Harness', 'resources', 'runtime', 'cli', 'bin'),
+            env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin'),
             env.PROGRAMFILES && path.join(env.PROGRAMFILES, 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin'),
+            env['PROGRAMFILES(X86)'] && path.join(env['PROGRAMFILES(X86)'], 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin'),
             path.join(home, '.dsh', 'bin'),
+            path.join(home, '.deepseek-harness', 'bin'),
         ], 'DeepSeek Harness 常见安装目录');
     }
     if (id === 'codex') {

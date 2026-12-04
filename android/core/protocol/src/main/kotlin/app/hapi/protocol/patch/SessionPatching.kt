@@ -69,7 +69,6 @@ fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boole
     patch.collaborationMode?.let { if (session.collaborationMode != it) return false }
     patch.copilotAgentMode?.let { if (session.copilotAgentMode != it) return false }
     patch.backgroundTaskCount?.let { if (session.backgroundTaskCount != it) return false }
-    if (patch.scratchlistUpdatedAt != null) return false
     return true
 }
 

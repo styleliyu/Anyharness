@@ -85,16 +85,14 @@ function jsonByteLength(value: unknown): number {
 function estimateSessionExportBytes(
     session: Session,
     exportedAt: number,
-    messages: StoredMessageForDelivery[],
-    scratchlist: HapiSessionExport['scratchlist']
+    messages: StoredMessageForDelivery[]
 ): number {
     const prefix = JSON.stringify({
         schemaVersion: HAPI_SESSION_EXPORT_SCHEMA_VERSION,
         exportedAt,
         session
     })
-    const suffix = JSON.stringify({ scratchlist })
-    if (prefix === undefined || suffix === undefined) {
+    if (prefix === undefined) {
         return Number.MAX_SAFE_INTEGER
     }
 
@@ -105,7 +103,7 @@ function estimateSessionExportBytes(
     return Buffer.byteLength(prefix.slice(0, -1), 'utf8')
         + Buffer.byteLength(',"messages":[', 'utf8')
         + messageBytes
-        + Buffer.byteLength(`],${suffix.slice(1)}`, 'utf8')
+        + Buffer.byteLength(']}', 'utf8')
 }
 
 function isQueuedUserMessage(message: StoredMessageForDelivery): boolean {
@@ -346,23 +344,8 @@ export class MessageService {
                 return aAt !== bAt ? aAt - bAt : a.seq - b.seq
             })
 
-        // Chronological ASC for archive readability (store list is DESC).
-        const scratchlist = this.store.scratchlist.list(sessionId)
-            .slice()
-            .sort((a, b) => {
-                if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
-                return a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0
-            })
-            .map((row) => ({
-                entryId: row.entryId,
-                text: row.text,
-                createdAt: row.createdAt,
-                updatedAt: row.updatedAt,
-                attachments: row.attachments
-            }))
-
         const exportedAt = Date.now()
-        const estimatedBytes = estimateSessionExportBytes(session, exportedAt, storedMessages, scratchlist)
+        const estimatedBytes = estimateSessionExportBytes(session, exportedAt, storedMessages)
         if (estimatedBytes > SESSION_EXPORT_MAX_BYTES) {
             return {
                 type: 'too-large',
@@ -387,8 +370,7 @@ export class MessageService {
                 schemaVersion: HAPI_SESSION_EXPORT_SCHEMA_VERSION,
                 exportedAt,
                 session,
-                messages: storedMessages.map(toDecryptedMessage),
-                scratchlist
+                messages: storedMessages.map(toDecryptedMessage)
             }
         }
     }

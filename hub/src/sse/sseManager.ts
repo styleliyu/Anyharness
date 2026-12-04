@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { SyncEvent } from '../sync/syncEngine'
 import type { VisibilityState } from '../visibility/visibilityTracker'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
+import { defaultDiagnosticsRegistry, type DiagnosticsRegistry } from '../diagnostics/diagnosticsRegistry'
 
 export type SSESubscription = {
     id: string
@@ -9,6 +10,7 @@ export type SSESubscription = {
     all: boolean
     sessionId: string | null
     machineId: string | null
+    deviceId?: string | null
 }
 
 type SSEConnection = SSESubscription & {
@@ -18,11 +20,6 @@ type SSEConnection = SSESubscription & {
     inflight: number
     inflightBytes: number
     pendingBytes: number
-    /**
-     * Non-null while a resumed connection is still writing its replay: live
-     * broadcasts land here instead of on the wire so replayed events keep
-     * their original order. `drainPending` flushes and clears it.
-     */
     pending: Array<{ event: SyncEvent; eventId: string }> | null
 }
 
@@ -60,10 +57,30 @@ export class SSEManager {
     private readonly eventBuffer: Array<{ seq: number; event: SyncEvent; bytes: number }> = []
     private eventBufferBytes = 0
     private readonly namespaceTags = new Map<string, string>()
+    private readonly diagnostics: DiagnosticsRegistry
 
-    constructor(heartbeatMs = 30_000, visibilityTracker: VisibilityTracker) {
+    constructor(
+        heartbeatMs = 30_000,
+        visibilityTracker: VisibilityTracker,
+        diagnostics: DiagnosticsRegistry = defaultDiagnosticsRegistry
+    ) {
         this.heartbeatMs = heartbeatMs
         this.visibilityTracker = visibilityTracker
+        this.diagnostics = diagnostics
+    }
+
+    getActiveConnectionCount(): number {
+        return this.connections.size
+    }
+
+    getActiveDeviceIds(namespace: string): Set<string> {
+        const active = new Set<string>()
+        for (const conn of this.connections.values()) {
+            if (conn.namespace === namespace && conn.deviceId) {
+                active.add(conn.deviceId)
+            }
+        }
+        return active
     }
 
     subscribe(options: {
@@ -72,6 +89,7 @@ export class SSEManager {
         all?: boolean
         sessionId?: string | null
         machineId?: string | null
+        deviceId?: string | null
         visibility?: VisibilityState
         /** Last event id the client saw; enables replay instead of resync. */
         resumeFrom?: string | null
@@ -85,6 +103,7 @@ export class SSEManager {
             all: Boolean(options.all),
             sessionId: options.sessionId ?? null,
             machineId: options.machineId ?? null,
+            deviceId: options.deviceId ?? null,
             send: options.send,
             sendHeartbeat: options.sendHeartbeat,
             close: options.close,
@@ -95,6 +114,9 @@ export class SSEManager {
         }
 
         const { resume, replay } = this.resolveResume(subscription, options.resumeFrom ?? null)
+        if (options.resumeFrom) {
+            this.diagnostics.recordSseResume(resume)
+        }
         if (replay.length > 0) {
             // Live broadcasts must not overtake the replay the caller is about
             // to write; queue them until drainPending.
@@ -102,6 +124,7 @@ export class SSEManager {
         }
 
         this.connections.set(subscription.id, subscription)
+        this.diagnostics.setActiveConnections(this.connections.size)
         this.visibilityTracker.registerConnection(
             subscription.id,
             subscription.namespace,
@@ -215,6 +238,7 @@ export class SSEManager {
     unsubscribe(id: string): void {
         this.connections.delete(id)
         this.visibilityTracker.removeConnection(id)
+        this.diagnostics.setActiveConnections(this.connections.size)
         if (this.connections.size === 0) {
             this.stopHeartbeat()
         }
@@ -271,6 +295,11 @@ export class SSEManager {
             const eventId = this.eventIdFor(seq, connection.namespace)
             if (connection.pending) {
                 if (connection.pending.length >= 4096 || connection.pendingBytes + eventBytes > 8 * 1024 * 1024) {
+                    this.diagnostics.recordSseBackpressureDrop()
+                    console.warn(
+                        `[SSE] Dropping slow connection ${connection.id} during replay drain ` +
+                        `(pending=${connection.pending.length}, bytes=${connection.pendingBytes + eventBytes})`
+                    )
                     this.unsubscribe(connection.id)
                     connection.close?.()
                     continue
@@ -281,6 +310,11 @@ export class SSEManager {
             }
 
             if (connection.inflight >= 4096 || connection.inflightBytes + eventBytes > 8 * 1024 * 1024) {
+                this.diagnostics.recordSseBackpressureDrop()
+                console.warn(
+                    `[SSE] Dropping slow connection ${connection.id} on backpressure ` +
+                    `(inflight=${connection.inflight}, bytes=${connection.inflightBytes + eventBytes})`
+                )
                 this.unsubscribe(connection.id)
                 connection.close?.()
                 continue
@@ -308,6 +342,7 @@ export class SSEManager {
             this.visibilityTracker.removeConnection(id)
         }
         this.connections.clear()
+        this.diagnostics.setActiveConnections(0)
     }
 
     private ensureHeartbeat(): void {

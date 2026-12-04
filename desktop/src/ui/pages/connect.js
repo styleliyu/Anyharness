@@ -121,19 +121,33 @@ export function renderConnectPage(refreshPairing) {
     const devicesHtml = !activeDevices.length
         ? '<div class="empty-block">暂无已配对手机，扫码即可完成授权。</div>'
         : activeDevices.map(dev => {
-            const label = dev.label || `手机 ${String(dev.id).slice(0, 7)}`;
-            const seen = dev.last_used_at ? formatRelativeTime(new Date(dev.last_used_at).getTime()) : '已授权';
+            const label = dev.name || dev.label || `手机 ${String(dev.id).slice(0, 7)}`;
+            const model = dev.device_model ? ` · ${dev.device_model}` : '';
+            const online = Boolean(dev.online);
+            const ts = dev.last_used_at || dev.created_at;
+            const seen = ts ? `最近活跃 ${formatRelativeTime(Number(ts))}` : '已授权';
+            const isRenaming = state.renamingDeviceId === dev.id;
             return `
                 <div class="device-row">
                     <div>
                         <div class="device-name">
-                            <span class="status-dot ok"></span>
-                            <span>${escapeHtml(label)}</span>
-                            <span class="pill pill-sage">已授权</span>
+                            <span class="status-dot ${online ? 'ok' : 'muted'}"></span>
+                            ${isRenaming
+                                ? `<input type="text" class="text-input device-rename-input" data-rename-input="${escapeHtml(dev.id)}" value="${escapeHtml(label)}" maxlength="64">`
+                                : `<span>${escapeHtml(label)}</span>`
+                            }
+                            <span class="pill ${online ? 'pill-sage' : 'pill-muted'}">${online ? '在线' : '离线'}</span>
                         </div>
-                        <div class="device-meta">${escapeHtml(String(dev.id).slice(0, 18))}… · ${escapeHtml(seen)}</div>
+                        <div class="device-meta">${escapeHtml(String(dev.id).slice(0, 12))}…${escapeHtml(model)} · ${escapeHtml(seen)}</div>
                     </div>
-                    <button type="button" class="btn btn-ghost-danger btn-xs" data-revoke-id="${escapeHtml(dev.id)}">撤销访问</button>
+                    <div class="device-actions">
+                        ${isRenaming
+                            ? `<button type="button" class="btn btn-primary btn-xs" data-rename-save="${escapeHtml(dev.id)}">保存</button>
+                               <button type="button" class="btn btn-secondary btn-xs" data-rename-cancel="1">取消</button>`
+                            : `<button type="button" class="btn btn-secondary btn-xs" data-rename-id="${escapeHtml(dev.id)}">重命名</button>
+                               <button type="button" class="btn btn-ghost-danger btn-xs" data-revoke-id="${escapeHtml(dev.id)}">撤销访问</button>`
+                        }
+                    </div>
                 </div>
             `;
         }).join('');
@@ -160,7 +174,8 @@ export function bindConnectEvents({ switchPage, refreshAll, refreshPairing }) {
     });
     $('revoke-all-btn').addEventListener('click', async () => {
         try {
-            await api['revoke-devices']();
+            const res = await api['revoke-devices']();
+            if (res?.cancelled) return;
             showToast('已撤销全部手机授权');
             await refreshAll();
         } catch (error) {

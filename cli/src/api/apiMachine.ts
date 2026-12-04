@@ -535,9 +535,15 @@ export class ApiMachineClient {
         )
     }
 
-    private async isLocalSessionWithinWorkspaceRoots(session: { cwd?: string | null }): Promise<boolean> {
-        if (!this.pathPolicy.hasWorkspaceRoots() && process.env.HAPI_WORKSPACE_ACCESS !== 'scoped') return true
+    private async isLocalSessionWithinWorkspaceRoots(session: { cwd?: string | null; workspaceKind?: 'project' | 'scratch'; flavor?: string }): Promise<boolean> {
         const cwd = session.cwd?.trim()
+        // Controlled scratch / unbound AGY conversations stay visible for read-only mirror & scratch resume (FR-3.2, RL-8).
+        if (session.workspaceKind === 'scratch' || (!cwd && session.flavor === 'agy')) {
+            if (!cwd) return true
+            const resolvedScratchCwd = await this.pathPolicy.resolveForCheck(cwd)
+            return !this.pathPolicy.hasWorkspaceRoots() || this.pathPolicy.isWithinSpawnRoots(resolvedScratchCwd)
+        }
+        if (!this.pathPolicy.hasWorkspaceRoots() && process.env.HAPI_WORKSPACE_ACCESS !== 'scoped') return true
         if (!cwd) return false
         const resolvedCwd = await this.pathPolicy.resolveForCheck(cwd)
         return this.pathPolicy.isWithinSpawnRoots(resolvedCwd)

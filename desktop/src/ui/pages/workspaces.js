@@ -11,29 +11,90 @@ import {
     originLabel
 } from '../store.js';
 
+const FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
+
+function renderSessionGroups(matchedSessions, emptyHint) {
+    if (!matchedSessions.length) {
+        return `<div class="ws-empty-sessions">${escapeHtml(emptyHint)}</div>`;
+    }
+    const grouped = new Map();
+    for (const sess of matchedSessions) {
+        const key = String(sess.flavor || 'unknown').toLowerCase();
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key).push(sess);
+    }
+    const sortedGroups = Array.from(grouped.entries()).sort(([a], [b]) => {
+        const ia = FLAVOR_ORDER.indexOf(a);
+        const ib = FLAVOR_ORDER.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    return `<div class="ws-sessions-wrap">${sortedGroups.map(([flavor, rows]) => `
+        <div class="agent-group-box">
+            <div class="agent-group-head">
+                <span>${escapeHtml(agentShortLabel(flavor))}</span>
+                <span>${rows.length} 个窗口</span>
+            </div>
+            ${rows.slice(0, 6).map(sess => {
+                const dotCls = sess.pendingCount > 0 ? 'error' : (sess.active || sess.thinking) ? 'ok' : '';
+                return `
+                    <div class="session-item">
+                        <span class="status-dot ${dotCls}" style="margin-top:5px"></span>
+                        <div class="session-item-main">
+                            <div class="session-item-title">${escapeHtml(sess.title)}</div>
+                            <div class="session-item-meta">
+                                <span class="origin-tag">${escapeHtml(originLabel(sess.origin))}</span>
+                                <span>${escapeHtml(sess.pendingCount > 0 ? `待审批 ${sess.pendingCount}` : sess.thinking ? '执行中' : sess.active ? '活跃' : '未归档')}</span>
+                                <span>${escapeHtml(formatRelativeTime(sess.updatedAt))}</span>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('')}
+        </div>
+    `).join('')}</div>`;
+}
+
+function resolveOwnerWorkspace(visibleWorkspaces, session) {
+    if (session.workspaceKind === 'scratch') return null;
+    const targetPath = session.basePath || session.path;
+    if (!targetPath) return null;
+    let best = null;
+    let bestLen = -1;
+    for (const ws of visibleWorkspaces) {
+        if (isWithinDir(targetPath, ws.path)) {
+            const len = String(ws.path || '').replace(/[\\/]+$/, '').length;
+            if (len > bestLen) {
+                best = ws;
+                bestLen = len;
+            }
+        }
+    }
+    return best;
+}
+
 export function renderWorkspacesPage() {
     const visible = state.workspaces.filter(w => w.visible);
     const hidden = state.workspaces.filter(w => w.hidden || !w.visible);
     const container = $('workspace-tree');
+    const scratchDir = state.snapshot?.scratchDir || '';
 
-    if (!visible.length) {
+    const sessionsByWsKey = new Map();
+    const scratchSessions = [];
+    for (const sess of state.sessions) {
+        const owner = resolveOwnerWorkspace(visible, sess);
+        if (!owner) {
+            scratchSessions.push(sess);
+        } else {
+            if (!sessionsByWsKey.has(owner.key)) sessionsByWsKey.set(owner.key, []);
+            sessionsByWsKey.get(owner.key).push(sess);
+        }
+    }
+
+    if (!visible.length && !scratchSessions.length) {
         setHtmlIfChanged(container, '<div class="empty-block">暂未发现对手机开放的工作目录；可点击右上角「重新扫描目录与会话」或「手动补充目录」。</div>');
     } else {
-        const flavorOrder = ['agy', 'codex', 'dsh'];
-        const wsHtml = visible.map(ws => {
-            const matchedSessions = state.sessions.filter(s => isWithinDir(s.basePath || s.path, ws.path));
-            const grouped = new Map();
-            for (const sess of matchedSessions) {
-                const key = String(sess.flavor || 'unknown').toLowerCase();
-                if (!grouped.has(key)) grouped.set(key, []);
-                grouped.get(key).push(sess);
-            }
-            const sortedGroups = Array.from(grouped.entries()).sort(([a], [b]) => {
-                const ia = flavorOrder.indexOf(a);
-                const ib = flavorOrder.indexOf(b);
-                return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-            });
-
+        const cards = visible.map(ws => {
+            const matchedSessions = sessionsByWsKey.get(ws.key) ?? [];
             const sourcePills = (ws.sources ?? []).map(src =>
                 `<span class="pill pill-muted">${escapeHtml(agentShortLabel(src))}</span>`
             ).join('') + (ws.manual ? '<span class="pill pill-terra">手动补充</span>' : '');
@@ -41,32 +102,10 @@ export function renderWorkspacesPage() {
                 ? `<span class="pill pill-sage">${escapeHtml(ws.gitBranch)}</span>`
                 : '';
 
-            const sessionsHtml = sortedGroups.length
-                ? `<div class="ws-sessions-wrap">${sortedGroups.map(([flavor, rows]) => `
-                    <div class="agent-group-box">
-                        <div class="agent-group-head">
-                            <span>${escapeHtml(agentShortLabel(flavor))}</span>
-                            <span>${rows.length} 个窗口</span>
-                        </div>
-                        ${rows.slice(0, 6).map(sess => {
-                            const dotCls = sess.pendingCount > 0 ? 'error' : (sess.active || sess.thinking) ? 'ok' : '';
-                            return `
-                                <div class="session-item">
-                                    <span class="status-dot ${dotCls}" style="margin-top:5px"></span>
-                                    <div class="session-item-main">
-                                        <div class="session-item-title">${escapeHtml(sess.title)}</div>
-                                        <div class="session-item-meta">
-                                            <span class="origin-tag">${escapeHtml(originLabel(sess.origin))}</span>
-                                            <span>${escapeHtml(sess.pendingCount > 0 ? `待审批 ${sess.pendingCount}` : sess.thinking ? '执行中' : sess.active ? '活跃' : '未归档')}</span>
-                                            <span>${escapeHtml(formatRelativeTime(sess.updatedAt))}</span>
-                                        </div>
-                                    </div>
-                                </div>
-                            `;
-                        }).join('')}
-                    </div>
-                `).join('')}</div>`
-                : '<div class="ws-empty-sessions">该目录下暂无未归档窗口；在手机或本机打开 Agent 后会自动归组至此。</div>';
+            const sessionsHtml = renderSessionGroups(
+                matchedSessions,
+                '该目录下暂无未归档窗口；在手机或本机打开 Agent 后会自动归组至此。'
+            );
 
             return `
                 <article class="ws-card">
@@ -90,8 +129,32 @@ export function renderWorkspacesPage() {
                     ${sessionsHtml}
                 </article>
             `;
-        }).join('');
-        setHtmlIfChanged(container, wsHtml);
+        });
+
+        if (scratchSessions.length) {
+            const openScratchBtn = scratchDir
+                ? `<button type="button" class="btn btn-secondary btn-xs" data-open-folder="${escapeHtml(scratchDir)}">打开自由目录 ↗</button>`
+                : '';
+            cards.push(`
+                <article class="ws-card">
+                    <div class="ws-head">
+                        <div>
+                            <div class="ws-title-line">
+                                <span class="ws-name">自由对话 / 未归类</span>
+                                <span class="pill pill-sage">受控自由工作区</span>
+                            </div>
+                            <div class="ws-path">${escapeHtml(scratchDir || '不绑定项目目录的自由对话与未归类会话')}</div>
+                        </div>
+                        <div class="ws-controls">
+                            ${openScratchBtn}
+                        </div>
+                    </div>
+                    ${renderSessionGroups(scratchSessions, '暂无自由对话窗口。')}
+                </article>
+            `);
+        }
+
+        setHtmlIfChanged(container, cards.join(''));
     }
 
     const hiddenBanner = $('hidden-ws-banner');

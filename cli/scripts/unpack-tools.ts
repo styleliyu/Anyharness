@@ -33,11 +33,9 @@ function areToolsUnpacked(toolsDir: string): boolean {
     }
 
     const isWin = platform() === 'win32';
-    const difftBinary = isWin ? 'difft.exe' : 'difft';
     const rgBinary = isWin ? 'rg.exe' : 'rg';
 
     const expectedFiles = [
-        join(unpackedPath, difftBinary),
         join(unpackedPath, rgBinary)
     ];
 
@@ -76,7 +74,6 @@ export function unpackTools(): { success: true; alreadyUnpacked: boolean } {
     }
 
     const archives = [
-        `difftastic-${platformDir}.tar.gz`,
         `ripgrep-${platformDir}.tar.gz`
     ];
 

@@ -307,7 +307,8 @@ export const LocalAgentSessionSummarySchema = z.object({
     file: z.string().min(1),
     modifiedAt: z.number(),
     origin: LocalAgentSessionOriginSchema,
-    resumable: z.boolean()
+    resumable: z.boolean(),
+    workspaceKind: z.enum(['project', 'scratch']).optional()
 })
 export type LocalAgentSessionSummary = z.infer<typeof LocalAgentSessionSummarySchema>
 
@@ -523,84 +524,6 @@ export const RenameMachineRequestSchema = z.object({
 export type RenameMachineRequest = z.infer<typeof RenameMachineRequestSchema>
 
 export const MACHINE_DISPLAY_NAME_MAX_LENGTH = 64
-
-
-/**
- * Scratchlist v2 (tiann/hapi#893) per-entry caps.
- *
- * `MAX_ENTRIES` (200) is a per-session ceiling: refuses to create entry
- * 201 on the hub. Mirrors `SCRATCHLIST_MAX_ENTRIES` in
- * `web/src/lib/scratchlist.ts` so the hub and web agree on the limit -
- * the web side has UX for the cap (disabled add button + atCap hint),
- * the hub side enforces it as a server-side guard against malicious /
- * runaway clients writing arbitrary amounts.
- *
- * `MAX_TEXT_LENGTH` (10_000) is the per-entry text cap. Mirrors
- * `SCRATCHLIST_MAX_TEXT_LENGTH`. The web side truncates rather than
- * rejects; the hub-side schema allows up to this length and rejects
- * anything longer with 400.
- */
-export const SCRATCHLIST_MAX_ENTRIES = 200
-export const SCRATCHLIST_MAX_TEXT_LENGTH = 10_000
-/**
- * Hard cap on client-supplied entry id length. The id is persisted as
- * part of the SQLite primary key, so without a bound an authenticated
- * client could grow the table and its index with arbitrarily large
- * keys. 128 chars comfortably fits a UUID (36) plus any prefix scheme
- * we might layer on later.
- */
-export const SCRATCHLIST_MAX_ENTRY_ID_LENGTH = 128
-
-import { ScratchlistAttachmentsArraySchema } from './scratchlistAttachments'
-
-export const ScratchlistEntryCreateRequestSchema = z.object({
-    /**
-     * Optional client-supplied entry id. Lets the web client preserve its
-     * pre-v2 localStorage entry ids during migration so the optimistic-
-     * update path doesn't have to re-key entries already in the React
-     * tree. New entries created post-v2 can omit this and let the hub
-     * generate one.
-     */
-    entryId: z.string().min(1).max(SCRATCHLIST_MAX_ENTRY_ID_LENGTH).optional(),
-    text: z.string().max(SCRATCHLIST_MAX_TEXT_LENGTH).default(''),
-    attachments: ScratchlistAttachmentsArraySchema.optional().default([]),
-    /**
-     * Optional client-supplied createdAt. Used by the migration path to
-     * preserve the original timestamps from localStorage. New entries
-     * omit this and let the hub stamp `Date.now()`.
-     */
-    createdAt: z.number().int().nonnegative().optional()
-}).refine(
-    (data) => data.text.trim().length > 0 || data.attachments.length > 0,
-    { message: 'Scratchlist entry requires text or attachments', path: ['text'] }
-)
-
-export type ScratchlistEntryCreateRequest = z.infer<typeof ScratchlistEntryCreateRequestSchema>
-
-export const ScratchlistEntryUpdateRequestSchema = z.object({
-    text: z.string().max(SCRATCHLIST_MAX_TEXT_LENGTH).optional(),
-    attachments: ScratchlistAttachmentsArraySchema.optional(),
-}).refine(
-    (data) => data.text !== undefined || data.attachments !== undefined,
-    { message: 'Update requires text and/or attachments', path: ['text'] }
-).refine(
-    (data) => {
-        // Attachments-only patch may clear the list (`[]`) while keeping text.
-        if (data.text === undefined && data.attachments !== undefined) {
-            return true
-        }
-        if (data.text !== undefined && data.attachments === undefined) {
-            return data.text.trim().length > 0
-        }
-        if (data.text !== undefined && data.attachments !== undefined) {
-            return data.text.trim().length > 0 || data.attachments.length > 0
-        }
-        return true
-    },
-    { message: 'Scratchlist entry requires non-empty text or attachments', path: ['text'] }
-)
-
-export type ScratchlistEntryUpdateRequest = z.infer<typeof ScratchlistEntryUpdateRequestSchema>
 
 /** Per-session legacy stream-json → ACP migrator request. See tiann/hapi#824. */
 export const CursorMigrateToAcpRequestSchema = z.object({

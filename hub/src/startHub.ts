@@ -3,29 +3,19 @@ import { Store } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
-import { HappyBot } from './telegram/bot'
-import { startWebServer } from './web/server'
+import { startManagerServer, startWebServer } from './web/server'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
-import { getOrCreateOwnerId } from './config/ownerId'
 import { createSocketServer } from './socket/server'
 import { SSEManager } from './sse/sseManager'
-import { getOrCreateVapidKeys } from './config/vapidKeys'
-import { PushService } from './push/pushService'
-import { PushNotificationChannel } from './push/pushNotificationChannel'
 import { FcmService } from './fcm/fcmService'
 import { FcmNotificationChannel } from './fcm/fcmNotificationChannel'
 import { resolveAndroidPushConfig } from './fcm/androidPushConfig'
 import { AndroidRelayService } from './fcm/androidRelayService'
-import { ApnsClient } from './push-ios/apnsClient'
 import { RelayClient } from './push-native/relayClient'
-import { IosPushService } from './push-ios/iosPushService'
-import { IosPushNotificationChannel } from './push-ios/iosPushChannel'
-import { resolveIosPushConfig } from './push-ios/iosPushConfig'
 import { VisibilityTracker } from './visibility/visibilityTracker'
 import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
-import { ServerChanChannel } from './serverchan/channel'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -111,8 +101,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     console.log('HAPI Hub starting...')
 
     let syncEngine: SyncEngine | null = null
-    let happyBot: HappyBot | null = null
     let webServer: BunServer<WebSocketData> | null = null
+    let managerServer: BunServer<unknown> | null = null
     let sseManager: SSEManager | null = null
     let visibilityTracker: VisibilityTracker | null = null
     let notificationHub: NotificationHub | null = null
@@ -151,25 +141,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     console.log(`[Hub] HAPI_LISTEN_PORT: ${config.listenPort} (${formatSource(config.sources.listenPort)})`)
     console.log(`[Hub] HAPI_PUBLIC_URL: ${config.publicUrl} (${formatSource(config.sources.publicUrl)})`)
 
-    if (!config.telegramEnabled) {
-        console.log('[Hub] Telegram: disabled (no TELEGRAM_BOT_TOKEN)')
-    } else {
-        const tokenSource = formatSource(config.sources.telegramBotToken)
-        console.log(`[Hub] Telegram: enabled (${tokenSource})`)
-        const notificationSource = formatSource(config.sources.telegramNotification)
-        console.log(`[Hub] Telegram notifications: ${config.telegramNotification ? 'enabled' : 'disabled'} (${notificationSource})`)
-    }
-    if (config.serverChanSendKey) {
-        const source = formatSource(config.sources.serverChanSendKey)
-        const notificationSource = formatSource(config.sources.serverChanNotification)
-        const backgroundOnlySource = formatSource(config.sources.serverChanBackgroundOnly)
-        console.log(`[Hub] ServerChan: enabled (${source})`)
-        console.log(`[Hub] ServerChan notifications: ${config.serverChanNotification ? 'enabled' : 'disabled'} (${notificationSource})`)
-        console.log(`[Hub] ServerChan background-only: ${config.serverChanBackgroundOnly ? 'enabled' : 'disabled'} (${backgroundOnlySource})`)
-    } else {
-        console.log('[Hub] ServerChan: disabled (no SERVERCHAN_SENDKEY)')
-    }
-
     // Display tunnel status
     if (relayFlag.enabled) {
         console.log(`[Hub] Tunnel: enabled (${relayFlag.source}), API: ${relayApiDomain}`)
@@ -179,9 +150,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     const store = new Store(config.dbPath)
     const jwtSecret = await getOrCreateJwtSecret()
-    const vapidKeys = await getOrCreateVapidKeys(config.dataDir)
-    const vapidSubject = process.env.VAPID_SUBJECT ?? 'mailto:admin@hapi.run'
-    const pushService = new PushService(vapidKeys, vapidSubject, store)
 
     visibilityTracker = new VisibilityTracker()
     sseManager = new SSEManager(30_000, visibilityTracker)
@@ -209,8 +177,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
-    // Accountable principal for A2A work-graph notify ingest (P3).
-    syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
 
     const androidPushConfig = resolveAndroidPushConfig(config)
     const notificationChannels: NotificationChannel[] = []
@@ -227,54 +193,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         console.log(`[Hub] Android push: off (${androidPushConfig.reason})`)
     }
 
-    // iOS push (P1): encrypt-then-route sibling of the FCM channel. Ordering
-    // matters - both native channels run before PushNotificationChannel so a
-    // successful native send sets the nativeGate and suppresses web-push.
-    const iosPushConfig = resolveIosPushConfig(config)
-    if (iosPushConfig.mode === 'relay') {
-        const iosPushService = new IosPushService(new RelayClient(iosPushConfig.relayUrl, 'ios'), store)
-        notificationChannels.push(new IosPushNotificationChannel(iosPushService, store))
-        console.log(`[Hub] iOS push: relay (${iosPushConfig.source}, url: ${iosPushConfig.relayUrl})`)
-    } else if (iosPushConfig.mode === 'apns') {
-        const iosPushService = new IosPushService(new ApnsClient(iosPushConfig), store)
-        notificationChannels.push(new IosPushNotificationChannel(iosPushService, store))
-        console.log(`[Hub] iOS push: apns (${iosPushConfig.env}, topic: ${iosPushConfig.bundleId})`)
-    } else {
-        console.log(`[Hub] iOS push: off (${iosPushConfig.reason})`)
-    }
-
-    notificationChannels.push(
-        new PushNotificationChannel(
-            pushService,
-            sseManager,
-            visibilityTracker,
-            config.publicUrl
-        )
-    )
-
-    if (config.serverChanSendKey && config.serverChanNotification) {
-        notificationChannels.push(new ServerChanChannel(
-            config.serverChanSendKey,
-            config.publicUrl,
-            visibilityTracker,
-            config.serverChanBackgroundOnly
-        ))
-    }
-
-    // Initialize Telegram bot (optional)
-    if (config.telegramEnabled && config.telegramBotToken) {
-        happyBot = new HappyBot({
-            syncEngine,
-            botToken: config.telegramBotToken,
-            publicUrl: config.publicUrl,
-            store
-        })
-        // Only add to notification channels if notifications are enabled
-        if (config.telegramNotification) {
-            notificationChannels.push(happyBot)
-        }
-    }
-
     notificationHub = new NotificationHub(syncEngine, notificationChannels)
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
@@ -284,16 +202,22 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getVisibilityTracker: () => visibilityTracker,
         jwtSecret,
         store,
-        vapidPublicKey: vapidKeys.publicKey,
         socketEngine: socketServer.engine,
         corsOrigins,
         relayMode: relayFlag.enabled,
         officialWebUrl
     })
 
-    // Start the bot if configured
-    if (happyBot) {
-        await happyBot.start()
+    // RL-5: Start dedicated 127.0.0.1 management listener when HAPI_MANAGER_PORT is supplied
+    const rawManagerPort = process.env.HAPI_MANAGER_PORT ? Number(process.env.HAPI_MANAGER_PORT) : NaN
+    if (Number.isInteger(rawManagerPort) && rawManagerPort >= 1024 && rawManagerPort <= 65535) {
+        managerServer = startManagerServer({
+            port: rawManagerPort,
+            getSyncEngine: () => syncEngine,
+            getSseManager: () => sseManager,
+            jwtSecret,
+            store
+        })
     }
 
     console.log('')
@@ -392,10 +316,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     return {
         stop: async () => {
             await tunnelManager?.stop()
-            await happyBot?.stop()
             notificationHub?.stop()
             syncEngine?.stop()
             sseManager?.stop()
+            managerServer?.stop()
             webServer?.stop()
         }
     }

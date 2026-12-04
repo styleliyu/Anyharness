@@ -8,17 +8,14 @@ import { addMessage } from './messages'
 import { clearCachedStatements } from './statementCache'
 import { backfillLastUserMessageAt } from './sessionUserActivity'
 import type { StoredMessage } from './types'
-import { PushStore } from './pushStore'
 import { FcmStore } from './fcmStore'
-import { ScratchlistStore } from './scratchlistStore'
 import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
 import { TurnStore } from './turnStore'
 import { UsageStore } from './usageStore'
-import { WorkGraphStore } from './workGraphStore'
 import { QueueControlStore } from './queueControlStore'
 import { createHarnessSchema, HarnessStore } from './harnessStore'
-import { AccessDeviceStore, createAccessDeviceSchema } from './accessDeviceStore'
+import { AccessDeviceStore, createAccessDeviceSchema, ensureAccessDeviceColumns } from './accessDeviceStore'
 import {
     backfillMessageContentSearchLookup,
     backfillMessageContentSearchShortIndex,
@@ -31,9 +28,7 @@ export type {
     StoredMachine,
     StoredMessage,
     MessageDeliveryState,
-    StoredPushSubscription,
     StoredFcmDevice,
-    StoredScratchlistEntry,
     StoredSession,
     StoredUser,
     VersionedUpdateResult
@@ -41,22 +36,14 @@ export type {
 export type { CancelQueuedMessageResult, LookupQueuedMessageResult } from './messages'
 export { MachineStore } from './machineStore'
 export { MessageStore } from './messageStore'
-export { PushStore } from './pushStore'
 export { FcmStore } from './fcmStore'
-export { ScratchlistStore } from './scratchlistStore'
 export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
 export { TurnStore } from './turnStore'
 export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 export { UsageStore } from './usageStore'
-export { WorkGraphStore } from './workGraphStore'
-export {
-    WorkGraphNotFoundError,
-    WorkGraphPrincipalError,
-    WorkGraphValidationError
-} from './workGraph'
 
-const SCHEMA_VERSION: number = 36
+const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -98,12 +85,9 @@ export class Store {
     readonly machines: MachineStore
     readonly messages: MessageStore
     readonly users: UserStore
-    readonly push: PushStore
     readonly fcm: FcmStore
-    readonly scratchlist: ScratchlistStore
     readonly usage: UsageStore
     readonly turns: TurnStore
-    readonly workGraph: WorkGraphStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -154,12 +138,9 @@ export class Store {
         this.machines = new MachineStore(this.db)
         this.messages = new MessageStore(this.db)
         this.users = new UserStore(this.db)
-        this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
-        this.scratchlist = new ScratchlistStore(this.db)
         this.usage = new UsageStore(this.db)
         this.turns = new TurnStore(this.db)
-        this.workGraph = new WorkGraphStore(this.db)
         this.harness = new HarnessStore(this.db)
         this.accessDevices = new AccessDeviceStore(this.db)
     }
@@ -399,6 +380,7 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => createAccessDeviceSchema(this.db),
+            36: () => ensureAccessDeviceColumns(this.db),
         })
 
         if (currentVersion === 0) {

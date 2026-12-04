@@ -1,6 +1,16 @@
+function isManagerRoute(route) {
+    return route === '/api/manager/auth'
+        || route.startsWith('/api/manager/')
+        || route === '/api/pairing-grants'
+        || route.startsWith('/api/pairing-grants/')
+        || route === '/api/access-devices'
+        || route.startsWith('/api/access-devices/');
+}
+
 class HubClient {
-    constructor({ getOrigin, getManagerToken, getJwt, setJwt, fetchImpl = fetch }) {
+    constructor({ getOrigin, getManagerOrigin, getManagerToken, getJwt, setJwt, fetchImpl = fetch }) {
         this.getOrigin = getOrigin;
+        this.getManagerOrigin = getManagerOrigin || getOrigin;
         this.getManagerToken = getManagerToken;
         this.getJwt = getJwt;
         this.setJwt = setJwt;
@@ -8,8 +18,15 @@ class HubClient {
         this.refreshingManager = null;
     }
 
+    resolveOriginFor(route) {
+        if (isManagerRoute(route)) {
+            return this.getManagerOrigin() || this.getOrigin();
+        }
+        return this.getOrigin();
+    }
+
     async request(route, body, method) {
-        const origin = this.getOrigin();
+        const origin = this.resolveOriginFor(route);
         const doFetch = () => this.fetchImpl(origin + route, {
             method: method ?? (body === undefined ? 'GET' : 'POST'),
             headers: {
@@ -68,4 +85,4 @@ class HubClient {
     }
 }
 
-module.exports = { HubClient };
+module.exports = { HubClient, isManagerRoute };
