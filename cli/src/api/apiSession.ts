@@ -1063,7 +1063,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     sendAgySessionMessage(
-        entry: { type: string; content?: string; tool_calls?: { name: string; args: Record<string, unknown> }[]; step_index?: number; model?: string },
+        entry: { type: string; content?: string; tool_calls?: { name: string; args: Record<string, unknown> }[]; step_index?: number; model?: string; status?: string },
         conversationId?: string,
         // The tool CALL (name + args) that produced this action entry, paired by
         // the launcher from the preceding PLANNER_RESPONSE. agy splits the
@@ -1071,7 +1071,8 @@ export class ApiSessionClient extends EventEmitter {
         // action entry's `content`), so without this the tool card has no input
         // to show — just the raw result. Carrying it here lets the web render a
         // command/path/args like the other flavors.
-        toolCall?: { name: string; args: Record<string, unknown> }
+        toolCall?: { name: string; args: Record<string, unknown> },
+        options?: { localId?: string; replace?: boolean; live?: boolean }
     ): void {
         const isUser = entry.type === 'USER_INPUT'
         // agy appends its own sections (<ADDITIONAL_METADATA>, <USER_SETTINGS_CHANGE>)
@@ -1117,12 +1118,18 @@ export class ApiSessionClient extends EventEmitter {
                 // agy's own tool id (run_command, view_file, …) which the web maps
                 // to a canonical presentation; `input` is the raw args.
                 toolName: toolCall?.name,
-                input: toolCall?.args
+                input: toolCall?.args,
+                ...(entry.status === 'ACTIVE' ? { status: 'ACTIVE' } : {})
             }
         } else {
             // Tag the agent response with the model that produced it (per-turn),
             // enriched by the scanner from the conversation DB.
-            data = { type: 'agy_message', content: entry.content ?? '', model: entry.model }
+            data = {
+                type: 'agy_message',
+                content: entry.content ?? '',
+                model: entry.model,
+                ...(options?.live ? { live: true } : {})
+            }
         }
         this.socket.emit('message', {
             sid: this.sessionId,
@@ -1130,7 +1137,9 @@ export class ApiSessionClient extends EventEmitter {
                 role: 'agent',
                 content: { type: 'output', data },
                 meta: { sentFrom: 'cli' }
-            }
+            },
+            ...(options?.localId ? { localId: options.localId } : {}),
+            ...(options?.replace ? { replace: true } : {})
         })
     }
 
@@ -1170,7 +1179,7 @@ export class ApiSessionClient extends EventEmitter {
         void this.materialize()
     }
 
-    sendAgentMessage(body: unknown, localId?: string): void {
+    sendAgentMessage(body: unknown, localId?: string, options?: { replace?: boolean }): void {
         const content = {
             role: 'agent',
             content: {
@@ -1185,9 +1194,12 @@ export class ApiSessionClient extends EventEmitter {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                ...(options?.replace ? { replace: true } : {})
             })
-            if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
+            if (localId && !options?.replace) {
+                this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
+            }
         })
     }
 

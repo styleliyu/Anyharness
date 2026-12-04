@@ -22,6 +22,15 @@ export const CREATABLE_AGENT_FLAVORS: readonly AgentFlavor[] = AGENT_FLAVORS.fil
 export const AGY_PERMISSION_MODES = ['request-review', 'always-proceed'] as const
 export type AgyPermissionMode = typeof AGY_PERMISSION_MODES[number]
 
+export const AGY_EXECUTION_MODES = ['accept-edits', 'auto', 'plan'] as const
+export type AgyExecutionMode = typeof AGY_EXECUTION_MODES[number]
+
+export const AGY_EXECUTION_MODE_LABELS: Record<AgyExecutionMode, string> = {
+    'accept-edits': 'Accept Edits',
+    auto: 'Auto',
+    plan: 'Plan'
+}
+
 export const CLAUDE_PERMISSION_MODES = ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan'] as const
 export type ClaudePermissionMode = typeof CLAUDE_PERMISSION_MODES[number]
 

@@ -201,21 +201,23 @@ describe('AgyHeadlessDriver', () => {
         // Conversation id adopted from init.
         expect(session.sessionId).toBe('conv-1');
 
-        // PLANNER_RESPONSE assembled from deltas (2 ACTIVE + DONE lines). The
-        // result envelope must NOT duplicate it (normal streams emit exactly one
-        // planner entry).
-        const plannerEntries = sent
-            .map((args) => (args as unknown[])[0] as { type?: string; content?: string } | undefined)
-            .filter((e) => e?.type === 'PLANNER_RESPONSE');
-        expect(plannerEntries.map((e) => e!.content)).toEqual(['OK\n']);
+        // PLANNER_RESPONSE streams live ACTIVE snapshots then settles to DONE on
+        // the same localId (with replace: true). The result envelope must NOT
+        // duplicate the settled planner entry.
+        const settledPlanners = sent
+            .map((args) => (args as unknown[])[0] as { type?: string; content?: string; status?: string } | undefined)
+            .filter((e) => e?.type === 'PLANNER_RESPONSE' && e.status === 'DONE');
+        expect(settledPlanners.map((e) => e!.content)).toEqual(['OK\n']);
 
-        // Tool action emitted with the paired invocation, only on DONE.
-        const tool = sent.find((args) => {
+        // Tool action emits ACTIVE immediately and then upserts DONE on the same localId.
+        const toolEvents = sent.filter((args) => {
             const first = (args as unknown[])[0] as { type?: string } | undefined;
             return first?.type === 'RUN_COMMAND';
         });
-        expect(tool).toBeDefined();
-        const [, conversationId, toolCall] = tool as unknown[];
+        expect(toolEvents.length).toBeGreaterThanOrEqual(1);
+        const doneTool = toolEvents.find((args) => ((args as unknown[])[0] as { status?: string })?.status === 'DONE');
+        expect(doneTool).toBeDefined();
+        const [, conversationId, toolCall] = doneTool as unknown[];
         expect(conversationId).toBe('conv-1');
         expect(toolCall).toMatchObject({ name: 'run_command', args: { CommandLine: 'echo hi' } });
     });
@@ -645,11 +647,10 @@ describe('AgyHeadlessDriver', () => {
         session.stopKeepAlive();
         await launchPromise;
 
-        // Both pending steps delivered, in order; delivery acked (prose proves
-        // acceptance); the crash surfaced as an error.
+        // Both pending steps delivered, in order (live snapshots upserted to settled DONE on close).
         const plannerEntries = sent
-            .map((args) => (args as unknown[])[0] as { type?: string; content?: string } | undefined)
-            .filter((e) => e?.type === 'PLANNER_RESPONSE');
+            .map((args) => (args as unknown[])[0] as { type?: string; content?: string; status?: string } | undefined)
+            .filter((e) => e?.type === 'PLANNER_RESPONSE' && e.status === 'DONE');
         expect(plannerEntries.map((e) => e!.content)).toEqual(['partial prose ', 'second step']);
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']);
         expect(client.sendSessionEvent).toHaveBeenCalledWith(
@@ -700,11 +701,11 @@ describe('AgyHeadlessDriver', () => {
         session.stopKeepAlive();
         await launchPromise;
 
-        const plannerEntries = sent
-            .map((args) => (args as unknown[])[0] as { type?: string; content?: string } | undefined)
-            .filter((e) => e?.type === 'PLANNER_RESPONSE');
-        // Only the complete result response is emitted (partial "hel" replaced).
-        expect(plannerEntries.map((e) => e!.content)).toEqual(['hello']);
+        const settledPlanners = sent
+            .map((args) => (args as unknown[])[0] as { type?: string; content?: string; status?: string } | undefined)
+            .filter((e) => e?.type === 'PLANNER_RESPONSE' && e.status === 'DONE');
+        // Settled entry replaces the partial live "hel" snapshot in place with the complete "hello".
+        expect(settledPlanners.map((e) => e!.content)).toEqual(['hello']);
     });
 
     it('delivers the final result response after completed pre-tool narration', async () => {
@@ -728,11 +729,11 @@ describe('AgyHeadlessDriver', () => {
         session.stopKeepAlive();
         await launchPromise;
 
-        const plannerEntries = sent
-            .map((args) => (args as unknown[])[0] as { type?: string; content?: string } | undefined)
-            .filter((e) => e?.type === 'PLANNER_RESPONSE');
-        // Pre-tool narration AND the final answer both reach the chat.
-        expect(plannerEntries.map((e) => e!.content)).toEqual(['Let me check', 'Done: listed']);
+        const settledPlanners = sent
+            .map((args) => (args as unknown[])[0] as { type?: string; content?: string; status?: string } | undefined)
+            .filter((e) => e?.type === 'PLANNER_RESPONSE' && e.status === 'DONE');
+        // Pre-tool narration AND the final answer both settle into chat.
+        expect(settledPlanners.map((e) => e!.content)).toEqual(['Let me check', 'Done: listed']);
     });
 
     it.each([

@@ -67,6 +67,7 @@ import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -545,6 +546,34 @@ class HapiApi internal constructor(
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse =
         request("GET", url("api", "sessions", sessionId, "codex-models").build())
 
+    override suspend fun getSessionCapabilities(
+        sessionId: String,
+        refresh: Boolean,
+    ): app.hapi.protocol.wire.SessionCapabilitiesResponse {
+        val builder = url("api", "sessions", sessionId, "capabilities")
+        if (refresh) builder.addQueryParameter("refresh", "1")
+        return request("GET", builder.build())
+    }
+
+    override suspend fun setExecutionMode(sessionId: String, executionMode: String) {
+        request<Unit>(
+            "POST",
+            url("api", "sessions", sessionId, "execution-mode").build(),
+            jsonBody(buildJsonObject { put("executionMode", executionMode) }),
+        )
+    }
+
+    override suspend fun setSandbox(sessionId: String, enabled: Boolean) {
+        request<Unit>(
+            "POST",
+            url("api", "sessions", sessionId, "sandbox").build(),
+            jsonBody(buildJsonObject { put("enabled", enabled) }),
+        )
+    }
+
+    override suspend fun startCodexDeviceAuth(sessionId: String): app.hapi.protocol.wire.CodexDeviceAuthResponse =
+        request("POST", url("api", "sessions", sessionId, "codex-device-auth").build(), EMPTY_JSON)
+
     // ------------------------------------------------- commands & skills --
 
     /** `GET /api/sessions/:id/slash-commands` (RPC-wrapped: check `success`). */
@@ -735,6 +764,65 @@ class HapiApi internal constructor(
             url("api", "sessions", sessionId, "upload").build(),
             UploadFileRequest(filename, contentBase64, mimeType).toJsonBody(),
         )
+
+    override suspend fun uploadFileMultipart(
+        sessionId: String,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String,
+        onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit,
+    ): UploadFileResponse {
+        val uploadClient = client.newBuilder()
+            .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val fileBody = ProgressRequestBody(
+            bytes = bytes,
+            contentType = mediaType,
+            isCancelled = { cancelled.get() },
+            onProgress = onProgress,
+        )
+        val multipart = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("filename", filename)
+            .addFormDataPart("mimeType", mimeType)
+            .addFormDataPart("file", filename, fileBody)
+            .build()
+        val req = Request.Builder()
+            .url(url("api", "sessions", sessionId, "upload").build())
+            .post(multipart)
+            .build()
+        val call = uploadClient.newCall(req)
+        return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                cancelled.set(true)
+                call.cancel()
+            }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(e))
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    response.use { res ->
+                        val bodyText = res.body?.string().orEmpty()
+                        if (!res.isSuccessful) {
+                            if (cont.isActive) {
+                                cont.resumeWith(Result.failure(ApiError(res.code, bodyText.ifBlank { "HTTP ${res.code}" }, body = bodyText)))
+                            }
+                            return
+                        }
+                        val decoded = runCatching {
+                            HapiJson.decodeFromString(UploadFileResponse.serializer(), bodyText)
+                        }
+                        if (cont.isActive) cont.resumeWith(decoded)
+                    }
+                }
+            })
+        }
+    }
 
     /** `POST /api/sessions/:id/upload/delete`. */
     override suspend fun deleteUpload(sessionId: String, path: String): DeleteUploadResponse =

@@ -52,6 +52,7 @@ const messageSchema = z.object({
     sid: z.string(),
     message: z.union([z.string(), z.unknown()]),
     localId: z.string().optional(),
+    replace: z.boolean().optional(),
     // Client-provided origin timestamp (epoch ms) — e.g. a Claude transcript
     // entry's own `timestamp`. Only honored for agent messages (no localId);
     // see addMessage in messages.ts.
@@ -144,7 +145,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const { sid, localId, createdAt } = parsed.data
+        const { sid, localId, createdAt, replace } = parsed.data
         const raw = parsed.data.message
 
         const content = typeof raw === 'string'
@@ -176,8 +177,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const wasStored = Boolean(localId && store.messages.lookupQueuedMessage(sid, localId).status !== 'absent')
-        const msg = store.messages.addMessage(sid, content, localId, undefined, createdAt)
+        const isStreamingUpsert = Boolean(replace && localId)
+        const wasStored = !isStreamingUpsert && Boolean(localId && store.messages.lookupQueuedMessage(sid, localId).status !== 'absent')
+        const msg = isStreamingUpsert
+            ? store.messages.upsertMessage(sid, content, localId!, createdAt)
+            : store.messages.addMessage(sid, content, localId, undefined, createdAt)
         // The durable row already exists; replay must not be mistaken for
         // fresh agent progress or trigger another round of UI updates.
         if (wasStored) return

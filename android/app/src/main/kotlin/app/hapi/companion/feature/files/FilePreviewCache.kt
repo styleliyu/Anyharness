@@ -4,22 +4,25 @@ import android.content.Context
 import app.hapi.protocol.wire.FileReadResponse
 import app.hapi.protocol.wire.HapiJson
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /**
- * Shared LRU memory + disk cache for read-only file previews and git diffs.
- * Eliminates redundant hub fetches when reopening recently inspected files
- * (PRD.md #fr-4 & DESIGN.md #arch-mobile-chat §6.4), and exposes cache stats
- * and 1-tap eviction to Global Settings (PRD.md #fr-3 §4.3).
+ * Shared atomic LRU memory + disk cache for read-only file previews and git diffs (`v0.8.0` Stage 2):
+ * - Memory LRU bounded by byte budget ([MAX_MEMORY_BYTES] = 16 MiB, `NFR-2.4`);
+ * - Disk writes use `.tmp` + atomic `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)` under [diskLock] (`RL-7`);
+ * - Callers invoke from `Dispatchers.IO` so main-thread IO stays 0ms.
  */
 object FilePreviewCache {
     private const val DIR_NAME = "file_preview_cache"
-    private const val MAX_MEMORY_ENTRIES = 64
+    const val MAX_MEMORY_BYTES = 16L * 1024L * 1024L
     private const val MAX_DISK_BYTES = 24L * 1024L * 1024L
 
     data class CachedEntry(
         val content: String,
         val cachedAtMs: Long,
+        val byteSize: Long = content.length.toLong() * 2L,
     )
 
     data class CacheStats(
@@ -28,10 +31,9 @@ object FilePreviewCache {
     )
 
     private val lock = Any()
-    private val memory = object : LinkedHashMap<String, CachedEntry>(MAX_MEMORY_ENTRIES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean =
-            size > MAX_MEMORY_ENTRIES
-    }
+    private val diskLock = Any()
+    private var memoryBytes = 0L
+    private val memory = LinkedHashMap<String, CachedEntry>(32, 0.75f, true)
 
     private fun resolveDir(context: Context?, overrideDir: File? = null): File? {
         if (overrideDir != null) return File(overrideDir, DIR_NAME).apply { mkdirs() }
@@ -47,33 +49,67 @@ object FilePreviewCache {
     fun buildKey(hubUrl: String, sessionId: String, path: String, mode: String, staged: Boolean?): String =
         "$hubUrl|$sessionId|$mode|${staged ?: "auto"}|$path"
 
+    internal fun currentMemoryBytes(): Long = synchronized(lock) { memoryBytes }
+
+    private fun putMemoryLocked(key: String, entry: CachedEntry) {
+        val prev = memory.remove(key)
+        if (prev != null) memoryBytes -= prev.byteSize
+        if (entry.byteSize > MAX_MEMORY_BYTES) return
+        memory[key] = entry
+        memoryBytes += entry.byteSize
+        val iterator = memory.entries.iterator()
+        while (memoryBytes > MAX_MEMORY_BYTES && iterator.hasNext()) {
+            val eldest = iterator.next()
+            memoryBytes -= eldest.value.byteSize
+            iterator.remove()
+        }
+    }
+
     fun get(context: Context?, key: String, overrideDir: File? = null): CachedEntry? {
         synchronized(lock) {
             memory[key]?.let { return it }
         }
         val dir = resolveDir(context, overrideDir) ?: return null
         val file = File(dir, "${keyHash(key)}.cache")
-        if (!file.isFile) return null
-        return runCatching {
-            val text = file.readText(Charsets.UTF_8)
-            val entry = CachedEntry(text, file.lastModified())
-            synchronized(lock) {
-                memory[key] = entry
-            }
-            entry
-        }.getOrNull()
+        return synchronized(diskLock) {
+            if (!file.isFile) return@synchronized null
+            runCatching {
+                val text = file.readText(Charsets.UTF_8)
+                val entry = CachedEntry(text, file.lastModified())
+                synchronized(lock) { putMemoryLocked(key, entry) }
+                entry
+            }.getOrNull()
+        }
     }
 
     fun put(context: Context?, key: String, content: String, overrideDir: File? = null) {
         val now = System.currentTimeMillis()
-        synchronized(lock) {
-            memory[key] = CachedEntry(content, now)
-        }
+        val entry = CachedEntry(content, now)
+        synchronized(lock) { putMemoryLocked(key, entry) }
         val dir = resolveDir(context, overrideDir) ?: return
-        runCatching {
-            val file = File(dir, "${keyHash(key)}.cache")
-            file.writeText(content, Charsets.UTF_8)
-            trimDiskIfNeeded(dir)
+        synchronized(diskLock) {
+            runCatching {
+                val hash = keyHash(key)
+                val target = File(dir, "$hash.cache")
+                val tmp = File(dir, "$hash.${System.nanoTime()}.tmp")
+                try {
+                    tmp.writeText(content, Charsets.UTF_8)
+                    try {
+                        Files.move(
+                            tmp.toPath(),
+                            target.toPath(),
+                            StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (_: Exception) {
+                        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                } catch (t: Throwable) {
+                    tmp.delete()
+                    throw t
+                }
+                trimDiskIfNeeded(dir)
+            }
         }
     }
 
@@ -92,7 +128,7 @@ object FilePreviewCache {
     fun stats(context: Context): CacheStats = stats(File(context.applicationContext.cacheDir, DIR_NAME))
 
     fun stats(dir: File): CacheStats {
-        val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
         return CacheStats(
             fileCount = files.size,
             totalBytes = files.sumOf { it.length() },
@@ -102,19 +138,22 @@ object FilePreviewCache {
     fun clear(context: Context?, overrideDir: File? = null) {
         synchronized(lock) {
             memory.clear()
+            memoryBytes = 0L
         }
         val dir = when {
             overrideDir != null -> File(overrideDir, DIR_NAME)
             context != null -> File(context.applicationContext.cacheDir, DIR_NAME)
             else -> null
         } ?: return
-        runCatching {
-            dir.listFiles()?.forEach { it.delete() }
+        synchronized(diskLock) {
+            runCatching {
+                dir.listFiles()?.forEach { it.delete() }
+            }
         }
     }
 
     private fun trimDiskIfNeeded(dir: File) {
-        val files = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.lastModified() }.orEmpty()
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }?.sortedBy { it.lastModified() }.orEmpty()
         var total = files.sumOf { it.length() }
         for (file in files) {
             if (total <= MAX_DISK_BYTES) break

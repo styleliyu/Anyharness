@@ -8,7 +8,7 @@ import {
     PermissionModeSchema,
     SessionSchema
 } from './schemas'
-import { AgentFlavorSchema } from './modes'
+import { AgentFlavorSchema, type PermissionMode } from './modes'
 import { QueueModeSnapshotSchema } from './queueControl'
 import {
     PeerSpawnDefaultsSchema,
@@ -563,7 +563,7 @@ export type CursorMigrateRefusalReason =
 
 export const UploadFileRequestSchema = z.object({
     filename: z.string().min(1).max(255),
-    content: z.string().min(1),
+    content: z.string(),
     mimeType: z.string().min(1).max(255)
 })
 
@@ -1228,4 +1228,83 @@ export type AgentActivityResponse = {
     until: number
     generatedAt: number
     sessions: AgentActivitySession[]
+}
+
+/** Unified single-source capability catalog for any CLI flavor (v0.8.0 Stage 0). */
+export type CapabilityModelOption = {
+    id: string
+    label: string
+    group?: string
+    isDefault?: boolean
+    effortLevels?: string[]
+}
+
+export type CapabilityExecutionModeOption = {
+    id: string
+    label: string
+}
+
+export type CapabilityPermissionModeOption = {
+    mode: PermissionMode
+    label: string
+    tone: 'neutral' | 'info' | 'warning' | 'danger'
+}
+
+export type CapabilityMcpServer = {
+    name: string
+    type?: string
+    status: string
+}
+
+export type CapabilityPlugin = {
+    name: string
+    status: string
+    version?: string
+    source?: string
+    components?: string
+}
+
+export type CapabilityAuthStatus = {
+    ok: boolean
+    provider: string
+    hint?: string
+    supportsDeviceAuth?: boolean
+}
+
+export type CapabilityExtensions = {
+    mcpServers: CapabilityMcpServer[]
+    plugins: CapabilityPlugin[]
+    skillsCount?: number
+    authStatus?: CapabilityAuthStatus
+}
+
+export type SessionCapabilitiesCatalog = {
+    flavor: string
+    models: CapabilityModelOption[]
+    effortLevels: string[]
+    executionModes: CapabilityExecutionModeOption[]
+    permissionModes: CapabilityPermissionModeOption[]
+    sandboxSupported: boolean
+    supportsSteer: boolean
+    supportsFileMentions: boolean
+    extensions?: CapabilityExtensions
+    currentModel?: string | null
+    currentEffort?: string | null
+    currentExecutionMode?: string | null
+    sandboxEnabled?: boolean
+    fetchedAt?: number
+}
+
+export type SessionCapabilitiesResponse = {
+    success: boolean
+    capabilities?: SessionCapabilitiesCatalog
+    error?: string
+}
+
+export type CodexDeviceAuthResponse = {
+    success: boolean
+    verificationUrl?: string
+    userCode?: string
+    message?: string
+    error?: string
 }

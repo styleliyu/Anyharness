@@ -766,21 +766,21 @@ fun normalizeAgentRecord(
                 resultContent = stripAgyActionPreamble(asString(data["content"]) ?: "", name, rawActionName)
                 if (name == "Read" || rawActionName == "VIEW_FILE") resultContent = stripAgyReadArtifacts(resultContent)
             }
-            return NormalizedMessage.Agent(
-                id = messageId,
-                localId = localId,
-                createdAt = createdAt,
-                isSidechain = false,
-                content = listOf(
-                    NormalizedAgentContent.ToolUse(
-                        id = toolCallId,
-                        name = name,
-                        input = input,
-                        description = description,
-                        nativeKind = if (name == "Read" || rawActionName == "VIEW_FILE") "agy-numbered-read" else null,
-                        uuid = messageId,
-                        parentUUID = null,
-                    ),
+            val isActiveTool = asString(data["status"]) == "ACTIVE"
+            val toolUse = NormalizedAgentContent.ToolUse(
+                id = toolCallId,
+                name = name,
+                input = input,
+                description = description,
+                nativeKind = if (name == "Read" || rawActionName == "VIEW_FILE") "agy-numbered-read" else null,
+                uuid = messageId,
+                parentUUID = null,
+            )
+            val contentBlocks: List<NormalizedAgentContent> = if (isActiveTool) {
+                listOf(toolUse)
+            } else {
+                listOf(
+                    toolUse,
                     NormalizedAgentContent.ToolResult(
                         toolUseId = toolCallId,
                         content = JsonPrimitive(resultContent),
@@ -788,7 +788,14 @@ fun normalizeAgentRecord(
                         uuid = messageId,
                         parentUUID = null,
                     ),
-                ),
+                )
+            }
+            return NormalizedMessage.Agent(
+                id = messageId,
+                localId = localId,
+                createdAt = createdAt,
+                isSidechain = false,
+                content = contentBlocks,
                 meta = meta,
             )
         }

@@ -24,6 +24,7 @@ import app.hapi.companion.feature.share.parseSharedIntent
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.push.PushBinding
 import app.hapi.companion.ui.markdown.LocalCodeWrapEnabled
+import app.hapi.companion.ui.components.LocalDiffSoftWrapEnabled
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.pairing.BindLink
 import kotlinx.coroutines.Job
@@ -72,6 +73,9 @@ class MainActivity : AppCompatActivity() {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         }
         if (savedInstanceState == null) {
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                app.hapi.companion.feature.chat.attachments.AttachmentPreparer.sweepOrphanTempFiles(applicationContext)
+            }
             // Only a fresh launch consumes the launching intent — after a
             // config change / process restore the same (already-consumed)
             // intent is redelivered and must not resurrect the confirm card
@@ -85,6 +89,7 @@ class MainActivity : AppCompatActivity() {
             // DataStore read completes; the persisted choice then applies.
             val theme by appGraph.themePrefs.settings.collectAsState(initial = ThemeSettings())
             val codeWrapEnabled by HarnessPrefsRuntime.codeWrapEnabled.collectAsState()
+            val diffSoftWrapEnabled by HarnessPrefsRuntime.diffSoftWrapEnabled.collectAsState()
             HapiTheme(
                 darkTheme = when (theme.mode) {
                     ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -98,6 +103,7 @@ class MainActivity : AppCompatActivity() {
                 CompositionLocalProvider(
                     LocalAppGraph provides appGraph,
                     LocalCodeWrapEnabled provides codeWrapEnabled,
+                    LocalDiffSoftWrapEnabled provides diffSoftWrapEnabled,
                 ) {
                     HapiNavigation()
                 }

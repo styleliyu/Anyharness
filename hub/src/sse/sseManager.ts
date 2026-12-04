@@ -54,6 +54,7 @@ export class SSEManager {
      */
     private readonly epoch = randomUUID().slice(0, 8)
     private nextSeq = 1
+    private evictedSeq = 0
     private readonly eventBuffer: Array<{ seq: number; event: SyncEvent; bytes: number }> = []
     private eventBufferBytes = 0
     private readonly namespaceTags = new Map<string, string>()
@@ -204,8 +205,7 @@ export class SSEManager {
         if (!Number.isSafeInteger(seq) || seq < 1 || seq >= this.nextSeq) {
             return { resume: 'gap', replay: [] }
         }
-        const oldestBuffered = this.eventBuffer[0]?.seq ?? this.nextSeq
-        if (seq < oldestBuffered - 1) {
+        if (seq < this.evictedSeq) {
             // Events between the cursor and the buffer were evicted.
             return { resume: 'gap', replay: [] }
         }
@@ -221,6 +221,24 @@ export class SSEManager {
     private recordEvent(event: SyncEvent): number {
         const seq = this.nextSeq++
         const bytes = JSON.stringify(event).length
+        // Streaming upsert frames share the same (sessionId, message.id): coalesce
+        // superseded snapshots in place so live streaming never floods the 256-entry
+        // / 2 MiB replay ring or triggers false reconnect gaps.
+        if (event.type === 'message-received') {
+            const msgId = event.message.id
+            for (let i = this.eventBuffer.length - 1; i >= 0; i--) {
+                const existing = this.eventBuffer[i]!
+                if (
+                    existing.event.type === 'message-received'
+                    && existing.event.sessionId === event.sessionId
+                    && existing.event.message.id === msgId
+                ) {
+                    this.eventBufferBytes -= existing.bytes
+                    this.eventBuffer.splice(i, 1)
+                    break
+                }
+            }
+        }
         this.eventBuffer.push({ seq, event, bytes })
         this.eventBufferBytes += bytes
         while (
@@ -230,6 +248,9 @@ export class SSEManager {
             const evicted = this.eventBuffer.shift()
             if (evicted) {
                 this.eventBufferBytes -= evicted.bytes
+                if (evicted.seq > this.evictedSeq) {
+                    this.evictedSeq = evicted.seq
+                }
             }
         }
         return seq
@@ -294,6 +315,20 @@ export class SSEManager {
             // the receiving namespace so the cursor stays bound to it.
             const eventId = this.eventIdFor(seq, connection.namespace)
             if (connection.pending) {
+                if (event.type === 'message-received') {
+                    for (let i = connection.pending.length - 1; i >= 0; i--) {
+                        const existing = connection.pending[i]!
+                        if (
+                            existing.event.type === 'message-received'
+                            && existing.event.sessionId === event.sessionId
+                            && existing.event.message.id === event.message.id
+                        ) {
+                            connection.pendingBytes = Math.max(0, connection.pendingBytes - JSON.stringify(existing.event).length * 2)
+                            connection.pending.splice(i, 1)
+                            break
+                        }
+                    }
+                }
                 if (connection.pending.length >= 4096 || connection.pendingBytes + eventBytes > 8 * 1024 * 1024) {
                     this.diagnostics.recordSseBackpressureDrop()
                     console.warn(

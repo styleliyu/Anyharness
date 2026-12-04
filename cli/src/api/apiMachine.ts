@@ -62,6 +62,10 @@ import {
     type ListDshModelsForMachineResponse
 } from '../modules/common/dshModels'
 import {
+    getMachineAgentCapabilities,
+    startCodexDeviceAuth
+} from '../modules/common/agentCapabilities'
+import {
     listCopilotModelsForCwd,
     type ListCopilotModelsForCwdRequest,
     type ListCopilotModelsForCwdResponse
@@ -354,6 +358,23 @@ export class ApiMachineClient {
             RPC_METHODS.ListDshModelsForMachine,
             async () => {
                 return await listDshModelsForMachine()
+            }
+        )
+
+        this.rpcHandlerManager.registerHandler<{ flavor?: string; refresh?: boolean } | null, unknown>(
+            RPC_METHODS.GetAgentCapabilities,
+            async (params) => {
+                const flavor = typeof params?.flavor === 'string' && params.flavor.trim()
+                    ? params.flavor.trim()
+                    : 'agy'
+                return await getMachineAgentCapabilities(flavor, { refresh: params?.refresh === true })
+            }
+        )
+
+        this.rpcHandlerManager.registerHandler<unknown, unknown>(
+            RPC_METHODS.StartCodexDeviceAuth,
+            async () => {
+                return await startCodexDeviceAuth()
             }
         )
 

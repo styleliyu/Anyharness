@@ -3,10 +3,13 @@ package app.hapi.companion.feature.chat.attachments
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -136,7 +139,8 @@ class AttachmentPreparer(
     }
 
     /** Policy application over in-memory bytes (shared by every pick source). */
-    private fun prepareBytes(filename: String, mimeType: String, original: ByteArray, id: String = "att-${UUID.randomUUID()}"): PrepareResult {
+    private fun prepareBytes(rawFilename: String, mimeType: String, original: ByteArray, id: String = "att-${UUID.randomUUID()}"): PrepareResult {
+        val filename = truncateFilenameUtf8(rawFilename, 240)
         return when (AttachmentPolicy.planFor(mimeType, original.size.toLong())) {
             AttachmentPolicy.Plan.Reject -> PrepareResult.TooLarge(filename, original.size.toLong())
 
@@ -207,7 +211,8 @@ class AttachmentPreparer(
             val options = BitmapFactory.Options().apply {
                 inSampleSize = AttachmentPolicy.sampleSizeFor(bounds.outWidth, bounds.outHeight, maxDimension)
             }
-            val decoded = BitmapFactory.decodeByteArray(source, 0, source.size, options) ?: return null
+            val decodedRaw = BitmapFactory.decodeByteArray(source, 0, source.size, options) ?: return null
+            val decoded = applyExifOrientation(decodedRaw, source)
             val (targetW, targetH) = AttachmentPolicy.scaledDimensions(decoded.width, decoded.height, maxDimension)
             val scaled = if (targetW != decoded.width || targetH != decoded.height) {
                 Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
@@ -250,9 +255,74 @@ class AttachmentPreparer(
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
     }
 
+    private fun applyExifOrientation(bitmap: Bitmap, source: ByteArray): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(source)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return bitmap
+        }
+        return runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
+                if (it !== bitmap) bitmap.recycle()
+            }
+        }.getOrDefault(bitmap)
+    }
+
     private fun fallbackFilename(mimeType: String): String {
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         return if (extension != null) "attachment-$stamp.$extension" else "attachment-$stamp"
+    }
+
+    companion object {
+        /** Truncates a filename safely to [maxBytes] UTF-8 bytes while preserving extension. */
+        fun truncateFilenameUtf8(filename: String, maxBytes: Int = 240): String {
+            val trimmed = filename.trim().ifEmpty { "upload" }
+            if (trimmed.toByteArray(Charsets.UTF_8).size <= maxBytes) return trimmed
+            val dot = trimmed.lastIndexOf('.').takeIf { it > 0 && it < trimmed.length - 1 }
+            val ext = if (dot != null) trimmed.substring(dot) else ""
+            val extBytes = ext.toByteArray(Charsets.UTF_8).size
+            val budget = if (ext.isNotEmpty() && extBytes < maxBytes) maxBytes - extBytes else maxBytes
+            val stem = if (dot != null && extBytes < maxBytes) trimmed.substring(0, dot) else trimmed
+            val out = StringBuilder()
+            var used = 0
+            for (ch in stem) {
+                val chBytes = ch.toString().toByteArray(Charsets.UTF_8).size
+                if (used + chBytes > budget) break
+                out.append(ch)
+                used += chBytes
+            }
+            val resultStem = out.toString().ifEmpty { "upload" }
+            return if (ext.isNotEmpty() && extBytes < maxBytes) resultStem + ext else resultStem
+        }
+
+        /** Sweeps crash-orphaned `camera-*.jpg` and `*.part`/`*.tmp` scratch files on startup. */
+        fun sweepOrphanTempFiles(context: Context, maxAgeMs: Long = 6L * 60 * 60 * 1000) {
+            val cutoff = System.currentTimeMillis() - maxAgeMs
+            val cache = context.applicationContext.cacheDir
+            listOf("attachments", "generated-media", "file_preview_cache").forEach { sub ->
+                val dir = File(cache, sub)
+                if (!dir.isDirectory) return@forEach
+                dir.listFiles()?.forEach { file ->
+                    if (!file.isFile) return@forEach
+                    val isOrphan = file.name.endsWith(".part") ||
+                        file.name.endsWith(".tmp") ||
+                        (sub == "attachments" && file.name.startsWith("camera-"))
+                    if (isOrphan && file.lastModified() < cutoff) {
+                        runCatching { file.delete() }
+                    }
+                }
+            }
+        }
     }
 }

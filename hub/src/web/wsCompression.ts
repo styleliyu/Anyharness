@@ -19,7 +19,13 @@ type CompressibleSend = (
     compress?: boolean
 ) => number
 
+const MAX_DEFAULT_COMPRESS_BYTES = 256 * 1024
+
 export function applyDefaultWsCompression(ws: { send: CompressibleSend }): void {
     const original = ws.send.bind(ws)
-    ws.send = (data, compress) => original(data, compress ?? true)
+    ws.send = (data, compress) => {
+        if (compress !== undefined) return original(data, compress)
+        const size = typeof data === 'string' ? data.length : data.byteLength
+        return original(data, size <= MAX_DEFAULT_COMPRESS_BYTES)
+    }
 }

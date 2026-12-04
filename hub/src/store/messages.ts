@@ -224,6 +224,116 @@ export function addMessage(
     })()
 }
 
+function isLiveStreamingMessageContent(content: unknown): boolean {
+    if (!content || typeof content !== 'object') return false
+    const inner = (content as { content?: unknown }).content
+    if (!inner || typeof inner !== 'object') return false
+    const data = (inner as { data?: unknown }).data
+    if (!data || typeof data !== 'object') return false
+    const record = data as { live?: unknown; status?: unknown }
+    return record.live === true || record.status === 'ACTIVE'
+}
+
+/**
+ * In-place upsert for streaming agent messages keyed by `(session_id, local_id)`.
+ * Keeps the same `id`, `seq`, `created_at`, and `invoked_at` so SSE/Android merge
+ * replaces the bubble/tool card in place without growing SQLite rows or flooding
+ * the SSE replay ring. Skips FTS5 re-indexing on intermediate live snapshots and
+ * indexes once the final settled frame lands.
+ */
+export function upsertMessage(
+    db: Database,
+    sessionId: string,
+    content: unknown,
+    localId: string,
+    createdAt?: number
+): StoredMessage {
+    const now = Date.now()
+    const stampedAt = Number.isFinite(createdAt)
+        ? Math.min(createdAt!, now)
+        : now
+    const canonicalContent = truncateOversizedMessageContent(content)
+    const encoded = encodeMessageContent(canonicalContent)
+    const isLive = isLiveStreamingMessageContent(canonicalContent)
+
+    return runInTransaction(db, () => {
+        const existing = prepareCached(db,
+            'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+        ).get(sessionId, localId) as DbMessageRow | undefined
+
+        if (existing) {
+            const invokedAt = existing.invoked_at ?? existing.created_at
+            prepareCached(db,
+                'UPDATE messages SET content = ?, invoked_at = ? WHERE id = ?'
+            ).run(encoded, invokedAt, existing.id)
+
+            if (!isLive) {
+                removeMessageContentSearchIndex(db, existing.id)
+                indexMessageContent(db, {
+                    id: existing.id,
+                    sessionId,
+                    content: canonicalContent,
+                    seq: existing.seq,
+                    createdAt: existing.created_at,
+                    invokedAt
+                })
+                if (existing.content_revision === 0 && hasUnreadMessageContent(canonicalContent)) {
+                    prepareCached(db, 'UPDATE sessions SET content_revision = content_revision + 1 WHERE id = ?').run(sessionId)
+                    prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, existing.id)
+                }
+            }
+
+            const updated = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
+            if (!updated) throw new Error('Failed to update streaming message')
+            return toStoredMessage(updated)
+        }
+
+        const previousHead = getNewestMessagePosition(db, sessionId)
+        const msgSeqRow = prepareCached(db,
+            'SELECT COALESCE(MAX(seq), 0) + 1 AS nextSeq FROM messages WHERE session_id = ?'
+        ).get(sessionId) as { nextSeq: number }
+        const msgSeq = msgSeqRow.nextSeq
+        const id = randomUUID()
+        const invokedAt = stampedAt
+
+        prepareCached(db, `
+            INSERT INTO messages (
+                id, session_id, content, created_at, seq, local_id, invoked_at, scheduled_at
+            ) VALUES (
+                @id, @session_id, @content, @created_at, @seq, @local_id, @invoked_at, NULL
+            )
+        `).run({
+            id,
+            session_id: sessionId,
+            content: encoded,
+            created_at: stampedAt,
+            seq: msgSeq,
+            local_id: localId,
+            invoked_at: invokedAt
+        })
+
+        if (!isLive) {
+            indexMessageContent(db, {
+                id,
+                sessionId,
+                content: canonicalContent,
+                seq: msgSeq,
+                createdAt: stampedAt,
+                invokedAt
+            })
+            if (hasUnreadMessageContent(canonicalContent)) {
+                prepareCached(db, 'UPDATE sessions SET content_revision = content_revision + 1 WHERE id = ?').run(sessionId)
+                prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
+            }
+        }
+        recordUserMessage(db, sessionId, content, stampedAt)
+        if (previousHead && invokedAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
+        if (!row) throw new Error('Failed to create streaming message')
+        return toStoredMessage(row)
+    })
+}
+
 /** Shared engines own pending native text. Never overwrite an invoked row. */
 export function syncNativeQueuedMessage(db: Database, sessionId: string, localId: string, text: string): StoredMessage {
     return db.transaction(() => {

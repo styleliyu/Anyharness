@@ -55,6 +55,10 @@ fun SessionConfigSheet(
     onSetModel: (String?) -> Unit,
     onSetEffort: (String?) -> Unit,
     onLoadModelOptions: () -> Unit,
+    onSetExecutionMode: ((String) -> Unit)? = null,
+    onSetSandbox: ((Boolean) -> Unit)? = null,
+    onStartCodexDeviceAuth: (() -> Unit)? = null,
+    onDismissDeviceAuth: (() -> Unit)? = null,
     onRefreshModels: (() -> Unit)? = null,
     onConfirmActual: (() -> Unit)? = null,
     section: ConfigSheetSection = ConfigSheetSection.ALL,
@@ -69,6 +73,10 @@ fun SessionConfigSheet(
             onSetPermissionMode = onSetPermissionMode,
             onSetModel = onSetModel,
             onSetEffort = onSetEffort,
+            onSetExecutionMode = onSetExecutionMode,
+            onSetSandbox = onSetSandbox,
+            onStartCodexDeviceAuth = onStartCodexDeviceAuth,
+            onDismissDeviceAuth = onDismissDeviceAuth,
             onConfirmActual = onConfirmActual,
             onRefreshModels = onRefreshModels,
             section = section,
@@ -82,6 +90,10 @@ internal fun SessionConfigSheetContent(
     onSetPermissionMode: (PermissionMode) -> Unit,
     onSetModel: (String?) -> Unit,
     onSetEffort: (String?) -> Unit,
+    onSetExecutionMode: ((String) -> Unit)? = null,
+    onSetSandbox: ((Boolean) -> Unit)? = null,
+    onStartCodexDeviceAuth: (() -> Unit)? = null,
+    onDismissDeviceAuth: (() -> Unit)? = null,
     onConfirmActual: (() -> Unit)? = null,
     onRefreshModels: (() -> Unit)? = null,
     section: ConfigSheetSection = ConfigSheetSection.ALL,
@@ -187,6 +199,88 @@ internal fun SessionConfigSheetContent(
                     onClick = { onSetEffort(option.value) },
                     enabled = !config.changeDisabled,
                 )
+            }
+        }
+
+        if (section != ConfigSheetSection.MODEL && config.executionModes.isNotEmpty() && onSetExecutionMode != null) {
+            SectionTitle("执行模式")
+            config.executionModes.forEach { option ->
+                val modeId = option.value ?: return@forEach
+                OptionRow(
+                    label = option.label,
+                    selected = modeId == config.executionMode,
+                    onClick = { onSetExecutionMode(modeId) },
+                    enabled = !config.changeDisabled,
+                )
+            }
+        }
+
+        if (section != ConfigSheetSection.MODEL && config.sandboxSupported && onSetSandbox != null) {
+            SectionTitle("安全沙箱 (--sandbox)")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (config.sandboxEnabled) "已开启终端沙箱隔离" else "未开启终端沙箱",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.Switch(
+                    checked = config.sandboxEnabled,
+                    onCheckedChange = onSetSandbox,
+                    enabled = !config.changeDisabled,
+                )
+            }
+        }
+
+        config.extensions?.let { ext ->
+            if (section == ConfigSheetSection.ALL && (ext.authStatus != null || ext.mcpServers.isNotEmpty() || ext.plugins.isNotEmpty())) {
+                SectionTitle("运行状态与扩展（只读）")
+                ext.authStatus?.let { auth ->
+                    Notice(
+                        text = buildString {
+                            append(if (auth.ok) "✓ " else "⚠ ")
+                            append(auth.provider)
+                            auth.hint?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
+                        },
+                    )
+                    if (!auth.ok && auth.supportsDeviceAuth && onStartCodexDeviceAuth != null) {
+                        TextButton(enabled = !config.changeDisabled, onClick = onStartCodexDeviceAuth) {
+                            Text("启动 Codex 设备码登录 (--device-auth)")
+                        }
+                    }
+                }
+                config.deviceAuthPrompt?.let { prompt ->
+                    val summary = listOfNotNull(
+                        prompt.userCode?.let { "设备码: $it" },
+                        prompt.verificationUrl?.let { "链接: $it" },
+                        prompt.message,
+                        prompt.error,
+                    ).joinToString("\n")
+                    if (summary.isNotBlank()) {
+                        Notice(summary)
+                        onDismissDeviceAuth?.let { dismiss ->
+                            TextButton(onClick = dismiss) { Text("关闭提示") }
+                        }
+                    }
+                }
+                if (ext.mcpServers.isNotEmpty()) {
+                    Text(
+                        text = "MCP: " + ext.mcpServers.joinToString(" · ") { "${it.name} (${it.status})" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.hapi.hint,
+                    )
+                }
+                if (ext.plugins.isNotEmpty()) {
+                    Text(
+                        text = "插件: " + ext.plugins.joinToString(" · ") { "${it.name} (${it.status})" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.hapi.hint,
+                    )
+                }
             }
         }
     }

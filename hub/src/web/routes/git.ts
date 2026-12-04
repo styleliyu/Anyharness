@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
 import { MAX_WORKSPACE_FILE_READ_BYTES } from '@hapi/protocol/apiTypes'
@@ -325,6 +326,18 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
                 error: 'File exceeds 10 MiB limit'
             }, 413)
         }
+        const etagSeed = result.modified !== undefined && result.size !== undefined
+            ? `${parsed.data.path}|${result.size}|${result.modified}`
+            : `${parsed.data.path}|${createHash('sha1').update(result.content ?? '').digest('hex')}`
+        const fileEtag = `"${createHash('sha1').update(etagSeed).digest('hex').slice(0, 24)}"`
+        if (ifNoneMatchMatches(c.req.header('if-none-match'), fileEtag)) {
+            return c.body(null, 304, {
+                'Cache-Control': 'private, no-cache',
+                ETag: fileEtag
+            })
+        }
+        c.header('ETag', fileEtag)
+        c.header('Cache-Control', 'private, no-cache')
         return c.json(result)
     })
 
@@ -360,7 +373,8 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             return c.json({ success: false, error: result.error ?? 'Generated image not found' }, 404)
         }
 
-        const bytes = Uint8Array.from(Buffer.from(result.content, 'base64'))
+        const decodedBuf = Buffer.from(result.content, 'base64')
+        const bytes = new Uint8Array(decodedBuf.buffer, decodedBuf.byteOffset, decodedBuf.byteLength)
         const mimeType = result.mimeType ?? 'application/octet-stream'
         const disposition = !result.mimeType || mimeType.startsWith('image/') || mimeType.startsWith('video/') || mimeType.startsWith('audio/')
             ? 'inline'

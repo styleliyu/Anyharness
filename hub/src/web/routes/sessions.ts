@@ -473,23 +473,52 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        const body = await c.req.json().catch(() => null)
-        const parsed = UploadFileRequestSchema.safeParse(body)
-        if (!parsed.success) {
-            return c.json({ error: 'Invalid body' }, 400)
-        }
+        const contentType = c.req.header('content-type') ?? ''
+        let filename: string
+        let contentBase64: string
+        let mimeType: string
 
-        const estimatedBytes = estimateBase64Bytes(parsed.data.content)
-        if (estimatedBytes > MAX_UPLOAD_BYTES) {
-            return c.json({ success: false, error: 'File too large (max 50MB)' }, 413)
+        if (contentType.toLowerCase().includes('multipart/form-data')) {
+            const form = await c.req.formData().catch(() => null)
+            const filePart = form?.get('file')
+            if (!(filePart instanceof File)) {
+                return c.json({ error: 'Invalid multipart upload: missing file part' }, 400)
+            }
+            if (filePart.size > MAX_UPLOAD_BYTES) {
+                return c.json({ success: false, error: 'File too large (max 50MB)' }, 413)
+            }
+            const explicitName = form?.get('filename')
+            filename = (typeof explicitName === 'string' && explicitName.trim().length > 0)
+                ? explicitName.trim()
+                : (filePart.name || 'upload')
+            const explicitMime = form?.get('mimeType')
+            mimeType = (typeof explicitMime === 'string' && explicitMime.trim().length > 0)
+                ? explicitMime.trim()
+                : (filePart.type || 'application/octet-stream')
+            const arrayBuf = await filePart.arrayBuffer()
+            contentBase64 = Buffer.from(arrayBuf).toString('base64')
+        } else {
+            const body = await c.req.json().catch(() => null)
+            const parsed = UploadFileRequestSchema.safeParse(body)
+            if (!parsed.success) {
+                return c.json({ error: 'Invalid body' }, 400)
+            }
+
+            const estimatedBytes = estimateBase64Bytes(parsed.data.content)
+            if (estimatedBytes > MAX_UPLOAD_BYTES) {
+                return c.json({ success: false, error: 'File too large (max 50MB)' }, 413)
+            }
+            filename = parsed.data.filename
+            contentBase64 = parsed.data.content
+            mimeType = parsed.data.mimeType
         }
 
         try {
             const result = await engine.uploadFile(
                 sessionResult.sessionId,
-                parsed.data.filename,
-                parsed.data.content,
-                parsed.data.mimeType
+                filename,
+                contentBase64,
+                mimeType
             )
             return c.json(result)
         } catch (error) {
@@ -1046,6 +1075,115 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to apply service tier'
             return c.json({ error: message }, 409)
+        }
+    })
+
+    app.get('/sessions/:id/capabilities', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true'
+        try {
+            const result = await engine.getSessionCapabilities(sessionResult.sessionId, { refresh })
+            return c.json(result)
+        } catch (error) {
+            return c.json({
+                success: false,
+                error: error instanceof Error ? error.message : 'Failed to load session capabilities'
+            }, 500)
+        }
+    })
+
+    app.post('/sessions/:id/execution-mode', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const body = await c.req.json().catch(() => null) as { executionMode?: unknown } | null
+        const mode = typeof body?.executionMode === 'string' ? body.executionMode.trim() : null
+        if (!mode) {
+            return c.json({ error: 'Invalid executionMode' }, 400)
+        }
+
+        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        try {
+            if (flavor === 'codex') {
+                const collaborationMode = mode === 'plan' ? 'plan' : 'default'
+                await engine.applySessionConfig(sessionResult.sessionId, { collaborationMode })
+            } else if (flavor === 'agy') {
+                await engine.applySessionConfig(sessionResult.sessionId, { executionMode: mode })
+            } else {
+                return c.json({ error: 'Execution mode is not supported for this session type' }, 400)
+            }
+            return c.json({ ok: true })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to apply execution mode'
+            return c.json({ error: message }, 409)
+        }
+    })
+
+    app.post('/sessions/:id/sandbox', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        if (flavor !== 'agy') {
+            return c.json({ error: 'Sandbox toggle is only supported for Antigravity sessions' }, 400)
+        }
+
+        const body = await c.req.json().catch(() => null) as { enabled?: unknown } | null
+        if (typeof body?.enabled !== 'boolean') {
+            return c.json({ error: 'Invalid sandbox flag' }, 400)
+        }
+
+        try {
+            await engine.applySessionConfig(sessionResult.sessionId, { sandbox: body.enabled })
+            return c.json({ ok: true })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to apply sandbox setting'
+            return c.json({ error: message }, 409)
+        }
+    })
+
+    app.post('/sessions/:id/codex-device-auth', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        try {
+            const result = await engine.startCodexDeviceAuthForSession(sessionResult.sessionId)
+            return c.json(result)
+        } catch (error) {
+            return c.json({
+                success: false,
+                error: error instanceof Error ? error.message : 'Failed to start Codex device auth'
+            }, 500)
         }
     })
 

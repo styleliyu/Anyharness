@@ -67,6 +67,7 @@ internal fun CompactChatComposer(
     referencesPresent: Boolean,
     slashSuggestions: List<SlashCommand>,
     onSlashCommandSelected: (SlashCommand) -> Unit,
+    onRetry: ((String) -> Unit)? = null,
 ) {
     fun selection() = TextRange(
         state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length,
@@ -114,14 +115,28 @@ internal fun CompactChatComposer(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 attachments.forEach { file ->
+                    val statusSuffix = when (file.status) {
+                        ComposerAttachmentStatus.Uploading -> {
+                            val pct = file.progress?.let { " ${(it * 100).toInt()}%" } ?: "…"
+                            pct
+                        }
+                        ComposerAttachmentStatus.Failed -> " · 失败(点重试)"
+                        ComposerAttachmentStatus.Ready -> ""
+                    }
                     Surface(
-                        onClick = { onRemove(file.id) },
+                        onClick = {
+                            if (file.status == ComposerAttachmentStatus.Failed && onRetry != null) {
+                                onRetry(file.id)
+                            } else {
+                                onRemove(file.id)
+                            }
+                        },
                         shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFF2C2925),
+                        color = if (file.status == ComposerAttachmentStatus.Failed) Color(0xFF4A2525) else Color(0xFF2C2925),
                         border = BorderStroke(0.5.dp, IslandInputBorder),
                     ) {
                         Text(
-                            text = "${file.filename}${if (file.status != ComposerAttachmentStatus.Ready) stringResource(R.string.harness_pending_attachment) else ""} ×",
+                            text = "${file.filename}$statusSuffix ×",
                             color = IslandInputInk,
                             fontSize = 11.5.sp,
                             maxLines = 1,

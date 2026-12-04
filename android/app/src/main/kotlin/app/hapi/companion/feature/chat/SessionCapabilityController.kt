@@ -9,12 +9,16 @@ import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
+import app.hapi.protocol.catalog.SteeringSupport
+import app.hapi.protocol.wire.CapabilityModelOption
+import app.hapi.protocol.wire.CodexDeviceAuthResponse
 import app.hapi.protocol.wire.CodexModelSummary
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.HarnessTaskControl
 import app.hapi.protocol.wire.SavedTaskControl
 import app.hapi.protocol.wire.Session
+import app.hapi.protocol.wire.SessionCapabilitiesCatalog
 import app.hapi.protocol.wire.SessionSummary
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
@@ -45,6 +49,9 @@ private data class FlavorCapabilityProfile(
 private val DEFAULT_FLAVOR_PROFILE = FlavorCapabilityProfile()
 
 private val FLAVOR_CAPABILITY_PROFILES: Map<String, FlavorCapabilityProfile> = mapOf(
+    "agy" to FlavorCapabilityProfile(
+        fetchesRemoteModels = true,
+    ),
     "claude" to FlavorCapabilityProfile(),
     "codex" to FlavorCapabilityProfile(
         usesReasoningEffort = true,
@@ -71,7 +78,10 @@ private val FLAVOR_CAPABILITY_PROFILES: Map<String, FlavorCapabilityProfile> = m
 internal sealed interface RemoteModelCatalogState {
     data object Idle : RemoteModelCatalogState
     data object Loading : RemoteModelCatalogState
-    data class Loaded(val models: List<CodexModelSummary>) : RemoteModelCatalogState
+    data class Loaded(
+        val models: List<CodexModelSummary>,
+        val catalog: SessionCapabilitiesCatalog? = null,
+    ) : RemoteModelCatalogState
     data object Failed : RemoteModelCatalogState
 }
 
@@ -93,6 +103,7 @@ internal class SessionCapabilityController(
     val taskControlState = MutableStateFlow<HarnessTaskControl?>(null)
     var pendingTaskControl: SavedTaskControl? = null
     private val remoteModels = MutableStateFlow<RemoteModelCatalogState>(RemoteModelCatalogState.Idle)
+    private val deviceAuthPrompt = MutableStateFlow<CodexDeviceAuthResponse?>(null)
 
     val config: StateFlow<SessionConfigUi> = combine(
         sessionStore.sessionDetail(sessionId),
@@ -100,8 +111,15 @@ internal class SessionCapabilityController(
         remoteModels,
         configOpPending,
         taskControlState,
-    ) { detail, summary, models, _, _ ->
-        buildConfigUi(detail, summary, models)
+        deviceAuthPrompt,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        buildConfigUi(
+            values[0] as Session?,
+            values[1] as SessionSummary?,
+            values[2] as RemoteModelCatalogState,
+            values[5] as CodexDeviceAuthResponse?,
+        )
     }.stateIn(
         scope,
         SharingStarted.Eagerly,
@@ -109,6 +127,7 @@ internal class SessionCapabilityController(
             sessionStore.currentDetail(sessionId),
             sessionStore.sessions.value.firstOrNull { it.id == sessionId },
             RemoteModelCatalogState.Idle,
+            null,
         ),
     )
 
@@ -213,34 +232,87 @@ internal class SessionCapabilityController(
         })
     }
 
+    fun setExecutionMode(mode: String) {
+        val flavor = currentFlavor()
+        runConfigChange(
+            optimistic = { session ->
+                when (flavor) {
+                    "codex" -> session.copy(collaborationMode = mode)
+                    "agy" -> session.metadata?.let { session.copy(metadata = it.copy(agyExecutionMode = mode)) } ?: session
+                    else -> session
+                }
+            },
+            call = { api.setExecutionMode(sessionId, mode) },
+        )
+    }
+
+    fun setSandbox(enabled: Boolean) {
+        runConfigChange(
+            optimistic = { session ->
+                session.metadata?.let { session.copy(metadata = it.copy(agySandbox = enabled)) } ?: session
+            },
+            call = { api.setSandbox(sessionId, enabled) },
+        )
+    }
+
+    fun startCodexDeviceAuth() {
+        if (!configOpPending.compareAndSet(expect = false, update = true)) return
+        scope.launch {
+            try {
+                val res = api.startCodexDeviceAuth(sessionId)
+                deviceAuthPrompt.value = res
+                if (!res.success && res.error != null) {
+                    emitEvent(ChatEvent.Notice(ChatNotice.ConfigUpdateFailed(res.error)))
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                emitEvent(ChatEvent.Notice(ChatNotice.ConfigUpdateFailed(error.message)))
+            } finally {
+                configOpPending.value = false
+            }
+        }
+    }
+
+    fun dismissDeviceAuth() {
+        deviceAuthPrompt.value = null
+    }
+
     fun refreshModelOptions() {
         if (remoteModels.value !is RemoteModelCatalogState.Loading) {
             remoteModels.value = RemoteModelCatalogState.Idle
         }
-        loadModelOptions()
+        loadModelOptions(forceRefresh = true)
     }
 
-    fun loadModelOptions() {
+    fun loadModelOptions(forceRefresh: Boolean = false) {
         val flavor = currentFlavor()
         if (flavor == "pi" && api is HarnessApi) {
             refreshPiCatalog(api)
             return
         }
         if (!profileOf(flavor).fetchesRemoteModels) return
-        if (remoteModels.value is RemoteModelCatalogState.Loading ||
-            remoteModels.value is RemoteModelCatalogState.Loaded
+        if (!forceRefresh && (remoteModels.value is RemoteModelCatalogState.Loading ||
+            remoteModels.value is RemoteModelCatalogState.Loaded)
         ) return
 
         remoteModels.value = RemoteModelCatalogState.Loading
         scope.launch {
             remoteModels.value = try {
-                val response = fetchRemoteModelCatalog(flavor)
-                val models = response.models
-                if (response.success && models != null) {
-                    RemoteModelCatalogState.Loaded(models)
+                val unified = runCatching { api.getSessionCapabilities(sessionId, refresh = forceRefresh) }.getOrNull()
+                val catalog = unified?.takeIf { it.success }?.capabilities
+                if (catalog != null) {
+                    val mappedModels = catalog.models.map { it.toCodexSummary() }
+                    RemoteModelCatalogState.Loaded(mappedModels, catalog)
                 } else {
-                    emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error)))
-                    RemoteModelCatalogState.Failed
+                    val response = fetchRemoteModelCatalog(flavor)
+                    val models = response.models
+                    if (response.success && models != null) {
+                        RemoteModelCatalogState.Loaded(models, catalog = null)
+                    } else {
+                        emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error ?: unified?.error)))
+                        RemoteModelCatalogState.Failed
+                    }
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -250,6 +322,14 @@ internal class SessionCapabilityController(
             }
         }
     }
+
+    private fun CapabilityModelOption.toCodexSummary(): CodexModelSummary =
+        CodexModelSummary(
+            id = id,
+            displayName = label,
+            isDefault = isDefault,
+            supportedReasoningEfforts = effortLevels,
+        )
 
     private fun refreshPiCatalog(endpoint: HarnessApi) {
         if (!configOpPending.compareAndSet(expect = false, update = true)) return
@@ -330,13 +410,15 @@ internal class SessionCapabilityController(
         detail: Session?,
         summary: SessionSummary?,
         models: RemoteModelCatalogState,
+        deviceAuth: CodexDeviceAuthResponse?,
     ): SessionConfigUi {
         val flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor
         val profile = profileOf(flavor)
+        val loadedCatalog = (models as? RemoteModelCatalogState.Loaded)?.catalog
         val model = when (flavor) {
             "pi" -> detail?.metadata?.piSelectedModel?.let { "${it.provider}/${it.modelId}" } ?: detail?.model
             "dsh" -> detail?.metadata?.dshSelectedModel ?: detail?.model
-            else -> detail?.model
+            else -> detail?.model ?: loadedCatalog?.currentModel
         }
         val modelOptions: List<CatalogOption>?
         var modelOptionsLoading = false
@@ -368,9 +450,11 @@ internal class SessionCapabilityController(
                         }
                         val selected = models.models.firstOrNull { it.id == model }
                             ?: models.models.firstOrNull { it.isDefault }
-                        val efforts = selected?.supportedReasoningEfforts.orEmpty()
-                        if (profile.usesReasoningEffort && efforts.isNotEmpty()) {
-                            effort = detail?.modelReasoningEffort
+                        val efforts = selected?.supportedReasoningEfforts
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: loadedCatalog?.effortLevels.orEmpty()
+                        if (efforts.isNotEmpty()) {
+                            effort = if (profile.usesReasoningEffort) detail?.modelReasoningEffort else (detail?.effort ?: loadedCatalog?.currentEffort)
                             effortOptions = listOf(CatalogOption(null, "Default")) + efforts.map { level ->
                                 CatalogOption(level, level.replaceFirstChar { it.uppercaseChar() })
                             }
@@ -387,11 +471,36 @@ internal class SessionCapabilityController(
         }
 
         if (flavor == "dsh") {
-            effort = detail?.metadata?.dshSelectedEffort
+            effort = detail?.metadata?.dshSelectedEffort ?: loadedCatalog?.currentEffort
             effortOptions = detail?.metadata?.dshEffortOptions?.takeIf { it.isNotEmpty() }?.map {
                 CatalogOption(it.value.ifEmpty { null }, it.name ?: it.value.ifEmpty { "提供方默认" })
+            } ?: loadedCatalog?.effortLevels?.takeIf { it.isNotEmpty() }?.map {
+                CatalogOption(it, it.replaceFirstChar { c -> c.uppercaseChar() })
             }
         }
+
+        val executionModes = loadedCatalog?.executionModes
+            ?.map { CatalogOption(it.id, it.label) }
+            ?: when (flavor) {
+                "agy" -> listOf(
+                    CatalogOption("accept-edits", "Accept Edits"),
+                    CatalogOption("auto", "Auto"),
+                    CatalogOption("plan", "Plan"),
+                )
+                "codex" -> listOf(
+                    CatalogOption("default", "Default"),
+                    CatalogOption("plan", "Plan"),
+                )
+                else -> emptyList()
+            }
+        val executionMode = when (flavor) {
+            "agy" -> detail?.metadata?.agyExecutionMode ?: loadedCatalog?.currentExecutionMode ?: "accept-edits"
+            "codex" -> detail?.collaborationMode ?: loadedCatalog?.currentExecutionMode ?: "default"
+            else -> loadedCatalog?.currentExecutionMode
+        }
+        val sandboxSupported = loadedCatalog?.sandboxSupported ?: (flavor == "agy")
+        val sandboxEnabled = detail?.metadata?.agySandbox ?: loadedCatalog?.sandboxEnabled ?: false
+        val supportsSteer = loadedCatalog?.supportsSteer ?: SteeringSupport.isSupported(detail?.metadata)
 
         return SessionConfigUi(
             flavor = flavor,
@@ -409,6 +518,13 @@ internal class SessionCapabilityController(
             taskControlPhase = taskControlState.value?.phase,
             changeDisabled = configOpPending.value ||
                 (profile.defersOptimisticConfig && (detail?.active != true || detail.thinking)),
+            executionMode = executionMode,
+            executionModes = executionModes,
+            sandboxSupported = sandboxSupported,
+            sandboxEnabled = sandboxEnabled,
+            supportsSteer = supportsSteer,
+            extensions = loadedCatalog?.extensions,
+            deviceAuthPrompt = deviceAuth,
         )
     }
 }

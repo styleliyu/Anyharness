@@ -6,7 +6,7 @@ export type AgyTranscriptEntry = {
     // as tool actions — the trailing `(string & {})` keeps the union honest
     // (any string) while preserving autocomplete for the named ones.
     type: 'USER_INPUT' | 'PLANNER_RESPONSE' | 'VIEW_FILE' | 'CONVERSATION_HISTORY' | (string & {})
-    status: 'DONE'
+    status: 'ACTIVE' | 'DONE'
     created_at: string
     content?: string
     tool_calls?: AgyToolCall[]

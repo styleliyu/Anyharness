@@ -1897,17 +1897,20 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
-    fun `file mentions fire only for codex and copilot flavors`() = runTest {
-        val harness = InteractionHarness(this, detail(flavor = "claude"))
+    fun `file mentions fire for agy and other workspace flavors`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "agy"))
         harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
+        harness.api.fileSearchResult = FileSearchResponse(
+            success = true,
+            files = listOf(FileSearchItem(fileName = "notes.md", filePath = "docs/notes.md", fullPath = "docs/notes.md", fileType = "file")),
+        )
         harness.viewModel.start()
 
         harness.viewModel.setComposerText("@peer")
-        val suggestions = harness.viewModel.mentionSuggestions.first { it.isNotEmpty() }
+        val suggestions = harness.viewModel.mentionSuggestions.first { it.size == 2 }
 
-        assertEquals(listOf("session:sess-peer-01"), suggestions.map { it.key })
-        testScheduler.advanceUntilIdle()
-        assertEquals(emptyList(), harness.api.fileSearchCalls.value)
+        assertEquals(listOf("session:sess-peer-01", "@docs/notes.md"), suggestions.map { it.key })
+        assertEquals(listOf(Triple(IX_SESSION, "peer", 50)), harness.api.fileSearchCalls.value)
     }
 
     @Test

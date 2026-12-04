@@ -378,7 +378,13 @@ function evictOldGeneratedImages(): void {
 }
 
 export function getGeneratedImage(id: string): GeneratedImageMetadata | null {
-    return generatedImages.get(id) ?? null
+    const entry = generatedImages.get(id) ?? null
+    if (entry) {
+        // Refresh insertion order for true LRU eviction (Stage 2).
+        generatedImages.delete(id)
+        generatedImages.set(id, entry)
+    }
+    return entry
 }
 
 export function clearGeneratedImages(): void {

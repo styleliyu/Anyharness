@@ -485,7 +485,7 @@ internal fun ChatScreen(
                     }
                     app.hapi.companion.feature.chat.composer.QuoteDraftBar(viewModel)
                     ChatComposer(
-                        supportsSteer = state.flavor != "dsh",
+                        supportsSteer = configState.supportsSteer,
                         referencesPresent = quotes.isNotEmpty(),
                         state = composerState,
                         onTextChange = viewModel::onComposerChange,
@@ -560,6 +560,19 @@ internal fun ChatScreen(
                             onRefresh = { gitRefreshTick++ },
                             onOpenAllFiles = onOpenFiles,
                             onOpenFile = onOpenFile,
+                            blocks = state.blocks,
+                            basePath = state.basePath,
+                            onFillComposer = { text ->
+                                val current = composerState.text
+                                val merged = if (current.isBlank()) text else "$current\n\n$text"
+                                viewModel.setComposerText(merged)
+                                showChangesTab = false
+                            },
+                            onSendReview = { text ->
+                                viewModel.setComposerText(text)
+                                viewModel.sendMessage()
+                                showChangesTab = false
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -602,6 +615,10 @@ internal fun ChatScreen(
             },
             onSetModel = viewModel::setModel,
             onSetEffort = viewModel::setEffort,
+            onSetExecutionMode = viewModel::setExecutionMode,
+            onSetSandbox = viewModel::setSandbox,
+            onStartCodexDeviceAuth = viewModel::startCodexDeviceAuth,
+            onDismissDeviceAuth = viewModel::dismissDeviceAuth,
             onRefreshModels = viewModel::refreshModelOptions,
             onConfirmActual = if (state.flavor == "pi") viewModel::confirmActualConfiguration else null,
             onLoadModelOptions = viewModel::loadModelOptions,

@@ -42,14 +42,15 @@ function resolveToolInputFallbacks(
 
 type DerivedToolName = ReturnType<typeof deriveToolNameWithSource>;
 
-const REASONING_SNAPSHOT_INTERVAL_MS = 250;
+const REASONING_SNAPSHOT_INTERVAL_MS = 100;
 
 // ACP gives no "message finished" signal for a turn's last text segment. HAPI
 // buffers assistant text and only emits it at explicit boundaries (tool_call /
 // plan / image / rate-limit) or at turn-boundary drains; when neither arrives
 // the segment would sit in the buffer until the next user prompt. This idle
 // timer closes that gap without touching the turn lifecycle.
-const TEXT_IDLE_FLUSH_INTERVAL_MS = 1000;
+const TEXT_IDLE_FLUSH_INTERVAL_MS = 120;
+const DSH_TEXT_STREAM_THROTTLE_MS = 100;
 
 /**
  * Extracts _meta.kind from the first diff block in a content array.
@@ -674,8 +675,17 @@ export class AcpMessageHandler {
         this.textIdleTimer = timer;
     }
 
+    private lastTextStreamAt = 0;
+
     private appendTextChunk(text: string): void {
         this.appendTextChunkContent(text);
+        if (this.options.flavor === 'dsh' && (this.options.textIdleFlushMs ?? TEXT_IDLE_FLUSH_INTERVAL_MS) > 0) {
+            const now = Date.now();
+            if (now - this.lastTextStreamAt >= DSH_TEXT_STREAM_THROTTLE_MS) {
+                this.lastTextStreamAt = now;
+                this.flushText('idle');
+            }
+        }
         this.refreshTextIdleFlushTimer();
     }
 

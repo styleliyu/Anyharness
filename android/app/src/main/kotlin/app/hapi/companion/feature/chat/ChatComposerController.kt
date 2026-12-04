@@ -131,7 +131,7 @@ internal class ChatComposerController(
                     .map { detail -> detail?.metadata?.flavor }
                     .distinctUntilChanged()
                     .flatMapLatest { flavor ->
-                        if (flavor == null || flavor !in Mentions.FILE_MENTION_FLAVORS) {
+                        if (flavor == null || !Mentions.supportsFileMentions(flavor)) {
                             flowOf(emptyList())
                         } else {
                             flow {

@@ -8,8 +8,11 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,6 +53,7 @@ class FilePreviewCacheTest {
                 )
             },
         )
+        val dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
         val firstVm = FileViewerViewModel(
             sessionId = "s1",
             path = path,
@@ -60,6 +64,8 @@ class FilePreviewCacheTest {
             scope = this,
             cacheHubUrl = hubUrl,
             cacheDirOverride = tempDir,
+            ioDispatcher = dispatcher,
+            computeDispatcher = dispatcher,
         )
         firstVm.start()
         advanceUntilIdle()
@@ -92,8 +98,11 @@ class FilePreviewCacheTest {
             scope = this,
             cacheHubUrl = hubUrl,
             cacheDirOverride = tempDir,
+            ioDispatcher = dispatcher,
+            computeDispatcher = dispatcher,
         )
         secondVm.start()
+        runCurrent()
         assertEquals(
             "expected instant cache hit before network completion",
             initialText,

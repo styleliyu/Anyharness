@@ -440,7 +440,20 @@ class MessageWindowStore(
     suspend fun ingestSseMessages(messages: List<WindowMessage>) {
         if (messages.isEmpty()) return
         update { MessageWindowLogic.ingestIncoming(it, messages) }
-        persist()
+        // Avoid thrashing snapshot storage on intermediate 10fps streaming frames;
+        // persist once settled or for any non-live row.
+        if (messages.any { !isLiveStreamingMessage(it) }) {
+            persist()
+        }
+    }
+
+    private fun isLiveStreamingMessage(message: WindowMessage): Boolean {
+        val outer = message.wire.content as? kotlinx.serialization.json.JsonObject ?: return false
+        val inner = outer["content"] as? kotlinx.serialization.json.JsonObject ?: return false
+        val data = inner["data"] as? kotlinx.serialization.json.JsonObject ?: return false
+        val live = (data["live"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+        val active = (data["status"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "ACTIVE"
+        return live || active
     }
 
     /** SSE `messages-consumed` (web `markMessagesConsumed`). */

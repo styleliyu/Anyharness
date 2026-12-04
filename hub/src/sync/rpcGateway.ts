@@ -488,7 +488,7 @@ export class RpcGateway {
     }
 
     async uploadFile(sessionId: string, filename: string, content: string, mimeType: string): Promise<RpcUploadFileResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.UploadFile, { sessionId, filename, content, mimeType }) as RpcUploadFileResponse
+        return await this.sessionRpc(sessionId, RPC_METHODS.UploadFile, { sessionId, filename, content, mimeType }, 120_000) as RpcUploadFileResponse
     }
 
     async deleteUploadFile(sessionId: string, path: string): Promise<RpcDeleteUploadResponse> {
@@ -757,6 +757,43 @@ export class RpcGateway {
 
     async listClaudeModelsForMachine(machineId: string): Promise<RpcListClaudeModelsResponse> {
         return await this.machineRpc(machineId, RPC_METHODS.ListClaudeModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListClaudeModelsResponse
+    }
+
+    async getAgentCapabilitiesForSession(
+        sessionId: string,
+        options?: { refresh?: boolean }
+    ): Promise<import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse> {
+        return await this.sessionRpc(
+            sessionId,
+            RPC_METHODS.GetAgentCapabilities,
+            { refresh: options?.refresh === true },
+            MODEL_LIST_RPC_TIMEOUT_MS
+        ) as import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse
+    }
+
+    async getAgentCapabilitiesForMachine(
+        machineId: string,
+        flavor: string,
+        options?: { refresh?: boolean }
+    ): Promise<import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse> {
+        return await this.machineRpc(
+            machineId,
+            RPC_METHODS.GetAgentCapabilities,
+            { flavor, refresh: options?.refresh === true },
+            MODEL_LIST_RPC_TIMEOUT_MS
+        ) as import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse
+    }
+
+    async startCodexDeviceAuthForSession(
+        sessionId: string
+    ): Promise<import('@hapi/protocol/apiTypes').CodexDeviceAuthResponse> {
+        return await this.sessionRpc(sessionId, RPC_METHODS.StartCodexDeviceAuth, {}, 20_000) as import('@hapi/protocol/apiTypes').CodexDeviceAuthResponse
+    }
+
+    async startCodexDeviceAuthForMachine(
+        machineId: string
+    ): Promise<import('@hapi/protocol/apiTypes').CodexDeviceAuthResponse> {
+        return await this.machineRpc(machineId, RPC_METHODS.StartCodexDeviceAuth, {}, 20_000) as import('@hapi/protocol/apiTypes').CodexDeviceAuthResponse
     }
 
     private async sessionRpc(

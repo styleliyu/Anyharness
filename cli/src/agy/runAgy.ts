@@ -13,8 +13,9 @@ import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import type { SessionEffort, SessionModel } from '@/api/types';
-import { splitAgyModelSelection } from '@hapi/protocol';
+import { AGY_EXECUTION_MODES, RPC_METHODS, splitAgyModelSelection, type AgyExecutionMode } from '@hapi/protocol';
 import { listAgyModels } from '@/modules/common/agyModels';
+import { getAgyCapabilities } from '@/modules/common/agentCapabilities';
 import { normalizeAgyModelSelection } from './utils/agyModelSelection';
 
 export async function runAgy(opts: {
@@ -68,11 +69,15 @@ export async function runAgy(opts: {
         permissionMode: mode.permissionMode,
         model: mode.model,
         effort: mode.effort,
+        executionMode: mode.executionMode,
+        sandbox: mode.sandbox,
     }));
 
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'request-review';
     let sessionModel: SessionModel = initialModel;
     let sessionEffort: SessionEffort = opts.effort ?? null;
+    let currentExecutionMode: AgyExecutionMode = 'accept-edits';
+    let sandboxEnabled = false;
 
     const sessionWrapperRef: { current: any | null } = { current: null };
 
@@ -131,6 +136,8 @@ export async function runAgy(opts: {
             flavor: 'agy',
             modelMode: 'nullable',
             effortMode: 'nullable',
+            executionModeMode: 'optional',
+            sandboxMode: 'optional',
             onApply: async (config) => {
                 // A config request received during startup must apply after the
                 // initial selection, rather than be overwritten when probing ends.
@@ -149,14 +156,47 @@ export async function runAgy(opts: {
                 if (config.permissionMode !== undefined) {
                     currentPermissionMode = config.permissionMode;
                 }
+                if (config.executionMode !== undefined) {
+                    if (config.executionMode === null) {
+                        currentExecutionMode = 'accept-edits';
+                    } else if ((AGY_EXECUTION_MODES as readonly string[]).includes(config.executionMode)) {
+                        currentExecutionMode = config.executionMode as AgyExecutionMode;
+                    } else {
+                        throw new Error(`Invalid Antigravity execution mode: ${config.executionMode}`);
+                    }
+                }
+                if (config.sandbox !== undefined) {
+                    sandboxEnabled = config.sandbox;
+                }
                 if (selection) {
                     sessionModel = selection.model;
                     sessionEffort = selection.effort;
+                }
+                if (config.executionMode !== undefined || config.sandbox !== undefined) {
+                    session.updateMetadata((metadata) => ({
+                        ...metadata,
+                        agyExecutionMode: currentExecutionMode,
+                        agySandbox: sandboxEnabled,
+                    }));
                 }
                 return selection;
             },
             onAfterApply: syncSessionMode
         });
+
+        session.rpcHandlerManager.registerHandler<{ refresh?: boolean } | null, unknown>(
+            RPC_METHODS.GetAgentCapabilities,
+            async (params) => {
+                await initialized;
+                return await getAgyCapabilities({
+                    refresh: params?.refresh === true,
+                    currentModel: sessionModel,
+                    currentEffort: sessionEffort,
+                    currentExecutionMode,
+                    sandboxEnabled,
+                });
+            }
+        );
 
         await initialized;
 
@@ -168,6 +208,8 @@ export async function runAgy(opts: {
                 permissionMode: currentPermissionMode,
                 model: sessionModel,
                 effort: sessionEffort,
+                executionMode: currentExecutionMode,
+                sandbox: sandboxEnabled,
             };
             messageQueue.push(formattedText, mode, localId);
         });

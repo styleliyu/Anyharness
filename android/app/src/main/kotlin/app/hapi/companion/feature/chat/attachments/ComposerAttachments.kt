@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +51,8 @@ data class ComposerAttachmentUi(
     /** JPEG thumbnail bytes for image picks; null renders a file glyph. */
     val previewBytes: ByteArray?,
     val status: ComposerAttachmentStatus,
+    /** 0f..1f real byte upload progress while [ComposerAttachmentStatus.Uploading]. */
+    val progress: Float? = null,
 )
 
 /**
@@ -101,6 +104,7 @@ class ComposerAttachments(
     )
 
     private val entries = MutableStateFlow<List<Entry>>(emptyList())
+    private val uploadJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     fun snapshot(): List<DraftAttachment> = entries.value.map { entry ->
         DraftAttachment(AttachmentMetadata(entry.ui.id, entry.ui.filename, entry.ui.mimeType, entry.ui.sizeBytes, entry.path ?: ""), entry.ownedUpload, entry.computerReference)
@@ -170,6 +174,7 @@ class ComposerAttachments(
      * in-flight upload deletes its result on completion (see [upload]).
      */
     fun remove(id: String) {
+        uploadJobs.remove(id)?.cancel()
         var removed: Entry? = null
         entries.update { list ->
             removed = list.firstOrNull { it.ui.id == id }
@@ -227,15 +232,34 @@ class ComposerAttachments(
     }
 
     private fun upload(id: String, filename: String, mimeType: String, bytes: ByteArray) {
-        scope.launch {
-            val base64 = withContext(encodeDispatcher) { Base64.getEncoder().encodeToString(bytes) }
+        uploadJobs.remove(id)?.cancel()
+        val job = scope.launch {
             val path = try {
-                val response = api.uploadFile(sessionId, filename, base64, mimeType)
+                val response = withContext(encodeDispatcher) {
+                    api.uploadFileMultipart(
+                        sessionId = sessionId,
+                        filename = filename,
+                        bytes = bytes,
+                        mimeType = mimeType,
+                        onProgress = { transferred, total ->
+                            val fraction = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                            entries.update { list ->
+                                list.map { entry ->
+                                    if (entry.ui.id == id && entry.ui.status == ComposerAttachmentStatus.Uploading) {
+                                        Entry(entry.ui.copy(progress = fraction), entry.path, entry.bytes, entry.ownedUpload, entry.computerReference)
+                                    } else entry
+                                }
+                            }
+                        },
+                    )
+                }
                 if (response.success) response.path else null
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
                 null
+            } finally {
+                uploadJobs.remove(id)
             }
 
             var applied = false
@@ -246,8 +270,8 @@ class ComposerAttachments(
                     when {
                         entry.ui.id != id -> entry
                         // Success: drop the payload bytes — only the preview stays.
-                        path != null -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Ready), path = path)
-                        else -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Failed), bytes = entry.bytes)
+                        path != null -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Ready, progress = 1f), path = path)
+                        else -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Failed, progress = null), bytes = entry.bytes)
                     }
                 }
             }
@@ -256,5 +280,6 @@ class ComposerAttachments(
                 runCatching { api.deleteUpload(sessionId, path) }
             }
         }
+        uploadJobs[id] = job
     }
 }

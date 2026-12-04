@@ -1385,6 +1385,8 @@ export class SyncEngine {
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
             copilotAgentMode?: CopilotAgentMode
+            executionMode?: string | null
+            sandbox?: boolean
         }
     ): Promise<void> {
         const session = this.sessionCache.getSession(sessionId)
@@ -1410,6 +1412,8 @@ export class SyncEngine {
                 serviceTier?: Session['serviceTier']
                 collaborationMode?: Session['collaborationMode']
                 copilotAgentMode?: Session['copilotAgentMode']
+                executionMode?: string | null
+                sandbox?: boolean
             }
         }
         const applied = obj.applied
@@ -1906,6 +1910,106 @@ export class SyncEngine {
         options?: { refresh?: boolean }
     ): Promise<RpcListAgyModelsResponse> {
         return await this.rpcGateway.listAgyModelsForMachine(machineId, options)
+    }
+
+    private readonly capabilitiesCache = new Map<string, { response: import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse; fetchedAt: number }>()
+
+    async getSessionCapabilities(
+        sessionId: string,
+        options?: { refresh?: boolean }
+    ): Promise<import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse> {
+        const session = this.sessionCache.getSession(sessionId)
+        const flavor = session?.metadata?.flavor ?? 'claude'
+        const cacheKey = `${sessionId}|${flavor}`
+        const cached = this.capabilitiesCache.get(cacheKey)
+        if (!options?.refresh && cached && Date.now() - cached.fetchedAt < 30_000) {
+            return cached.response
+        }
+
+        const hydrateCurrent = (res: import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse) => {
+            if (!res.capabilities || !session) return res
+            return {
+                ...res,
+                capabilities: {
+                    ...res.capabilities,
+                    currentModel: res.capabilities.currentModel ?? session.model ?? null,
+                    currentEffort: res.capabilities.currentEffort ?? (flavor === 'codex' ? session.modelReasoningEffort : session.effort) ?? null,
+                    currentExecutionMode: res.capabilities.currentExecutionMode
+                        ?? (flavor === 'agy' ? session.metadata?.agyExecutionMode : session.collaborationMode)
+                        ?? null,
+                    sandboxEnabled: res.capabilities.sandboxEnabled ?? session.metadata?.agySandbox ?? false
+                }
+            }
+        }
+
+        if (session?.active) {
+            try {
+                const res = hydrateCurrent(await this.rpcGateway.getAgentCapabilitiesForSession(sessionId, options))
+                if (res.success && res.capabilities) {
+                    this.capabilitiesCache.set(cacheKey, { response: res, fetchedAt: Date.now() })
+                }
+                return res
+            } catch (error) {
+                if (!(error instanceof RpcTargetMissingError)) {
+                    throw error
+                }
+            }
+        }
+
+        const machineId = session?.metadata?.machineId
+        if (machineId) {
+            try {
+                const res = hydrateCurrent(await this.rpcGateway.getAgentCapabilitiesForMachine(machineId, flavor, options))
+                if (res.success && res.capabilities) {
+                    this.capabilitiesCache.set(cacheKey, { response: res, fetchedAt: Date.now() })
+                }
+                return res
+            } catch (error) {
+                if (!(error instanceof RpcTargetMissingError)) {
+                    throw error
+                }
+            }
+        }
+
+        const { getPermissionModeOptionsForFlavor, isSteeringSupportedForSession } = await import('@hapi/protocol')
+        return {
+            success: true,
+            capabilities: {
+                flavor,
+                models: [],
+                effortLevels: [],
+                executionModes: [],
+                permissionModes: getPermissionModeOptionsForFlavor(flavor),
+                sandboxSupported: flavor === 'agy',
+                supportsSteer: isSteeringSupportedForSession(session?.metadata ?? { flavor }),
+                supportsFileMentions: true,
+                currentModel: session?.model ?? null,
+                currentEffort: (flavor === 'codex' ? session?.modelReasoningEffort : session?.effort) ?? null,
+                currentExecutionMode: (flavor === 'agy' ? session?.metadata?.agyExecutionMode : session?.collaborationMode) ?? null,
+                sandboxEnabled: session?.metadata?.agySandbox ?? false,
+                fetchedAt: Date.now()
+            }
+        }
+    }
+
+    async startCodexDeviceAuthForSession(
+        sessionId: string
+    ): Promise<import('@hapi/protocol/apiTypes').CodexDeviceAuthResponse> {
+        const session = this.sessionCache.getSession(sessionId)
+        if (session?.active) {
+            try {
+                return await this.rpcGateway.startCodexDeviceAuthForSession(sessionId)
+            } catch (error) {
+                if (!(error instanceof RpcTargetMissingError)) {
+                    throw error
+                }
+            }
+        }
+        const machineId = session?.metadata?.machineId
+        if (machineId) {
+            return await this.rpcGateway.startCodexDeviceAuthForMachine(machineId)
+        }
+        return { success: false, error: 'No online machine available to start Codex device auth' }
     }
 
     async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {

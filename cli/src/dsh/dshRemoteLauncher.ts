@@ -10,6 +10,8 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase'
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
+import { registerAcpSessionTitleSync } from '@/agent/acpSessionTitle'
+import { getDshCapabilities } from '@/modules/common/agentCapabilities'
 import { createDshBackend } from './utils/dshBackend'
 import type { DshSession } from './session'
 import { DshQueueControl } from './queueControl'
@@ -61,6 +63,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         const rpc = this.session.client.rpcHandlerManager
         const backend = createDshBackend()
         this.backend = backend
+        if (typeof backend.setSessionInfoUpdateListener === 'function') {
+            registerAcpSessionTitleSync(backend, this.session.client)
+        }
         backend.onStderrError((error) => {
             logger.debug('[dsh-acp] stderr error', error)
             this.session.sendSessionEvent({ type: 'message', message: error.message })
@@ -101,6 +106,23 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 currentEffort: this.configuration?.actual.effort,
                 effortOptions: this.configuration?.effortOptions
             }
+        })
+        this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.GetAgentCapabilities, async () => {
+            let acpSessionId: string
+            try {
+                acpSessionId = await ready
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                return { success: false, error: `DSH session is not available: ${message}` }
+            }
+            const metadata = backend.getSessionModelsMetadata(acpSessionId)
+            return await getDshCapabilities({
+                availableModels: metadata?.availableModels,
+                currentModelId: this.currentBackendModel ?? metadata?.currentModelId ?? null,
+                currentEffort: this.configuration?.actual.effort ?? null,
+                effortOptions: this.configuration?.effortOptions,
+                configOptions: backend.getSessionConfigOptions(acpSessionId)
+            })
         })
 
         let acpSessionId: string
@@ -224,7 +246,16 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 
     private handleAgentMessage(message: AgentMessage): void {
         const converted = convertAgentMessage(message)
-        if (converted) this.session.sendAgentMessage(converted)
+        if (converted) {
+            const streamId = (converted.type === 'message' && converted.streamSnapshot && converted.id)
+                ? converted.id
+                : (converted.type === 'reasoning' && converted.id ? converted.id : undefined)
+            if (streamId) {
+                this.session.client.sendAgentMessage(converted, streamId, { replace: true })
+            } else {
+                this.session.sendAgentMessage(converted)
+            }
+        }
 
         switch (message.type) {
             case 'text':

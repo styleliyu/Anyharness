@@ -9,6 +9,8 @@ type SessionConfigState<TPermissionMode extends PermissionMode = PermissionMode>
     model?: string | null
     modelReasoningEffort?: string | null
     effort?: string | null
+    executionMode?: string | null
+    sandbox?: boolean
 }
 
 type RegisterSessionConfigRpcOptions<TPermissionMode extends PermissionMode = PermissionMode> = {
@@ -17,6 +19,8 @@ type RegisterSessionConfigRpcOptions<TPermissionMode extends PermissionMode = Pe
     modelMode?: 'nullable' | 'ignore' | 'reject'
     modelReasoningEffortMode?: 'nullable' | 'ignore' | 'reject'
     effortMode?: 'nullable' | 'ignore' | 'reject'
+    executionModeMode?: 'optional' | 'ignore' | 'reject'
+    sandboxMode?: 'optional' | 'ignore' | 'reject'
     appliedFallback?: () => Record<string, unknown>
     onApply: (config: SessionConfigState<TPermissionMode>) => void | SessionConfigState<TPermissionMode> | Promise<void | SessionConfigState<TPermissionMode>>
     onAfterApply?: () => void | Promise<void>
@@ -61,6 +65,8 @@ export function registerSessionConfigRpc<TPermissionMode extends PermissionMode>
     modelMode = 'reject',
     modelReasoningEffortMode = 'reject',
     effortMode = 'reject',
+    executionModeMode = 'reject',
+    sandboxMode = 'reject',
     appliedFallback,
     onApply,
     onAfterApply
@@ -70,7 +76,7 @@ export function registerSessionConfigRpc<TPermissionMode extends PermissionMode>
             throw new Error('Invalid session config payload')
         }
 
-        const config = payload as { permissionMode?: unknown; model?: unknown; modelReasoningEffort?: unknown; effort?: unknown }
+        const config = payload as { permissionMode?: unknown; model?: unknown; modelReasoningEffort?: unknown; effort?: unknown; executionMode?: unknown; sandbox?: unknown }
         const applied: Record<string, unknown> = {}
         const next: SessionConfigState<TPermissionMode> = {}
 
@@ -107,6 +113,29 @@ export function registerSessionConfigRpc<TPermissionMode extends PermissionMode>
             if (effortMode === 'nullable') {
                 next.effort = resolveNullableSessionModel(config.effort)
                 applied.effort = next.effort
+            }
+        }
+
+        if (config.executionMode !== undefined) {
+            if (executionModeMode === 'reject') {
+                throw new Error('Invalid execution mode')
+            }
+            if (executionModeMode === 'optional') {
+                next.executionMode = resolveNullableSessionModel(config.executionMode)
+                applied.executionMode = next.executionMode
+            }
+        }
+
+        if (config.sandbox !== undefined) {
+            if (sandboxMode === 'reject') {
+                throw new Error('Invalid sandbox setting')
+            }
+            if (sandboxMode === 'optional') {
+                if (typeof config.sandbox !== 'boolean') {
+                    throw new Error('Invalid sandbox setting')
+                }
+                next.sandbox = config.sandbox
+                applied.sandbox = next.sandbox
             }
         }
 

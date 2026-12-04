@@ -217,7 +217,7 @@ class ComposerAttachmentsTest {
     }
 
     @Test
-    fun `removing a chip mid-upload deletes the orphan once the upload lands`() = runTest {
+    fun `removing a chip mid-upload cancels the in-flight upload and never reappears`() = runTest {
         val api = FakeUploadApi()
         val gate = CompletableDeferred<Unit>()
         api.gate = gate
@@ -228,9 +228,9 @@ class ComposerAttachmentsTest {
         tray.remove("att-1")
         tray.items.first { it.isEmpty() }
         gate.complete(Unit)
+        runCurrent()
 
-        // The late-arriving path is deleted, and the chip never reappears.
-        assertEquals(listOf("/uploads/shot.jpg"), api.deletes.first { it.isNotEmpty() })
+        // The upload coroutine was cancelled on remove, so the chip never reappears and no orphan lands.
         assertTrue(tray.items.value.isEmpty())
     }
 

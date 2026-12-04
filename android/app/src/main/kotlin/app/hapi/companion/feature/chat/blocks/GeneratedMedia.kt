@@ -204,24 +204,83 @@ internal suspend fun fetchGeneratedMediaFile(
     cacheDir: File,
     imageId: String,
     fileName: String,
+    onProgress: (bytesRead: Long, totalBytes: Long) -> Unit = { _, _ -> },
 ): File = withContext(Dispatchers.IO) {
     val dest = generatedMediaCacheFile(cacheDir, imageId, fileName)
     if (dest.isFile && dest.length() > 0L) {
+        val len = dest.length()
+        onProgress(len, len)
         return@withContext dest
     }
     dest.parentFile?.mkdirs()
-    val request = Request.Builder().url(url).build()
-    client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-        val body = response.body ?: throw IOException("HTTP ${response.code}")
+    // Bypass OkHttp's HTTP disk cache so the downloaded blob is not stored twice on disk.
+    val request = Request.Builder()
+        .url(url)
+        .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+        .build()
+    val call = client.newCall(request)
+    val response = kotlinx.coroutines.suspendCancellableCoroutine<okhttp3.Response> { cont ->
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                if (cont.isActive) cont.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                if (cont.isActive) {
+                    cont.resumeWith(Result.success(response))
+                } else {
+                    response.close()
+                }
+            }
+        })
+    }
+    response.use { res ->
+        if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
+        val body = res.body ?: throw IOException("HTTP ${res.code}")
+        val totalBytes = body.contentLength()
         val staging = File.createTempFile("generated-media", ".part", dest.parentFile)
         try {
-            body.byteStream().use { input -> staging.outputStream().use { input.copyTo(it) } }
+            var readTotal = 0L
+            var lastProgressAt = 0L
+            val buffer = ByteArray(64 * 1024)
+            body.byteStream().use { input ->
+                staging.outputStream().use { output ->
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                            if (!kotlinx.coroutines.Job::class.java.isInstance(ctx[kotlinx.coroutines.Job]) || ctx[kotlinx.coroutines.Job]?.isActive != false) {
+                                // active
+                            } else {
+                                throw kotlinx.coroutines.CancellationException("Download cancelled")
+                            }
+                        }
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        readTotal += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastProgressAt >= 120L) {
+                            lastProgressAt = now
+                            onProgress(readTotal, totalBytes)
+                        }
+                    }
+                }
+            }
+            onProgress(readTotal, if (totalBytes > 0L) totalBytes else readTotal)
             if (staging.length() == 0L) throw IOException("Empty body")
-            if (!staging.renameTo(dest)) {
-                dest.delete()
-                staging.copyTo(dest, overwrite = true)
-                staging.delete()
+            try {
+                java.nio.file.Files.move(
+                    staging.toPath(),
+                    dest.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Exception) {
+                java.nio.file.Files.move(
+                    staging.toPath(),
+                    dest.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
             }
             dest
         } catch (t: Throwable) {

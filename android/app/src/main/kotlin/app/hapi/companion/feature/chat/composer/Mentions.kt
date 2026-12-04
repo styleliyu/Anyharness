@@ -76,8 +76,16 @@ object Mentions {
     /** Session-mention shortlist cap (`router.tsx` passes 20). */
     const val SESSION_LIMIT = 20
 
-    /** Flavors whose agents accept file mentions (web: codex `@"p"`, copilot `@p`). */
-    val FILE_MENTION_FLAVORS = setOf("codex", "copilot")
+    /**
+     * Flavors whose agents accept `@` file mentions (v0.8.0: unlocked for `agy`,
+     * `dsh`, `claude`, `codex`, `copilot`, `cursor`, `opencode`, `pi`, etc.).
+     */
+    val FILE_MENTION_FLAVORS = setOf(
+        "agy", "claude", "codex", "copilot", "cursor", "dsh", "gemini", "grok", "kimi", "opencode", "pi",
+    )
+
+    fun supportsFileMentions(flavor: String?): Boolean =
+        !flavor.isNullOrBlank() && flavor in FILE_MENTION_FLAVORS
 
     /** Hard stops — the active-word scan never crosses (`findActiveWord.ts`). */
     private val STOP_CHARACTERS = "\n,()[]{}<>;!?.".toSet() + MENTION_MIRROR_CHAR
@@ -356,14 +364,15 @@ object Mentions {
     }
 
     /**
-     * File-mention insert text (`router.tsx`): copilot `@<fullPath>`;
-     * codex `@"<fullPath>"` with `"` and `\` backslash-escaped.
+     * File-mention insert text: codex uses `@"<fullPath>"` with `"` and `\`
+     * backslash-escaped; other flavors (`agy`, `dsh`, `copilot`, …) use
+     * `@<fullPath>` unless the path contains whitespace.
      */
     fun fileMentionText(flavor: String, fullPath: String): String =
-        if (flavor == "copilot") {
-            "@$fullPath"
-        } else {
+        if (flavor == "codex" || fullPath.any { it.isWhitespace() }) {
             "@\"${fullPath.replace(Regex("([\"\\\\])"), "\\\\$1")}\""
+        } else {
+            "@$fullPath"
         }
 
     // ----------------------------------------------------- session pool --

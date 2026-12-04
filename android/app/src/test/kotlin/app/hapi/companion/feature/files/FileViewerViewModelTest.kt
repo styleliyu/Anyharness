@@ -24,15 +24,20 @@ class FileViewerViewModelTest {
         staged: Boolean? = null,
         mode: ViewerMode? = null,
         line: Int? = null,
-    ): FileViewerViewModel = FileViewerViewModel(
-        sessionId = "s1",
-        path = path,
-        initialStaged = staged,
-        initialMode = mode,
-        focusLine = line,
-        gateway = gateway,
-        scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
-    )
+    ): FileViewerViewModel {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        return FileViewerViewModel(
+            sessionId = "s1",
+            path = path,
+            initialStaged = staged,
+            initialMode = mode,
+            focusLine = line,
+            gateway = gateway,
+            scope = CoroutineScope(SupervisorJob() + dispatcher),
+            ioDispatcher = dispatcher,
+            computeDispatcher = dispatcher,
+        )
+    }
 
     private fun b64(text: String): String = Base64.getEncoder().encodeToString(text.toByteArray())
 

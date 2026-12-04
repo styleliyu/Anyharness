@@ -36,10 +36,15 @@ function metadataHasDisplayTitle(metadata: { name?: string; summary?: { text: st
 }
 
 /** Canonical V2 stream only. Stable message IDs also deduplicate snapshot replay at the hub. */
+const CODEX_STREAM_THROTTLE_MS = 100;
+
 export class SharedCodexProjection {
     private converter = new AppServerEventConverter();
     private readonly roundDuration = new CodexRoundDuration();
     private readonly emitted = new Set<string>();
+    private readonly streamedKeys = new Set<string>();
+    private readonly streamLastSentAt = new Map<string, number>();
+    private readonly streamTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly turns = new Map<string, string>();
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -57,15 +62,70 @@ export class SharedCodexProjection {
     }
 
     turnFor(id: string): string | undefined { return this.turns.get(id); }
-    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); }
-    private send(body: Record<string, unknown>, key: string): void {
-        if (this.emitted.has(key)) return;
-        this.emitted.add(key);
+    reset(): void {
+        this.clearStreamTimers();
+        this.converter = new AppServerEventConverter();
+        this.emitted.clear();
+        this.streamedKeys.clear();
+        this.streamLastSentAt.clear();
+    }
+    private clearStreamTimer(key: string): void {
+        const timer = this.streamTimers.get(key);
+        if (timer) {
+            clearTimeout(timer);
+            this.streamTimers.delete(key);
+        }
+    }
+    private clearStreamTimers(): void {
+        for (const timer of this.streamTimers.values()) clearTimeout(timer);
+        this.streamTimers.clear();
+    }
+    private emitMessage(body: Record<string, unknown>, key: string, replace = false): void {
         const id = `codex:${this.threadId}:${key}`;
-        this.session.sendAgentMessage(this.parentThreadId && !String(body.type).startsWith('agent-run-') ? {
+        const payload = this.parentThreadId && !String(body.type).startsWith('agent-run-') ? {
             type: 'agent-run-trace', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, message: { ...body, id }, id,
             scope: { role: 'child', threadId: this.threadId, parentThreadId: this.parentThreadId }, scope_role: 'child'
-        } : { ...body, id }, id);
+        } : { ...body, id };
+        if (replace) {
+            this.session.sendAgentMessage(payload, id, { replace: true });
+        } else {
+            this.session.sendAgentMessage(payload, id);
+        }
+    }
+    private send(body: Record<string, unknown>, key: string): void {
+        this.clearStreamTimer(key);
+        if (this.emitted.has(key)) return;
+        this.emitted.add(key);
+        const wasStreamed = this.streamedKeys.delete(key);
+        this.streamLastSentAt.delete(key);
+        this.emitMessage(body, key, wasStreamed);
+    }
+    private sendUpsert(body: Record<string, unknown>, key: string): void {
+        this.clearStreamTimer(key);
+        this.emitMessage(body, key, true);
+    }
+    private scheduleStreamSnapshot(body: Record<string, unknown>, key: string): void {
+        if (this.emitted.has(key)) return;
+        const now = Date.now();
+        const lastSent = this.streamLastSentAt.get(key);
+        if (lastSent === undefined || now - lastSent >= CODEX_STREAM_THROTTLE_MS) {
+            this.clearStreamTimer(key);
+            this.streamLastSentAt.set(key, now);
+            this.streamedKeys.add(key);
+            this.emitMessage({ ...body, live: true }, key, true);
+            return;
+        }
+        this.clearStreamTimer(key);
+        const remaining = Math.max(10, CODEX_STREAM_THROTTLE_MS - (now - lastSent));
+        const timer = setTimeout(() => {
+            this.streamTimers.delete(key);
+            if (this.emitted.has(key)) return;
+            this.streamLastSentAt.set(key, Date.now());
+            this.streamedKeys.add(key);
+            this.emitMessage({ ...body, live: true }, key, true);
+        }, remaining);
+        timer.unref?.();
+        this.streamTimers.set(key, timer);
     }
 
     private applyDisplayRename(title: string, revision: number): void {
@@ -160,8 +220,32 @@ export class SharedCodexProjection {
         for (const event of events) {
             const callId = string(event.call_id);
             const key = `${turnId ?? 'thread'}:${itemId ?? callId ?? createHash('sha256').update(JSON.stringify(event)).digest('hex')}:${event.type}`;
-            if (event.type === 'agent_message') send({ type: 'message', message: event.message }, key);
+            if (event.type === 'agent_message_delta' && !fromHistory && typeof event.text === 'string' && event.text.length > 0) {
+                const deltaItemId = string(event.item_id) ?? itemId;
+                if (deltaItemId) {
+                    const streamKey = `${turnId ?? 'thread'}:${deltaItemId}:agent_message`;
+                    this.scheduleStreamSnapshot({ type: 'message', message: event.text, ...(turnId ? { turn_id: turnId } : {}) }, streamKey);
+                }
+            } else if (event.type === 'agent_reasoning_delta' && !fromHistory && typeof event.text === 'string' && event.text.length > 0) {
+                const deltaItemId = string(event.item_id) ?? itemId;
+                if (deltaItemId) {
+                    const streamKey = `${turnId ?? 'thread'}:${deltaItemId}:agent_reasoning`;
+                    this.scheduleStreamSnapshot({ type: 'reasoning', message: event.text, ...(turnId ? { turn_id: turnId } : {}) }, streamKey);
+                }
+            } else if (event.type === 'agent_message') send({ type: 'message', message: event.message }, key);
             else if (event.type === 'agent_reasoning') send({ type: 'reasoning', message: event.text }, key);
+            else if (event.type === 'turn_diff' && typeof event.unified_diff === 'string' && event.unified_diff.trim().length > 0) {
+                const diffCallId = `codex-turn-diff:${this.threadId}:${turnId ?? 'thread'}`;
+                const diffKey = `${turnId ?? 'thread'}:turn_diff`;
+                this.sendUpsert(
+                    { type: 'tool-call', name: 'CodexDiff', callId: diffCallId, input: { unified_diff: event.unified_diff }, ...(turnId ? { turn_id: turnId } : {}) },
+                    diffKey,
+                );
+                this.sendUpsert(
+                    { type: 'tool-call-result', callId: diffCallId, output: { status: 'updated' }, ...(turnId ? { turn_id: turnId } : {}) },
+                    `${diffKey}:result`,
+                );
+            }
             else if (event.type === 'exec_command_begin' && callId) {
                 send({ type: 'tool-call', name: 'CodexBash', callId, input: event }, key);
             } else if (event.type === 'exec_command_end' && callId) {
@@ -170,9 +254,10 @@ export class SharedCodexProjection {
                     || Boolean(event.error);
                 send({ type: 'tool-call-result', callId, output: { ...event, stdout: event.output }, is_error: failed }, key);
             } else if (event.type === 'patch_apply_begin' && callId) {
-                send({ type: 'tool-call', name: 'CodexPatch', callId, input: { changes: event.changes, auto_approved: event.auto_approved } }, key);
+                const rawChanges = event.changes && typeof event.changes === 'object' ? event.changes : {};
+                send({ type: 'tool-call', name: 'CodexPatch', callId, input: { changes: rawChanges, auto_approved: event.auto_approved } }, key);
             } else if (event.type === 'patch_apply_end' && callId) {
-                send({ type: 'tool-call-result', callId, output: { stdout: event.stdout, stderr: event.stderr, success: event.success } }, key);
+                send({ type: 'tool-call-result', callId, output: { stdout: event.stdout, stderr: event.stderr, success: event.success, ...(event.changes ? { changes: event.changes } : {}) } }, key);
             } else if (event.type === 'mcp_tool_call_begin' && callId) {
                 const invocation = record(event.invocation);
                 send({ type: 'tool-call', name: `mcp__${invocation.server}__${invocation.tool}`, callId, input: invocation.arguments ?? {} }, key);

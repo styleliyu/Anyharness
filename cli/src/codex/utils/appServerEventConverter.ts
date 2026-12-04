@@ -921,8 +921,9 @@ export class AppServerEventConverter {
                 }
                 this.lastAgentMessageDeltaByItemId.set(itemId, delta);
                 const prev = this.agentMessageBuffers.get(itemId) ?? '';
-                this.agentMessageBuffers.set(itemId, prev + delta);
-                events.push(scoped({ type: 'agent_message_delta' }));
+                const next = prev + delta;
+                this.agentMessageBuffers.set(itemId, next);
+                events.push(scoped({ type: 'agent_message_delta', item_id: itemId, delta, text: next }));
             }
             return events;
         }
@@ -937,8 +938,9 @@ export class AppServerEventConverter {
                 }
                 this.lastReasoningDeltaByItemId.set(itemId, delta);
                 const prev = this.reasoningBuffers.get(itemId) ?? '';
-                this.reasoningBuffers.set(itemId, prev + delta);
-                events.push(scoped({ type: 'agent_reasoning_delta', delta }));
+                const next = prev + delta;
+                this.reasoningBuffers.set(itemId, next);
+                events.push(scoped({ type: 'agent_reasoning_delta', item_id: itemId, delta, text: next }));
             }
             return events;
         }

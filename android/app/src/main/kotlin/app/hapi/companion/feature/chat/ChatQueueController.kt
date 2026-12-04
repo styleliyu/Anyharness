@@ -11,6 +11,7 @@ import app.hapi.data.api.HarnessApi
 import app.hapi.data.store.MessageWindowStore
 import app.hapi.data.store.MessageWindowStores
 import app.hapi.data.store.SessionDetailStore
+import app.hapi.protocol.catalog.SteeringSupport
 import app.hapi.protocol.chat.NormalizedMessage
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.window.MessageStatus
@@ -611,7 +612,7 @@ internal class ChatQueueController(
                 attachmentNames = preview.attachmentNames,
                 scheduledAt = row.wire.scheduledAt,
                 canAct = canAct,
-                canSteer = capability.currentFlavor() != "dsh" &&
+                canSteer = SteeringSupport.isSupported(capability.currentDetail()?.metadata) &&
                     canAct &&
                     thinking &&
                     row.wire.scheduledAt == null &&

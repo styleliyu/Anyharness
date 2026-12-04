@@ -1,12 +1,13 @@
 import { z } from 'zod'
 import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
-import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
+import { AGY_EXECUTION_MODES, CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
 import { AgentConfigDescriptorSchema } from './agentConfig'
 import { QueueControlSchema, QueueModeSnapshotSchema } from './queueControl'
 import { PI_THINKING_LEVELS } from './piThinkingLevel'
 
 export const PermissionModeSchema = z.enum(PERMISSION_MODES)
+export const AgyExecutionModeSchema = z.enum(AGY_EXECUTION_MODES)
 export const CodexCollaborationModeSchema = z.enum(CODEX_COLLABORATION_MODES)
 /** Accept legacy `fleet` (was briefly a peer mode) and coerce to interactive. */
 export const CopilotAgentModeSchema = z.union([
@@ -210,6 +211,8 @@ export const MetadataSchema = z.object({
     dshSelectedEffort: z.string().nullable().optional(),
     dshEffortOptions: z.array(z.object({ value: z.string(), name: z.string().optional() })).optional(),
     dshDesiredConfiguration: z.object({ model: z.string().nullable().optional(), effort: z.string().nullable().optional() }).optional(),
+    agyExecutionMode: AgyExecutionModeSchema.optional(),
+    agySandbox: z.boolean().optional(),
     runtimeConfiguration: z.object({
         status: z.enum(['applying', 'applied', 'partial', 'unknown']),
         observedAt: z.number(),

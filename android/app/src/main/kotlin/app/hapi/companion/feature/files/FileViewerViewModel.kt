@@ -12,13 +12,16 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ------------------------------------------------------------- UI models --
 
@@ -100,6 +103,8 @@ class FileViewerViewModel(
     private val cacheContext: Context? = null,
     private val cacheHubUrl: String? = null,
     private val cacheDirOverride: File? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val stateFlow = MutableStateFlow(
         FileViewerUiState(
@@ -116,6 +121,7 @@ class FileViewerViewModel(
     private var modeChosen = initialMode != null
     private var started = false
     private var diffJob: Job? = null
+    private var contentJob: Job? = null
 
     private fun fileCacheKey(): String? = cacheHubUrl?.let { hub ->
         FilePreviewCache.buildKey(hub, sessionId, path, mode = "file", staged = null)
@@ -159,25 +165,23 @@ class FileViewerViewModel(
         diffJob?.cancel()
         val staged = stateFlow.value.staged
         val cacheKey = diffCacheKey(staged)
-        val cachedDiffStdout = if (!forceRefresh && cacheKey != null) {
-            FilePreviewCache.get(cacheContext, cacheKey, cacheDirOverride)?.content
-        } else {
-            null
-        }
-        val hadCache = cachedDiffStdout != null
-        if (cachedDiffStdout != null) {
-            val cachedState = if (cachedDiffStdout.isEmpty()) {
-                DiffUiState.Empty
-            } else {
-                val files = UnifiedDiffParser.parse(cachedDiffStdout)
-                if (files.isEmpty()) DiffUiState.Empty else DiffUiState.Ready(files)
-            }
-            stateFlow.update { it.copy(diff = cachedState) }
-            autoSelectMode()
-        } else {
-            stateFlow.update { it.copy(diff = DiffUiState.Loading) }
-        }
         diffJob = scope.launch {
+            val cachedDiffStdout = if (!forceRefresh && cacheKey != null) {
+                withContext(ioDispatcher) { FilePreviewCache.get(cacheContext, cacheKey, cacheDirOverride)?.content }
+            } else {
+                null
+            }
+            val hadCache = cachedDiffStdout != null
+            if (cachedDiffStdout != null) {
+                val cachedState = withContext(computeDispatcher) {
+                    if (cachedDiffStdout.isEmpty()) DiffUiState.Empty
+                    else UnifiedDiffParser.parse(cachedDiffStdout).let { if (it.isEmpty()) DiffUiState.Empty else DiffUiState.Ready(it) }
+                }
+                stateFlow.update { it.copy(diff = cachedState) }
+                autoSelectMode()
+            } else {
+                stateFlow.update { it.copy(diff = DiffUiState.Loading) }
+            }
             val diff = try {
                 val response = gateway.gitDiffFile(sessionId, path, staged)
                 when {
@@ -185,13 +189,13 @@ class FileViewerViewModel(
                         if (hadCache) return@launch
                         else DiffUiState.Failed(response.error ?: response.stderr ?: strings.loadDiffFailed)
                     response.stdout.isNullOrEmpty() -> {
-                        if (cacheKey != null) FilePreviewCache.put(cacheContext, cacheKey, "", cacheDirOverride)
+                        if (cacheKey != null) withContext(ioDispatcher) { FilePreviewCache.put(cacheContext, cacheKey, "", cacheDirOverride) }
                         DiffUiState.Empty
                     }
                     else -> {
                         val stdout = response.stdout.orEmpty()
-                        if (cacheKey != null) FilePreviewCache.put(cacheContext, cacheKey, stdout, cacheDirOverride)
-                        val files = UnifiedDiffParser.parse(stdout)
+                        if (cacheKey != null) withContext(ioDispatcher) { FilePreviewCache.put(cacheContext, cacheKey, stdout, cacheDirOverride) }
+                        val files = withContext(computeDispatcher) { UnifiedDiffParser.parse(stdout) }
                         if (files.isEmpty()) DiffUiState.Empty else DiffUiState.Ready(files)
                     }
                 }
@@ -209,26 +213,27 @@ class FileViewerViewModel(
     // ------------------------------------------------------------- content --
 
     private fun loadContent(forceRefresh: Boolean = false) {
+        contentJob?.cancel()
         val cacheKey = fileCacheKey()
-        val cachedResponse = if (!forceRefresh && cacheKey != null) {
-            FilePreviewCache.getFileResponse(cacheContext, cacheKey, cacheDirOverride)
-        } else {
-            null
-        }
-        val hadCache = cachedResponse != null
-        if (cachedResponse != null) {
-            val decoded = decodeContent(cachedResponse)
-            stateFlow.update {
-                it.copy(
-                    content = decoded.state,
-                    sizeBytes = decoded.size,
-                    modifiedAt = decoded.modified,
-                    rawBytes = decoded.rawBytes,
-                )
+        contentJob = scope.launch {
+            val cachedResponse = if (!forceRefresh && cacheKey != null) {
+                withContext(ioDispatcher) { FilePreviewCache.getFileResponse(cacheContext, cacheKey, cacheDirOverride) }
+            } else {
+                null
             }
-            autoSelectMode()
-        }
-        scope.launch {
+            val hadCache = cachedResponse != null
+            if (cachedResponse != null) {
+                val decoded = withContext(computeDispatcher) { decodeContent(cachedResponse) }
+                stateFlow.update {
+                    it.copy(
+                        content = decoded.state,
+                        sizeBytes = decoded.size,
+                        modifiedAt = decoded.modified,
+                        rawBytes = decoded.rawBytes,
+                    )
+                }
+                autoSelectMode()
+            }
             val response = try {
                 gateway.readFile(sessionId, path)
             } catch (e: CancellationException) {
@@ -256,7 +261,7 @@ class FileViewerViewModel(
                 return@launch
             }
             if (response.success && cacheKey != null) {
-                FilePreviewCache.putFileResponse(cacheContext, cacheKey, response, cacheDirOverride)
+                withContext(ioDispatcher) { FilePreviewCache.putFileResponse(cacheContext, cacheKey, response, cacheDirOverride) }
             }
             val unchanged = cachedResponse != null &&
                 response.success &&
@@ -265,7 +270,7 @@ class FileViewerViewModel(
                 response.size == cachedResponse.size &&
                 response.content == cachedResponse.content
             if (!unchanged) {
-                val content = decodeContent(response)
+                val content = withContext(computeDispatcher) { decodeContent(response) }
                 stateFlow.update {
                     it.copy(
                         content = content.state,

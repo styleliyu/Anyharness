@@ -154,11 +154,32 @@ private fun GeneratedMediaErrorLine(label: String, error: String?, modifier: Mod
 @Composable
 private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modifier = Modifier) {
     val media = LocalChatMedia.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val url = remember(block.imageId) { media.generatedImageUrl(block.imageId) }
     var viewerOpen by remember(block.id) { mutableStateOf(false) }
     var failed by remember(block.id) { mutableStateOf(false) }
+    var retryTick by remember(block.id) { mutableStateOf(0) }
+    var savedHint by remember(block.id) { mutableStateOf(false) }
     val label = mediaLabel(block)
     val loader = media.imageLoader
+    val saveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(block.mimeType ?: "image/png"),
+    ) { targetUri: Uri? ->
+        if (targetUri == null || url == null) return@rememberLauncherForActivityResult
+        val fetcher = media.fetchGeneratedMedia ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val downloaded = fetcher(url, block.imageId, block.fileName)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        downloaded.inputStream().use { it.copyTo(out) }
+                    }
+                }
+                savedHint = true
+            }
+        }
+    }
 
     if (loader == null || url == null) {
         GeneratedMediaCard(block, modifier) {
@@ -174,11 +195,14 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
 
     GeneratedMediaCard(block, modifier) {
         if (failed) {
-            GeneratedMediaErrorLine(label, error = null)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GeneratedMediaErrorLine(label, error = null, modifier = Modifier.weight(1f))
+                TextButton(onClick = { failed = false; retryTick++ }) { Text("重试") }
+            }
             return@GeneratedMediaCard
         }
         AsyncImage(
-            model = url,
+            model = "$url${if (retryTick > 0) "#r=$retryTick" else ""}",
             imageLoader = loader,
             contentDescription = block.fileName,
             contentScale = ContentScale.Fit,
@@ -189,6 +213,16 @@ private fun GeneratedImageCardContent(block: GeneratedImageBlock, modifier: Modi
                 .clip(RoundedCornerShape(12.dp))
                 .clickable { viewerOpen = true },
         )
+        if (media.fetchGeneratedMedia != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = { saveLauncher.launch(block.fileName) }) {
+                    Text(if (savedHint) "已保存到手机" else "保存到手机")
+                }
+            }
+        }
     }
 
     if (viewerOpen) {
@@ -227,11 +261,31 @@ private fun GeneratedGatedMediaCardContent(block: GeneratedImageBlock, modifier:
     val media = LocalChatMedia.current
     val url = remember(block.imageId) { media.generatedImageUrl(block.imageId) }
     var loadRequested by remember(block.id) { mutableStateOf(false) }
+    var retryTick by remember(block.id) { mutableStateOf(0) }
     var file by remember(block.id) { mutableStateOf<File?>(null) }
     var error by remember(block.id) { mutableStateOf<Throwable?>(null) }
+    var savedHint by remember(block.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val label = mediaLabel(block)
+    val saveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(block.mimeType ?: GENERIC_FILE_MIME_TYPE),
+    ) { targetUri: Uri? ->
+        val currentFile = file ?: return@rememberLauncherForActivityResult
+        if (targetUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        currentFile.inputStream().use { it.copyTo(out) }
+                    }
+                }
+                savedHint = true
+            }
+        }
+    }
 
-    LaunchedEffect(block.imageId, loadRequested) {
+    LaunchedEffect(block.imageId, loadRequested, retryTick) {
         if (!loadRequested || file != null) return@LaunchedEffect
         val fetcher = media.fetchGeneratedMedia
         if (fetcher == null || url == null) {
@@ -251,13 +305,25 @@ private fun GeneratedGatedMediaCardContent(block: GeneratedImageBlock, modifier:
     GeneratedMediaCard(block, modifier) {
         val current = file
         when {
-            current != null -> when (kind) {
-                GeneratedMediaKind.VIDEO -> GeneratedVideoPlayer(current, block, label)
-                GeneratedMediaKind.AUDIO -> GeneratedAudioPlayer(current, label)
-                GeneratedMediaKind.FILE -> GeneratedFileActions(current, block)
-                GeneratedMediaKind.IMAGE -> Unit // unreachable: images never gate
+            current != null -> {
+                when (kind) {
+                    GeneratedMediaKind.VIDEO -> GeneratedVideoPlayer(current, block, label)
+                    GeneratedMediaKind.AUDIO -> GeneratedAudioPlayer(current, label)
+                    GeneratedMediaKind.FILE -> GeneratedFileActions(current, block)
+                    GeneratedMediaKind.IMAGE -> Unit // unreachable: images never gate
+                }
+                if (kind == GeneratedMediaKind.VIDEO || kind == GeneratedMediaKind.AUDIO) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { saveLauncher.launch(block.fileName) }) {
+                            Text(if (savedHint) "已保存到手机" else "保存到手机")
+                        }
+                    }
+                }
             }
-            error != null -> GeneratedMediaErrorLine(label, error!!.message)
+            error != null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GeneratedMediaErrorLine(label, error!!.message, modifier = Modifier.weight(1f))
+                TextButton(onClick = { error = null; retryTick++ }) { Text("重试") }
+            }
             !loadRequested -> GeneratedMediaGateButton(kind) { loadRequested = true }
             else -> GeneratedMediaSkeleton()
         }

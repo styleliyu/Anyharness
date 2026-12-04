@@ -154,7 +154,7 @@ export function parseAgyNdjsonLine(rawLine: string): AgyStreamEvent {
                 step_index: stepIndex,
                 source: 'MODEL',
                 type: toolNameToEntryType(toolName),
-                status: 'DONE',
+                status: state === 'DONE' ? 'DONE' : 'ACTIVE',
                 created_at: '',
                 content: output ?? '',
             };
@@ -199,6 +199,23 @@ export class AgyPlannerAccumulator {
     feedDone(stepIndex: number): AgyTranscriptEntry | null {
         this.doneSteps.add(stepIndex);
         return this.flush(stepIndex);
+    }
+
+    /**
+     * Read the current accumulated text for an ACTIVE step without clearing it
+     * so the driver can emit throttled live streaming snapshots.
+     */
+    snapshot(stepIndex: number): AgyTranscriptEntry | null {
+        const content = this.deltas.get(stepIndex);
+        if (!content || content.length === 0) return null;
+        return {
+            step_index: stepIndex,
+            source: 'MODEL',
+            type: 'PLANNER_RESPONSE',
+            status: 'ACTIVE',
+            created_at: '',
+            content,
+        };
     }
 
     /** Force-flush a step's accumulated text (e.g. at result time). */

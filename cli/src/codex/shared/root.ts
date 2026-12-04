@@ -6,6 +6,7 @@ import type { ApiSessionClient } from '@/api/apiSession';
 import { logger } from '@/ui/logger';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { normalizeCodexModel } from '@/modules/common/codexModels';
+import { getCodexCapabilities, startCodexDeviceAuth } from '@/modules/common/agentCapabilities';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { ImplementCodexPlanRequestSchema, type ImplementCodexPlanResult } from '@hapi/protocol/apiTypes';
@@ -546,6 +547,21 @@ export class SharedCodexRoot {
             } while (cursor);
             return { success: true, models };
         });
+        rpc.registerHandler(RPC_METHODS.GetAgentCapabilities, async raw => {
+            const models = []; let cursor: string | undefined;
+            do {
+                const response = await this.client.listModels({ includeHidden: false, cursor });
+                models.push(...(response.data ?? []).map(normalizeCodexModel).filter(model => model !== null)); cursor = response.nextCursor ?? undefined;
+            } while (cursor);
+            return await getCodexCapabilities({
+                refresh: record(raw).refresh === true,
+                liveModels: models,
+                currentModel: this.settings.model ?? null,
+                currentEffort: this.settings.modelReasoningEffort ?? null,
+                currentExecutionMode: this.settings.collaborationMode ?? 'default',
+            });
+        });
+        rpc.registerHandler(RPC_METHODS.StartCodexDeviceAuth, async () => await startCodexDeviceAuth());
         rpc.registerHandler(RPC_METHODS.Switch, async () => { throw new Error('control_mode_not_applicable'); });
         rpc.registerHandler(RPC_METHODS.HandoffLocal, async () => { throw new Error('control_mode_not_applicable'); });
         rpc.registerHandler(RPC_METHODS.Abort, async () => {

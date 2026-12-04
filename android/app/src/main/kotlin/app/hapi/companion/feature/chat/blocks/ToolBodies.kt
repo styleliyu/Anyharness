@@ -125,35 +125,56 @@ private fun ToolInputSection(tool: ChatToolCall) {
         }
 
         name == "CodexPatch" -> {
-            val patch = toolSourceInput(input, listOf("patch", "input", "command"))
-            if (patch != null) ToolTextContent(code = patch, language = "diff") else GenericJsonInput(input)
+            val patchFiles by produceState<List<DiffFile>?>(null, input) {
+                value = withContext(Dispatchers.Default) { parseCodexPatchChanges(input) }
+            }
+            val parsed = patchFiles
+            if (!parsed.isNullOrEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    parsed.forEach { DiffView(file = it) }
+                }
+            } else {
+                val patch = toolSourceInput(input, listOf("patch", "input", "command"))
+                if (patch != null) ToolTextContent(code = patch, language = "diff") else GenericJsonInput(input)
+            }
         }
 
         name == "Edit" -> {
             val old = getInputString(input, "old_string")
             val new = getInputString(input, "new_string")
+            val filePath = getInputStringAny(input, listOf("file_path", "path")) ?: "edit"
             if (old != null && new != null) {
-                BeforeAfter(old, new, languageForPath(getInputStringAny(input, listOf("file_path", "path"))))
+                val synthetic by produceState<DiffFile?>(null, filePath, old, new) {
+                    value = withContext(Dispatchers.Default) {
+                        app.hapi.protocol.git.SyntheticDiffBuilder.buildFromEdit(filePath, old, new)
+                    }
+                }
+                synthetic?.let { DiffView(file = it, showHeader = false, compactLineLimit = 18) }
             } else {
                 GenericJsonInput(input)
             }
         }
 
         name == "MultiEdit" -> {
-            val language = languageForPath(getInputStringAny(input, listOf("file_path", "path")))
+            val filePath = getInputStringAny(input, listOf("file_path", "path")) ?: "edit"
             val edits = (input as? JsonObject)?.get("edits") as? JsonArray
             if (!edits.isNullOrEmpty()) {
-                edits.forEachIndexed { index, edit ->
-                    val old = getInputString(edit, "old_string")
-                    val new = getInputString(edit, "new_string")
-                    if (old != null && new != null) {
-                        if (edits.size > 1) {
-                            SectionLabel(stringResource(R.string.chat_edit_n_of_m, index + 1, edits.size))
-                        }
-                        BeforeAfter(old, new, language)
-                    } else {
-                        GenericJsonInput(edit)
+                val pairs = remember(edits) {
+                    edits.mapNotNull { edit ->
+                        val old = getInputString(edit, "old_string")
+                        val new = getInputString(edit, "new_string")
+                        if (old != null && new != null) old to new else null
                     }
+                }
+                if (pairs.isNotEmpty()) {
+                    val synthetic by produceState<DiffFile?>(null, filePath, pairs) {
+                        value = withContext(Dispatchers.Default) {
+                            app.hapi.protocol.git.SyntheticDiffBuilder.buildFromMultiEdit(filePath, pairs)
+                        }
+                    }
+                    synthetic?.let { DiffView(file = it, showHeader = false, compactLineLimit = 24) }
+                } else {
+                    GenericJsonInput(input)
                 }
             } else {
                 GenericJsonInput(input)
@@ -340,6 +361,72 @@ internal fun tryParseDiff(text: String): List<DiffFile>? {
     if (!DIFF_MARKER.containsMatchIn(text) || !DIFF_HEADER.containsMatchIn(text)) return null
     val files = UnifiedDiffParser.parse(text)
     return files.takeIf { parsed -> parsed.isNotEmpty() && parsed.any { it.hunks.isNotEmpty() || it.isBinary } }
+}
+
+/**
+ * Converts a Codex `CodexPatch` input (`{ changes: { [path]: { type, unified_diff|diff|content } } }`)
+ * into parsed [DiffFile]s so mobile renders native red/green diffs instead of raw JSON.
+ */
+internal fun parseCodexPatchChanges(input: JsonElement?): List<DiffFile>? {
+    val obj = input as? JsonObject ?: return null
+    val changes = obj["changes"] as? JsonObject ?: return null
+    if (changes.isEmpty()) return null
+    val result = mutableListOf<DiffFile>()
+    for ((rawPath, entryEl) in changes) {
+        val entry = entryEl as? JsonObject ?: continue
+        val unified = (entry["unified_diff"] as? JsonPrimitive)?.contentOrNullIfNotString()
+            ?: (entry["diff"] as? JsonPrimitive)?.contentOrNullIfNotString()
+            ?: (entry["patch"] as? JsonPrimitive)?.contentOrNullIfNotString()
+        if (!unified.isNullOrBlank()) {
+            val wrapped = if (unified.contains("diff --git") || unified.contains("--- ")) {
+                unified
+            } else {
+                "--- a/$rawPath\n+++ b/$rawPath\n$unified"
+            }
+            val parsed = wrapped.takeIf { fitsToolPage(it) }?.let(::tryParseDiff)
+            if (!parsed.isNullOrEmpty()) {
+                result += parsed.map { f ->
+                    if (f.newPath.isNullOrBlank() && f.oldPath.isNullOrBlank()) f.copy(oldPath = rawPath, newPath = rawPath) else f
+                }
+                continue
+            }
+        }
+        val changeType = (entry["type"] as? JsonPrimitive)?.contentOrNullIfNotString()?.lowercase()
+        val content = (entry["content"] as? JsonPrimitive)?.contentOrNullIfNotString()
+        if (content != null && fitsToolPage(content)) {
+            val rawLines = content.lines()
+            val isDelete = changeType == "delete" || changeType == "remove"
+            val kind = if (isDelete) app.hapi.protocol.git.DiffLineKind.REMOVE else app.hapi.protocol.git.DiffLineKind.ADD
+            val diffLines = rawLines.mapIndexed { idx, line ->
+                app.hapi.protocol.git.DiffLine(
+                    kind = kind,
+                    oldLineNumber = if (isDelete) idx + 1 else null,
+                    newLineNumber = if (isDelete) null else idx + 1,
+                    text = line,
+                )
+            }
+            val hunk = app.hapi.protocol.git.DiffHunk(
+                header = if (isDelete) "@@ -1,${rawLines.size} +0,0 @@" else "@@ -0,0 +1,${rawLines.size} @@",
+                oldStart = if (isDelete) 1 else 0,
+                oldCount = if (isDelete) rawLines.size else 0,
+                newStart = if (isDelete) 0 else 1,
+                newCount = if (isDelete) 0 else rawLines.size,
+                sectionHeading = null,
+                lines = diffLines,
+            )
+            result += DiffFile(
+                oldPath = if (isDelete) rawPath else null,
+                newPath = if (isDelete) null else rawPath,
+                changeKind = if (isDelete) app.hapi.protocol.git.DiffChangeKind.DELETE else app.hapi.protocol.git.DiffChangeKind.ADD,
+                isBinary = false,
+                oldMode = null,
+                newMode = null,
+                similarity = null,
+                hunks = listOf(hunk),
+            )
+        }
+    }
+    return result.takeIf { it.isNotEmpty() }
 }
 
 private val prettyJsonFormat = Json(from = HapiJson) { prettyPrint = true }

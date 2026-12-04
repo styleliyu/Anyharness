@@ -2,12 +2,14 @@ package app.hapi.data.api
 
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.CancelMessageResponse
+import app.hapi.protocol.wire.CodexDeviceAuthResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.DeleteUploadResponse
 import app.hapi.protocol.wire.FileSearchResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SessionCapabilitiesResponse
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
 import app.hapi.protocol.wire.UploadFileResponse
@@ -28,6 +30,24 @@ interface AttachmentUploadApi {
         contentBase64: String,
         mimeType: String,
     ): UploadFileResponse
+
+    /**
+     * Low-memory `multipart/form-data` binary streaming upload with real byte-level
+     * progress (`v0.8.0` Stage 2). Defaults to [uploadFile] so existing test fakes keep working.
+     */
+    suspend fun uploadFileMultipart(
+        sessionId: String,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String,
+        onProgress: (bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): UploadFileResponse {
+        onProgress(0L, bytes.size.toLong())
+        val base64 = java.util.Base64.getEncoder().encodeToString(bytes)
+        val res = uploadFile(sessionId, filename, base64, mimeType)
+        onProgress(bytes.size.toLong(), bytes.size.toLong())
+        return res
+    }
 
     /** `POST /api/sessions/:id/upload/delete` — best-effort orphan cleanup. */
     suspend fun deleteUpload(sessionId: String, path: String): DeleteUploadResponse
@@ -91,6 +111,22 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
 
     /** `GET /api/sessions/:id/codex-models` (RPC-wrapped: check `success`). */
     suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse
+
+    /** `GET /api/sessions/:id/capabilities` — unified single-source capability catalog. */
+    suspend fun getSessionCapabilities(
+        sessionId: String,
+        refresh: Boolean = false,
+    ): SessionCapabilitiesResponse = SessionCapabilitiesResponse(success = false)
+
+    /** `POST /api/sessions/:id/execution-mode` (AGY `accept-edits`/`auto`/`plan`, Codex `default`/`plan`). */
+    suspend fun setExecutionMode(sessionId: String, executionMode: String) {}
+
+    /** `POST /api/sessions/:id/sandbox` (AGY `--sandbox`). */
+    suspend fun setSandbox(sessionId: String, enabled: Boolean) {}
+
+    /** `POST /api/sessions/:id/codex-device-auth` — controlled `codex login --device-auth`. */
+    suspend fun startCodexDeviceAuth(sessionId: String): CodexDeviceAuthResponse =
+        CodexDeviceAuthResponse(success = false, error = "Unsupported")
 
     /**
      * `GET /api/sessions/:id/slash-commands` (RPC-wrapped: check `success`) —

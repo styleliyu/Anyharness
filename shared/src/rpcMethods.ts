@@ -63,6 +63,10 @@ export const RPC_METHODS = {
     ListOpencodeReasoningEffortOptions: 'listOpencodeReasoningEffortOptions',
     ListAgyModels: 'listAgyModels',
     ListClaudeModels: 'listClaudeModels',
+    /** Unified single-source capability catalog query for a session or machine flavor. */
+    GetAgentCapabilities: 'getAgentCapabilities',
+    /** Controlled `codex login --device-auth` launcher returning only URL + one-time code. */
+    StartCodexDeviceAuth: 'startCodexDeviceAuth',
     /** Deliver one queued message into the active Pi turn (native steer). */
     SteerQueuedMessage: 'steer-queued-message',
     ForkConversation: 'fork-conversation',

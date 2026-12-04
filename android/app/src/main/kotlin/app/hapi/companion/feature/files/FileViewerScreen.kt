@@ -327,14 +327,32 @@ private fun FileContent(state: FileViewerUiState, onSaveToDevice: (() -> Unit)? 
 
 @Composable
 private fun ImageContent(content: FileContentUiState.Image, fileName: String) {
-    val bitmap = remember(content) {
-        BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size)?.asImageBitmap()
+    val decodedState by androidx.compose.runtime.produceState<Pair<Boolean, androidx.compose.ui.graphics.ImageBitmap?>>(
+        initialValue = false to null,
+        content,
+    ) {
+        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size, bounds)
+                var sample = 1
+                val maxDim = 2048
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    while (bounds.outWidth / (sample * 2) >= maxDim || bounds.outHeight / (sample * 2) >= maxDim) {
+                        sample *= 2
+                    }
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+        value = true to bmp
     }
-    if (bitmap == null) {
-        // SVG and other formats BitmapFactory can't decode.
-        HintBlock(stringResource(R.string.files_viewer_image_unsupported))
-    } else {
-        Image(
+    val (finished, bitmap) = decodedState
+    when {
+        !finished -> LoadingBlock()
+        bitmap == null -> HintBlock(stringResource(R.string.files_viewer_image_unsupported))
+        else -> Image(
             bitmap = bitmap,
             contentDescription = fileName,
             contentScale = ContentScale.Fit,

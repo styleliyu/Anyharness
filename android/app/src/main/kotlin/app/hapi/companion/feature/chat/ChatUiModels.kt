@@ -5,6 +5,8 @@ import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.chat.AggregatedAssistantMeta
 import app.hapi.protocol.chat.VisibleChatBlock
+import app.hapi.protocol.wire.CapabilityExtensions
+import app.hapi.protocol.wire.CodexDeviceAuthResponse
 import app.hapi.protocol.wire.HarnessTaskIdentity
 import app.hapi.protocol.wire.SessionReadState
 
@@ -105,6 +107,13 @@ data class SessionConfigUi(
     val catalogRefreshPending: Boolean = false,
     val changeDisabled: Boolean = false,
     val taskControlPhase: String? = null,
+    val executionMode: String? = null,
+    val executionModes: List<CatalogOption> = emptyList(),
+    val sandboxSupported: Boolean = false,
+    val sandboxEnabled: Boolean = false,
+    val supportsSteer: Boolean = false,
+    val extensions: CapabilityExtensions? = null,
+    val deviceAuthPrompt: CodexDeviceAuthResponse? = null,
 )
 
 /** One-shot side effects for the screen. */

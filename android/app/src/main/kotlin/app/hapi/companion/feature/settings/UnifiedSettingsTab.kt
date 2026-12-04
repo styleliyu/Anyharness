@@ -118,8 +118,9 @@ internal fun UnifiedSettingsTab(
     val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     var islandAutoHide by remember { mutableStateOf(prefs.islandAutoHideInApp()) }
     val codeWrap by HarnessPrefsRuntime.codeWrapEnabled.collectAsState()
+    val diffSoftWrap by HarnessPrefsRuntime.diffSoftWrapEnabled.collectAsState()
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var cacheStats by remember { mutableStateOf(FilePreviewCache.stats(context)) }
+    var cacheSummary by remember { mutableStateOf(AppCacheInventory.Summary(emptyList())) }
     var cacheClearedHint by remember { mutableStateOf(false) }
     var diagCopiedHint by remember { mutableStateOf(false) }
     var showNetworkDiagnostics by remember { mutableStateOf(false) }
@@ -138,7 +139,9 @@ internal fun UnifiedSettingsTab(
     LaunchedEffect(Unit) {
         HarnessPrefsRuntime.syncFrom(context)
         overlayGranted = Settings.canDrawOverlays(context)
-        cacheStats = FilePreviewCache.stats(context)
+        cacheSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AppCacheInventory.scan(context)
+        }
     }
 
     val channelLabel = when (routeState?.channel) {
@@ -419,6 +422,16 @@ internal fun UnifiedSettingsTab(
                 },
             )
             SettingsCardDivider()
+            EditorialSwitchRow(
+                title = "Diff 自动换行",
+                subtitle = "改动审查与编辑卡片默认竖屏折行通读（可在工具栏临时切换横滑）",
+                checked = diffSoftWrap,
+                onCheckedChange = { enabled ->
+                    prefs.setDiffSoftWrapEnabled(enabled)
+                    AppDiagnosticsLog.record("INFO", "Settings", "diffSoftWrapEnabled=$enabled")
+                },
+            )
+            SettingsCardDivider()
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("界面语言", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -470,10 +483,15 @@ internal fun UnifiedSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("本地文件预览缓存", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text("本地缓存治理（6 类目录）", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    val breakdown = cacheSummary.categories
+                        .filter { it.totalBytes > 0L }
+                        .joinToString(" · ") { "${it.label} ${formatCacheBytes(it.totalBytes)}" }
                     Text(
-                        text = if (cacheClearedHint) "已清空本地缓存"
-                        else "已缓存 ${cacheStats.fileCount} 个文件 · ${formatCacheBytes(cacheStats.totalBytes)}（秒开最近查看内容）",
+                        text = if (cacheClearedHint) "已清空全部 6 类本地缓存"
+                        else if (cacheSummary.totalFiles == 0) "当前暂无本地缓存（0 B）"
+                        else "共 ${cacheSummary.totalFiles} 个文件 · ${formatCacheBytes(cacheSummary.totalBytes)}" +
+                            if (breakdown.isNotEmpty()) "\n$breakdown" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
@@ -481,14 +499,20 @@ internal fun UnifiedSettingsTab(
                 }
                 Spacer(Modifier.width(8.dp))
                 TextButton(
-                    enabled = cacheStats.fileCount > 0,
+                    enabled = cacheSummary.totalFiles > 0,
                     onClick = {
-                        FilePreviewCache.clear(context)
-                        cacheStats = FilePreviewCache.stats(context)
-                        cacheClearedHint = true
+                        scope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                AppCacheInventory.clearAll(context)
+                            }
+                            cacheSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                AppCacheInventory.scan(context)
+                            }
+                            cacheClearedHint = true
+                        }
                     },
                 ) {
-                    Text("清理缓存")
+                    Text("一键清理")
                 }
             }
             SettingsCardDivider()

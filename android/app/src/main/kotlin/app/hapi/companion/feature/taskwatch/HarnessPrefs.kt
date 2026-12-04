@@ -17,10 +17,14 @@ internal object HarnessPrefsRuntime {
     private val mutableCodeWrapEnabled = MutableStateFlow(true)
     val codeWrapEnabled: StateFlow<Boolean> = mutableCodeWrapEnabled.asStateFlow()
 
+    private val mutableDiffSoftWrapEnabled = MutableStateFlow(true)
+    val diffSoftWrapEnabled: StateFlow<Boolean> = mutableDiffSoftWrapEnabled.asStateFlow()
+
     fun syncFrom(context: Context) {
         val prefs = HarnessPrefs(context)
         mutableIslandEnabled.value = prefs.islandEnabled()
         mutableCodeWrapEnabled.value = prefs.codeWrapEnabled()
+        mutableDiffSoftWrapEnabled.value = prefs.diffSoftWrapEnabled()
     }
 
     fun updateIslandEnabled(enabled: Boolean) {
@@ -29,6 +33,10 @@ internal object HarnessPrefsRuntime {
 
     fun updateCodeWrapEnabled(enabled: Boolean) {
         mutableCodeWrapEnabled.value = enabled
+    }
+
+    fun updateDiffSoftWrapEnabled(enabled: Boolean) {
+        mutableDiffSoftWrapEnabled.value = enabled
     }
 }
 
@@ -79,6 +87,11 @@ internal class HarnessPrefs(context: Context) {
     fun setCodeWrapEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("ui:code_wrap", enabled).apply()
         HarnessPrefsRuntime.updateCodeWrapEnabled(enabled)
+    }
+    fun diffSoftWrapEnabled(): Boolean = prefs.getBoolean("ui:diff_soft_wrap", true)
+    fun setDiffSoftWrapEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("ui:diff_soft_wrap", enabled).apply()
+        HarnessPrefsRuntime.updateDiffSoftWrapEnabled(enabled)
     }
     companion object {
         val CAPSULE_ACTIONS = listOf("files", "model", "agent", "modes", "usage")

@@ -1,6 +1,6 @@
 import { logger } from '@/ui/logger'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, open, rm } from 'fs/promises'
+import { mkdir, mkdtemp, open, readdir, rename, rm, stat } from 'fs/promises'
 import { extname, join, resolve, sep } from 'path'
 import { rmSync } from 'node:fs'
 import type { DeleteUploadResponse, UploadFileResponse } from '@hapi/protocol/apiTypes'
@@ -179,25 +179,87 @@ function cleanupUploadDirsSync(): void {
     }
 }
 
+function normalizeForPrefixCheck(value: string): string {
+    return process.platform === 'win32' ? value.toLowerCase() : value
+}
+
 export function isPathWithinUploadDir(path: string, sessionId?: string): boolean {
     const sessionKey = getSessionKey(sessionId)
-    const resolvedPath = resolve(path)
+    const resolvedPath = normalizeForPrefixCheck(resolve(path))
     const activeDir = uploadDirs.get(sessionKey)
     if (activeDir) {
-        const resolvedDir = resolve(activeDir)
+        const resolvedDir = normalizeForPrefixCheck(resolve(activeDir))
         const dirPrefix = resolvedDir.endsWith(sep) ? resolvedDir : `${resolvedDir}${sep}`
         return resolvedPath.startsWith(dirPrefix)
     }
 
     const safeKey = fitFilenameToBytes(sanitizeFilename(sessionKey), 120)
-    const resolvedPrefix = resolve(getHapiBlobsDir(), `${safeKey}-`)
+    const resolvedPrefix = normalizeForPrefixCheck(resolve(getHapiBlobsDir(), `${safeKey}-`))
     return resolvedPath.startsWith(resolvedPrefix)
+}
+
+const DEFAULT_ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000
+let orphanSweepStarted = false
+
+/**
+ * Asynchronously sweeps expired orphan upload directories (>24h old and not
+ * owned by an active session) and stray `.part` temp files under `hapi-blobs/`.
+ */
+export async function sweepOrphanUploadDirs(
+    maxAgeMs: number = DEFAULT_ORPHAN_MAX_AGE_MS,
+    blobsDir: string = getHapiBlobsDir()
+): Promise<number> {
+    let removed = 0
+    const now = Date.now()
+    const activeDirs = new Set(Array.from(uploadDirs.values()).map((d) => normalizeForPrefixCheck(resolve(d))))
+    let entries: string[]
+    try {
+        entries = await readdir(blobsDir)
+    } catch {
+        return 0
+    }
+    for (const name of entries) {
+        const full = join(blobsDir, name)
+        const normalized = normalizeForPrefixCheck(resolve(full))
+        if (activeDirs.has(normalized)) continue
+        try {
+            const info = await stat(full)
+            if (info.isDirectory()) {
+                // Sweep stray `.part` files inside older directories too.
+                if (now - info.mtimeMs >= maxAgeMs) {
+                    await rm(full, { recursive: true, force: true })
+                    removed++
+                } else {
+                    const children = await readdir(full).catch(() => [] as string[])
+                    for (const child of children) {
+                        if (!child.endsWith('.part')) continue
+                        const childFull = join(full, child)
+                        const childInfo = await stat(childFull).catch(() => null)
+                        if (childInfo && now - childInfo.mtimeMs >= maxAgeMs) {
+                            await rm(childFull, { force: true }).catch(() => {})
+                            removed++
+                        }
+                    }
+                }
+            } else if (name.endsWith('.part') && now - info.mtimeMs >= maxAgeMs) {
+                await rm(full, { force: true })
+                removed++
+            }
+        } catch {
+            // Best-effort sweep; ignore entries removed concurrently.
+        }
+    }
+    return removed
 }
 
 export function registerUploadHandlers(rpcHandlerManager: RpcHandlerManager): void {
     if (!cleanupRegistered) {
         cleanupRegistered = true
         process.once('exit', cleanupUploadDirsSync)
+    }
+    if (!orphanSweepStarted) {
+        orphanSweepStarted = true
+        void sweepOrphanUploadDirs().catch(() => {})
     }
 
     rpcHandlerManager.registerHandler<UploadFileRequest, UploadFileResponse>(RPC_METHODS.UploadFile, async (data) => {
@@ -207,7 +269,7 @@ export function registerUploadHandlers(rpcHandlerManager: RpcHandlerManager): vo
             return rpcError('Filename is required')
         }
 
-        if (!data.content) {
+        if (typeof data.content !== 'string') {
             return rpcError('Content is required')
         }
 
@@ -230,20 +292,19 @@ export function registerUploadHandlers(rpcHandlerManager: RpcHandlerManager): vo
             )
             const uniqueFilename = `${prefix}${boundedFilename}`
             const filePath = join(dir, uniqueFilename)
+            const partPath = `${filePath}.${randomUUID().slice(0, 8)}.part`
 
-            // Decode base64 content and write to file
-            const buffer = Buffer.from(data.content, 'base64')
+            // Decode base64 content and write atomically via `.part` + `rename` (RL-7).
+            const buffer = data.content.length === 0 ? Buffer.alloc(0) : Buffer.from(data.content, 'base64')
             if (buffer.length > MAX_UPLOAD_BYTES) {
                 return rpcError('File too large (max 50MB)')
             }
-            const file = await open(filePath, 'wx', 0o600)
+            const file = await open(partPath, 'wx', 0o600)
             let operationError: unknown
+            let info: UploadFileIdentity | null = null
             try {
                 await file.writeFile(buffer)
-                const info = await file.stat()
-                const files = uploadFileIdentities.get(getSessionKey(data.sessionId)) ?? new Map<string, string>()
-                files.set(resolve(filePath), uploadIdentityKey(info))
-                uploadFileIdentities.set(getSessionKey(data.sessionId), files)
+                info = await file.stat()
             } catch (error) {
                 operationError = error
             }
@@ -253,11 +314,19 @@ export function registerUploadHandlers(rpcHandlerManager: RpcHandlerManager): vo
             } catch (error) {
                 closeError = error
             }
-            if (operationError || closeError) {
-                uploadFileIdentities.get(getSessionKey(data.sessionId))?.delete(resolve(filePath))
-                await rm(filePath, { force: true }).catch(() => {})
-                throw operationError ?? closeError
+            if (operationError || closeError || !info) {
+                await rm(partPath, { force: true }).catch(() => {})
+                throw operationError ?? closeError ?? new Error('Failed to stat uploaded file')
             }
+            try {
+                await rename(partPath, filePath)
+            } catch (renameError) {
+                await rm(partPath, { force: true }).catch(() => {})
+                throw renameError
+            }
+            const files = uploadFileIdentities.get(getSessionKey(data.sessionId)) ?? new Map<string, string>()
+            files.set(resolve(filePath), uploadIdentityKey(info))
+            uploadFileIdentities.set(getSessionKey(data.sessionId), files)
 
             logger.debug('File uploaded successfully:', filePath)
             return { success: true, path: filePath }

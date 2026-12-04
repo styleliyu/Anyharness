@@ -1,4 +1,5 @@
 import React from 'react';
+import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { logger } from '@/ui/logger';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
@@ -15,10 +16,11 @@ import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle
 import { readAgyConversationTitle } from '../utils/agySessionTitle';
 import { resolveAgyTurnModels } from '../utils/agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
-import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel } from '@hapi/protocol';
+import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel, type AgyExecutionMode } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 
 const AGY_PRINT_TIMEOUT = '30m';
+const AGY_STREAM_THROTTLE_MS = 100;
 
 // Bound on consecutive turns agy fails to accept (spawn error, crash, exit
 // before any transcript output). Beyond this the prompt is restored to the
@@ -30,8 +32,9 @@ export function buildAgyHeadlessArgs(opts: {
     conversationId?: string;
     model?: string;
     permissionMode: PermissionMode;
-    mode?: 'accept-edits' | 'plan';
+    mode?: AgyExecutionMode;
     effort?: AgyEffortLevel;
+    sandbox?: boolean;
 }): string[] {
     const selection = splitAgyModelSelection(opts.model);
     if (selection.effort && opts.effort && selection.effort !== opts.effort) {
@@ -49,6 +52,9 @@ export function buildAgyHeadlessArgs(opts: {
     }
     if (opts.effort && !selection.effort) {
         args.push('--effort', opts.effort);
+    }
+    if (opts.sandbox) {
+        args.push('--sandbox');
     }
     args.push('--print-timeout', AGY_PRINT_TIMEOUT);
     if (opts.permissionMode === 'always-proceed') {
@@ -376,8 +382,10 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             args = buildAgyHeadlessArgs({
                 model: sessionModel,
                 permissionMode: mode.permissionMode,
+                mode: mode.executionMode,
                 effort: (AGY_EFFORT_LEVELS as readonly unknown[]).includes(sessionEffort)
                     ? sessionEffort as AgyEffortLevel : undefined,
+                sandbox: mode.sandbox,
             });
         } catch (error) {
             if (localIds.length > 0) this.session.client.emitMessagesConsumed(localIds);
@@ -463,26 +471,91 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         const enqueueTranscript = (send: () => void | Promise<void>): void => {
             sendChain = sendChain.then(send);
         };
-        const sendPlanner = (entry: AgyTranscriptEntry) => {
-            if (typeof entry.content === 'string') lastPlannerContent = entry.content;
+        const sendPlanner = (entry: AgyTranscriptEntry, streamOpts?: { localId?: string; replace?: boolean; live?: boolean }) => {
+            if (!streamOpts?.live && typeof entry.content === 'string') lastPlannerContent = entry.content;
             enqueueTranscript(async () => {
-                // Carry the turn's model (display label) on every planner entry so
-                // the web's per-turn attribution survives model switches and
-                // default-model turns still show the actual generation model.
-                const model = await resolveModel(entry);
-                await this.session.client.sendAgySessionMessage(
-                    model ? { ...entry, model } : entry,
-                    this.conversationId ?? undefined,
-                );
+                // Live streaming frames skip the slow SQLite model lookup so tokens
+                // reach SSE within milliseconds; the settled DONE frame resolves and
+                // attaches the exact generation model in place.
+                const model = streamOpts?.live ? turnModel : await resolveModel(entry);
+                const payload = model ? { ...entry, model } : entry;
+                if (streamOpts?.localId || streamOpts?.replace || streamOpts?.live) {
+                    await this.session.client.sendAgySessionMessage(
+                        payload,
+                        this.conversationId ?? undefined,
+                        undefined,
+                        streamOpts,
+                    );
+                } else {
+                    await this.session.client.sendAgySessionMessage(
+                        payload,
+                        this.conversationId ?? undefined,
+                    );
+                }
             });
         };
-        const sendTool = (entry: AgyTranscriptEntry, toolCall: AgyToolCall) => {
-            enqueueTranscript(() => this.session.client.sendAgySessionMessage(entry, this.conversationId ?? undefined, toolCall));
+        const sendTool = (entry: AgyTranscriptEntry, toolCall: AgyToolCall, streamOpts?: { localId?: string; replace?: boolean }) => {
+            enqueueTranscript(() => {
+                if (streamOpts?.localId || streamOpts?.replace) {
+                    return this.session.client.sendAgySessionMessage(entry, this.conversationId ?? undefined, toolCall, streamOpts);
+                }
+                return this.session.client.sendAgySessionMessage(entry, this.conversationId ?? undefined, toolCall);
+            });
+        };
+        const turnStreamKey = randomUUID().slice(0, 8);
+        const stepLocalId = (stepIndex: number): string =>
+            `agy:${turnStreamKey}:step:${stepIndex}`;
+        const toolLocalId = (stepIndex: number): string =>
+            `agy:${turnStreamKey}:tool:${stepIndex}`;
+        const plannerThrottleTimers = new Map<number, ReturnType<typeof setTimeout>>();
+        const plannerLastSentAt = new Map<number, number>();
+        const plannerStreamedSteps = new Set<number>();
+        const clearPlannerTimer = (stepIndex: number) => {
+            const timer = plannerThrottleTimers.get(stepIndex);
+            if (timer) {
+                clearTimeout(timer);
+                plannerThrottleTimers.delete(stepIndex);
+            }
+        };
+        const clearAllPlannerTimers = () => {
+            for (const timer of plannerThrottleTimers.values()) clearTimeout(timer);
+            plannerThrottleTimers.clear();
+        };
+        const emitLivePlannerSnapshot = (stepIndex: number) => {
+            clearPlannerTimer(stepIndex);
+            const snap = planner.snapshot(stepIndex);
+            if (!snap) return;
+            plannerLastSentAt.set(stepIndex, Date.now());
+            plannerStreamedSteps.add(stepIndex);
+            sendPlanner(snap, { localId: stepLocalId(stepIndex), replace: true, live: true });
+        };
+        const scheduleLivePlannerSnapshot = (stepIndex: number) => {
+            const now = Date.now();
+            const lastSent = plannerLastSentAt.get(stepIndex);
+            if (lastSent === undefined || now - lastSent >= AGY_STREAM_THROTTLE_MS) {
+                emitLivePlannerSnapshot(stepIndex);
+                return;
+            }
+            if (plannerThrottleTimers.has(stepIndex)) return;
+            const remaining = Math.max(10, AGY_STREAM_THROTTLE_MS - (now - lastSent));
+            const timer = setTimeout(() => {
+                plannerThrottleTimers.delete(stepIndex);
+                emitLivePlannerSnapshot(stepIndex);
+            }, remaining);
+            timer.unref?.();
+            plannerThrottleTimers.set(stepIndex, timer);
         };
         const flushPlanner = async () => {
+            clearAllPlannerTimers();
             for (const entry of planner.flushAll()) {
                 await sendChain;
-                sendPlanner(entry);
+                const streamed = entry.step_index !== undefined && plannerStreamedSteps.has(entry.step_index);
+                sendPlanner(
+                    entry,
+                    streamed && entry.step_index !== undefined
+                        ? { localId: stepLocalId(entry.step_index), replace: true }
+                        : undefined,
+                );
             }
             await sendChain;
         };
@@ -583,7 +656,14 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     accepted = true;
                     const entry = planner.feedDelta(event.stepIndex, event.delta, event.isDone);
                     if (entry) {
-                        void sendPlanner(entry);
+                        clearPlannerTimer(event.stepIndex);
+                        const streamed = plannerStreamedSteps.has(event.stepIndex);
+                        void sendPlanner(
+                            entry,
+                            streamed ? { localId: stepLocalId(event.stepIndex), replace: true } : undefined,
+                        );
+                    } else if (event.delta) {
+                        scheduleLivePlannerSnapshot(event.stepIndex);
                     }
                     break;
                 }
@@ -591,11 +671,16 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     if (event.conversationId) {
                         adoptStreamConversationId(event.conversationId);
                     }
-                    // Only the DONE state carries the result; the ACTIVE
-                    // line is the invocation start (parameters only).
                     accepted = true;
-                    if (event.isDone) {
-                        sendTool(event.entry, event.toolCall);
+                    const localId = event.entry.step_index !== undefined && event.entry.step_index >= 0
+                        ? toolLocalId(event.entry.step_index)
+                        : undefined;
+                    if (!event.isDone) {
+                        // Emit ACTIVE immediately so mobile renders a live "running" tool card.
+                        sendTool(event.entry, event.toolCall, localId ? { localId, replace: true } : undefined);
+                    } else {
+                        // Upsert DONE onto the same localId so the running card transitions cleanly in place.
+                        sendTool(event.entry, event.toolCall, localId ? { localId, replace: true } : undefined);
                     }
                     break;
                 }
@@ -620,15 +705,23 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     // the last pending step is replaced by the result
                     // response instead of discarding it or leaving a
                     // partial ("hel" → "hello").
+                    clearAllPlannerTimers();
                     const pending = planner.flushAll();
                     if (event.status === 'SUCCESS' && event.response?.trim() && pending.length > 0) {
                         for (const entry of pending.slice(0, -1)) {
-                            void sendPlanner(entry);
+                            const streamed = entry.step_index !== undefined && plannerStreamedSteps.has(entry.step_index);
+                            void sendPlanner(entry, streamed && entry.step_index !== undefined ? { localId: stepLocalId(entry.step_index), replace: true } : undefined);
                         }
-                        void sendPlanner({ ...pending[pending.length - 1]!, content: event.response });
+                        const last = pending[pending.length - 1]!;
+                        const lastStreamed = last.step_index !== undefined && plannerStreamedSteps.has(last.step_index);
+                        void sendPlanner(
+                            { ...last, content: event.response },
+                            lastStreamed && last.step_index !== undefined ? { localId: stepLocalId(last.step_index), replace: true } : undefined,
+                        );
                     } else {
                         for (const entry of pending) {
-                            void sendPlanner(entry);
+                            const streamed = entry.step_index !== undefined && plannerStreamedSteps.has(entry.step_index);
+                            void sendPlanner(entry, streamed && entry.step_index !== undefined ? { localId: stepLocalId(entry.step_index), replace: true } : undefined);
                         }
                     }
                     accepted = true;
@@ -683,6 +776,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             else stream.writePrompt(prompt);
             await completed;
         } finally {
+            clearAllPlannerTimers();
             if (stream.onLine === handleLine) stream.onLine = null;
             if (stream.onClose === handleClose) stream.onClose = null;
             resetTurn();
