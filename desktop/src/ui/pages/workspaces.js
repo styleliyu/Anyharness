@@ -10,6 +10,7 @@ import {
     agentShortLabel,
     originLabel
 } from '../store.js';
+import { sessionDisplayStatus } from '../logic.js';
 
 const FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
 
@@ -43,7 +44,13 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
                 <span>${rows.length} 个窗口</span>
             </div>
             ${visibleRows.map(sess => {
-                const dotCls = sess.pendingCount > 0 ? 'error' : (sess.active || sess.thinking) ? 'ok' : '';
+                const status = sessionDisplayStatus({
+                    active: sess.active,
+                    thinking: sess.thinking,
+                    pendingRequestsCount: sess.pendingCount,
+                    metadata: { lifecycleState: sess.lifecycleState }
+                });
+                const dotCls = status.tone === 'warn' ? 'error' : status.tone === 'ok' ? 'ok' : '';
                 return `
                     <div class="session-item" data-session-id="${escapeHtml(sess.id)}" title="点击复制会话 ID：${escapeHtml(sess.id)}">
                         <span class="status-dot ${dotCls}" style="margin-top:5px"></span>
@@ -51,7 +58,7 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
                             <div class="session-item-title">${escapeHtml(sess.title)}</div>
                             <div class="session-item-meta">
                                 <span class="origin-tag">${escapeHtml(originLabel(sess.origin))}</span>
-                                <span>${escapeHtml(sess.pendingCount > 0 ? `待审批 ${sess.pendingCount}` : sess.thinking ? '执行中' : sess.active ? '活跃' : '未归档')}</span>
+                                <span>${escapeHtml(status.label)}</span>
                                 <span>${escapeHtml(formatRelativeTime(sess.updatedAt))}</span>
                             </div>
                         </div>
@@ -103,42 +110,51 @@ export function renderWorkspacesPage() {
     if (!visible.length && !scratchSessions.length) {
         setHtmlIfChanged(container, '<div class="empty-block">暂未发现对手机开放的工作目录；可点击右上角「重新扫描目录与会话」或「手动补充目录」。</div>');
     } else {
+        const expandedWorkspaces = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
         const cards = visible.map(ws => {
             const matchedSessions = sessionsByWsKey.get(ws.key) ?? [];
+            const runningCount = matchedSessions.filter(s => s.active && s.thinking).length;
+            const isWsExpanded = expandedWorkspaces.has(ws.key);
             const sourcePills = (ws.sources ?? []).map(src =>
                 `<span class="pill pill-muted">${escapeHtml(agentShortLabel(src))}</span>`
             ).join('') + (ws.manual ? '<span class="pill pill-terra">手动补充</span>' : '');
             const branchPill = ws.gitBranch
                 ? `<span class="pill pill-sage">${escapeHtml(ws.gitBranch)}</span>`
                 : '';
+            const countPill = runningCount > 0
+                ? `<span class="pill pill-sage">${runningCount} 运行中 · 共 ${matchedSessions.length} 窗口</span>`
+                : `<span class="pill pill-muted">${matchedSessions.length} 窗口</span>`;
 
-            const sessionsHtml = renderSessionGroups(
-                ws.key,
-                matchedSessions,
-                '该目录下暂无未归档窗口；在手机或本机打开 Agent 后会自动归组至此。'
-            );
+            const sessionsHtml = isWsExpanded
+                ? renderSessionGroups(
+                    ws.key,
+                    matchedSessions,
+                    '该目录下暂无窗口；在手机或本机打开 Agent 后会自动归组至此。'
+                )
+                : '';
 
             return `
                 <article class="ws-card">
                     <div class="ws-head">
-                        <div>
+                        <div style="cursor:pointer;flex:1;min-width:0;" data-toggle-ws="${escapeHtml(ws.key)}">
                             <div class="ws-title-line">
                                 <span class="ws-name">${escapeHtml(ws.name)}</span>
                                 ${branchPill}
+                                ${countPill}
                                 ${sourcePills}
                             </div>
                             <div class="ws-path">${escapeHtml(ws.path)}</div>
                         </div>
                         <div class="ws-controls">
+                            <button type="button" class="btn btn-secondary btn-xs" data-toggle-ws="${escapeHtml(ws.key)}">${isWsExpanded ? '收起窗口 ▴' : '展开窗口 ▾'}</button>
                             <label class="switch-label">
                                 <span>对手机开放</span>
                                 <button type="button" class="switch" role="switch" aria-checked="true" data-ws-toggle="${escapeHtml(ws.path)}" data-next-visible="false"><span class="switch-thumb"></span></button>
                             </label>
-                            <button type="button" class="btn btn-secondary btn-xs" data-open-tool="vscode" data-tool-dir="${escapeHtml(ws.path)}">VS Code</button>
                             <button type="button" class="btn btn-secondary btn-xs" data-open-tool="antigravity" data-tool-dir="${escapeHtml(ws.path)}">Antigravity</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-tool="vscode" data-tool-dir="${escapeHtml(ws.path)}">VS Code</button>
                             <button type="button" class="btn btn-secondary btn-xs" data-open-tool="terminal" data-tool-dir="${escapeHtml(ws.path)}">终端</button>
-                            <button type="button" class="btn btn-secondary btn-xs" data-copy-path="${escapeHtml(ws.path)}">复制路径</button>
-                            <button type="button" class="btn btn-secondary btn-xs" data-open-folder="${escapeHtml(ws.path)}">文件夹 ↗</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-open-folder="${escapeHtml(ws.path)}">目录 ↗</button>
                         </div>
                     </div>
                     ${sessionsHtml}

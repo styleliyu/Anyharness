@@ -915,6 +915,8 @@ export class SessionCache {
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
             copilotAgentMode?: CopilotAgentMode
+            executionMode?: string | null
+            sandbox?: boolean
         }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
@@ -996,6 +998,23 @@ export class SessionCache {
             session.copilotAgentMode = config.copilotAgentMode
             this.persistPreferredCopilotAgentMode(session, config.copilotAgentMode)
             this.markRuntimeConfigUpdated(sessionId, 'copilotAgentMode', appliedAt)
+        }
+        if ((config.executionMode !== undefined || config.sandbox !== undefined) && session.metadata) {
+            const nextMeta: Record<string, unknown> = { ...(session.metadata as Record<string, unknown>) }
+            if (config.executionMode !== undefined) {
+                nextMeta.agyExecutionMode = config.executionMode
+            }
+            if (config.sandbox !== undefined) {
+                nextMeta.agySandbox = config.sandbox
+            }
+            session.metadata = nextMeta as typeof session.metadata
+            this.store.sessions.updateSessionMetadata(
+                sessionId,
+                nextMeta as Parameters<typeof this.store.sessions.updateSessionMetadata>[1],
+                session.metadataVersion,
+                session.namespace
+            )
+            session.metadataVersion += 1
         }
 
         this.publisher.emit({ type: 'session-updated', sessionId, data: session })

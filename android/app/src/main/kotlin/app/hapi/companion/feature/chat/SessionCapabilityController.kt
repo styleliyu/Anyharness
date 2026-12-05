@@ -299,20 +299,26 @@ internal class SessionCapabilityController(
         remoteModels.value = RemoteModelCatalogState.Loading
         scope.launch {
             remoteModels.value = try {
-                val unified = runCatching { api.getSessionCapabilities(sessionId, refresh = forceRefresh) }.getOrNull()
-                val catalog = unified?.takeIf { it.success }?.capabilities
-                if (catalog != null) {
-                    val mappedModels = catalog.models.map { it.toCodexSummary() }
-                    RemoteModelCatalogState.Loaded(mappedModels, catalog)
-                } else {
-                    val response = fetchRemoteModelCatalog(flavor)
-                    val models = response.models
-                    if (response.success && models != null) {
-                        RemoteModelCatalogState.Loaded(models, catalog = null)
+                val loaded = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                    val unified = runCatching { api.getSessionCapabilities(sessionId, refresh = forceRefresh) }.getOrNull()
+                    val catalog = unified?.takeIf { it.success }?.capabilities
+                    if (catalog != null) {
+                        val mappedModels = catalog.models.map { it.toCodexSummary() }
+                        RemoteModelCatalogState.Loaded(mappedModels, catalog)
                     } else {
-                        emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error ?: unified?.error)))
-                        RemoteModelCatalogState.Failed
+                        val response = fetchRemoteModelCatalog(flavor)
+                        val models = response.models
+                        if (response.success && models != null) {
+                            RemoteModelCatalogState.Loaded(models, catalog = null)
+                        } else {
+                            emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error ?: unified?.error)))
+                            RemoteModelCatalogState.Failed
+                        }
                     }
+                }
+                loaded ?: run {
+                    emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed("拉取模型列表超时，请重试")))
+                    RemoteModelCatalogState.Failed
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation

@@ -183,7 +183,7 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   if (shouldSetEnv) {
     finalOptions.env = finalEnv;
   }
-  if (process.platform === 'win32' && options.detached) {
+  if (process.platform === 'win32' && finalOptions.windowsHide === undefined) {
     finalOptions.windowsHide = true;
   }
   return spawn(spawnCommand, spawnArgs, finalOptions);

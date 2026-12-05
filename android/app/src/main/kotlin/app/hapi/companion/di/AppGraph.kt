@@ -217,6 +217,13 @@ class AppGraph(context: Context) {
      * `POST /api/auth`) — no interceptors: there are no credentials yet.
      */
     private val pairingHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .header("User-Agent", DeviceIdentity.userAgent())
+                .header("X-Device-Model", DeviceIdentity.deviceModel())
+                .build()
+            chain.proceed(req)
+        }
         .addInterceptor(app.hapi.data.net.CleartextLanOnlyInterceptor())
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -294,6 +301,15 @@ class AppGraph(context: Context) {
     /** False until the persisted hub roster is loaded (gate the first frame). */
     val ready: StateFlow<Boolean> = mutableReady.asStateFlow()
 
+    private var keepAliveAlertsJob: Job? = null
+
+    fun resumeFromSafeMode() {
+        app.hapi.companion.feature.settings.AppDiagnosticsLog.exitSafeMode(appContext)
+        if (keepAliveAlertsJob == null || keepAliveAlertsJob?.isActive != true) {
+            startKeepAliveAndLocalAlerts()
+        }
+    }
+
     /** Idempotent-enough for the single Application.onCreate call site. */
     fun start() {
         scope.launch {
@@ -307,7 +323,9 @@ class AppGraph(context: Context) {
             // Roster is loaded: the registrar's first emission re-registers
             // every persisted hub (cheap upsert), then fresh pairings as added.
             deviceRegistrar.start()
-            startKeepAliveAndLocalAlerts()
+            if (!app.hapi.companion.feature.settings.AppDiagnosticsLog.safeModeActive.value) {
+                startKeepAliveAndLocalAlerts()
+            }
             hubRegistry.state
                 .map { it.activeHubUrl }
                 .distinctUntilChanged()
@@ -321,7 +339,16 @@ class AppGraph(context: Context) {
      * shared `GlobalSsePipe`-backed stores with zero HTTP polling.
      */
     private fun startKeepAliveAndLocalAlerts() {
-        scope.launch {
+        keepAliveAlertsJob?.cancel()
+        keepAliveAlertsJob = scope.launch(
+            kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+                app.hapi.companion.feature.settings.AppDiagnosticsLog.record(
+                    "ERROR",
+                    "KeepAliveLoop",
+                    throwable.message ?: throwable.javaClass.simpleName,
+                )
+            },
+        ) {
             var graceTimerJob: Job? = null
             activeHubGraph.collectLatest { hub ->
                 graceTimerJob?.cancel()
@@ -381,42 +408,49 @@ class AppGraph(context: Context) {
                 ) { sessions, settings, overlayTarget ->
                     Triple(sessions, settings, overlayTarget)
                 }.collect { (sessions, settings, overlayTarget) ->
-                    val alerts = localAlertEngine.onSessionsSnapshot(
-                        hubUrl = hub.hubUrl,
-                        sessions = sessions,
-                        settings = settings,
-                        isAppForeground = foreground,
-                        openChatSessionId = openChatSessionId.value,
-                    )
+                    val alerts = runCatching {
+                        localAlertEngine.onSessionsSnapshot(
+                            hubUrl = hub.hubUrl,
+                            sessions = sessions,
+                            settings = settings,
+                            isAppForeground = foreground,
+                            openChatSessionId = openChatSessionId.value,
+                        )
+                    }.getOrDefault(emptyList())
                     if (alerts.isNotEmpty()) {
                         val localized = appContext.localizedForAppLanguage(appLanguage.value)
-                        alerts.forEach { PushNotifications.showLocalAlert(localized, it) }
+                        alerts.forEach { alert ->
+                            runCatching { PushNotifications.showLocalAlert(localized, alert) }
+                        }
                     }
 
                     fun applyDecision(nowMs: Long) {
-                        val decision = keepAliveController.evaluate(
-                            mode = settings.keepAliveMode,
-                            hasPairedHub = true,
-                            sessions = sessions,
-                            hasExplicitOverlay = overlayTarget != null,
-                            nowMs = nowMs,
-                        )
-                        mutableKeepAliveDecision.value = decision
-                        hub.setBackgroundKeepAlive(decision.shouldRunForegroundService)
-                        graceTimerJob?.cancel()
-                        graceTimerJob = null
-                        if (decision.shouldRunForegroundService) {
-                            if (NotificationManagerCompat.from(appContext).areNotificationsEnabled()) {
-                                TaskWatchService.ensureKeepAlive(appContext, hub.hubUrl)
-                            }
-                            decision.remainingGraceMs?.takeIf { it > 0L }?.let { waitMs ->
-                                graceTimerJob = launch {
-                                    delay(waitMs)
-                                    applyDecision(System.currentTimeMillis())
+                        if (app.hapi.companion.feature.settings.AppDiagnosticsLog.safeModeActive.value) return
+                        runCatching {
+                            val decision = keepAliveController.evaluate(
+                                mode = settings.keepAliveMode,
+                                hasPairedHub = true,
+                                sessions = sessions,
+                                hasExplicitOverlay = overlayTarget != null,
+                                nowMs = nowMs,
+                            )
+                            mutableKeepAliveDecision.value = decision
+                            hub.setBackgroundKeepAlive(decision.shouldRunForegroundService)
+                            graceTimerJob?.cancel()
+                            graceTimerJob = null
+                            if (decision.shouldRunForegroundService) {
+                                if (NotificationManagerCompat.from(appContext).areNotificationsEnabled()) {
+                                    TaskWatchService.ensureKeepAlive(appContext, hub.hubUrl)
                                 }
+                                decision.remainingGraceMs?.takeIf { it > 0L }?.let { waitMs ->
+                                    graceTimerJob = launch {
+                                        delay(waitMs)
+                                        applyDecision(System.currentTimeMillis())
+                                    }
+                                }
+                            } else if (overlayTarget == null) {
+                                TaskWatchService.releaseKeepAlive(appContext)
                             }
-                        } else if (overlayTarget == null) {
-                            TaskWatchService.releaseKeepAlive(appContext)
                         }
                     }
 

@@ -1,9 +1,14 @@
 package app.hapi.companion.feature.home
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Home
@@ -261,6 +266,44 @@ fun HomeScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            val safeModeActive by app.hapi.companion.feature.settings.AppDiagnosticsLog.safeModeActive.collectAsState()
+            val localAppGraph = app.hapi.companion.di.LocalAppGraph.current
+            if (safeModeActive) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "安全模式：检测到连续崩溃，已暂停保活与灵动岛",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                onClick = {
+                                    val log = app.hapi.companion.feature.settings.AppDiagnosticsLog.readSavedCrashLog(homeContext)
+                                        .ifBlank { "暂无崩溃记录" }
+                                    val cm = homeContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("AnyHarness Crash Log", log))
+                                    android.widget.Toast.makeText(homeContext, "已复制崩溃日志", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Text("复制崩溃日志")
+                            }
+                            TextButton(
+                                onClick = {
+                                    localAppGraph.resumeFromSafeMode()
+                                    android.widget.Toast.makeText(homeContext, "已退出安全模式", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Text("恢复正常")
+                            }
+                        }
+                    }
+                }
+            }
             connectionChrome?.let { chrome ->
                 GlobalConnectionBanner(
                     chrome = chrome,

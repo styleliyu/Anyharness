@@ -85,6 +85,8 @@ class HubGraph(
         authEvents = authEvents,
         imageCacheDir = File(File(context.cacheDir, "hub-images"), dirNameFor(hubUrl)),
         endpointRouter = endpointRouter,
+        userAgent = DeviceIdentity.userAgent(),
+        deviceModel = DeviceIdentity.deviceModel(),
     )
 
     /** Normalized canonical origin (via [HubSession]'s own normalization). */

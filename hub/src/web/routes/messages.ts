@@ -145,7 +145,7 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -154,12 +154,28 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const body = await c.req.json().catch(() => null)
         const parsed = SendMessageRequestSchema.safeParse(body)
         if (!parsed.success) {
-            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+            return c.json({ code: 'invalid_body', error: 'Invalid body', issues: parsed.error.flatten() }, 400)
         }
 
         // Require text or attachments
         if (!parsed.data.text && (!parsed.data.attachments || parsed.data.attachments.length === 0)) {
-            return c.json({ error: 'Message requires text or attachments' }, 400)
+            return c.json({ code: 'invalid_body', error: 'Message requires text or attachments' }, 400)
+        }
+
+        if (!sessionResult.session.active) {
+            const resumed = await engine.resumeSession(sessionId, c.get('namespace'))
+            if (resumed.type === 'error') {
+                const status = resumed.code === 'no_machine_online'
+                    ? 503
+                    : resumed.code === 'access_denied'
+                        ? 403
+                        : resumed.code === 'session_not_found'
+                            ? 404
+                            : resumed.code === 'resume_unavailable'
+                                ? 409
+                                : 500
+                return c.json({ code: resumed.code, error: resumed.message }, status)
+            }
         }
 
         await engine.sendMessage(sessionId, {

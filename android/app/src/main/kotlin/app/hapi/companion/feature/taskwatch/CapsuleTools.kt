@@ -83,6 +83,7 @@ internal fun TaskSelector(
     onSelect: (String) -> Unit,
     onBack: () -> Unit,
     onCollapse: (() -> Unit)? = null,
+    onClose: (() -> Unit)? = null,
     selectedSessionId: String? = null,
     initialDirectory: Pair<String, String>? = null,
     onNew: (String, String) -> Unit,
@@ -135,15 +136,25 @@ internal fun TaskSelector(
             )
     }
 
-    val directories = buildList {
-        sessions.forEach { row -> row.metadata?.let { add((it.machineId ?: "") to it.path) } }
-        machines.forEach { machine ->
-            (machine.metadata?.workspaceRoots.orEmpty() + recent[machine.id].orEmpty() + prefs.list("dirs:${hub.hubUrl}:${machine.id}")).forEach { add(machine.id to it) }
+    val directories = remember(sessions, machines, recent) {
+        buildList {
+            sessions.forEach { row ->
+                val path = row.metadata?.path?.trim().orEmpty()
+                if (path.isNotBlank()) add((row.metadata?.machineId ?: "") to path)
+            }
+            machines.forEach { machine ->
+                (machine.metadata?.workspaceRoots.orEmpty() + recent[machine.id].orEmpty() + prefs.list("dirs:${hub.hubUrl}:${machine.id}"))
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .forEach { add(machine.id to it) }
+            }
         }
-    }.distinct()
+            .distinctBy { "${it.first}:${it.second.trimEnd('/', '\\').lowercase()}" }
+            .sortedBy { it.second.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').lowercase() }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        // Header matching five-states-v2.png panel 5: `← 切换任务     +   ⌄`
+        // Directory-only header (v0.10.0 FR-2.1)
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -152,37 +163,41 @@ internal fun TaskSelector(
                 text = "←",
                 color = Color(0xFFE2E8F0),
                 fontSize = 18.sp,
-                modifier = Modifier.clickable(onClick = { if (browseByDirectory && directory != null) directory = null else onBack() }).padding(end = 10.dp, top = 2.dp, bottom = 2.dp),
+                modifier = Modifier.clickable(onClick = { if (directory != null) directory = null else onBack() }).padding(end = 10.dp, top = 4.dp, bottom = 4.dp),
             )
             Text(
-                text = if (browseByDirectory) "工作目录" else "切换任务",
+                text = directory?.second?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')?.ifBlank { "工作目录" } ?: "工作目录",
                 color = Color(0xFFF5F8FC),
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                onClick = { browseByDirectory = !browseByDirectory },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text(if (browseByDirectory) "全部任务" else "按目录", color = AnyHarnessColors.IceBlue, fontSize = 12.sp)
-            }
             (directory ?: initialDirectory)?.let { (mId, path) ->
                 if (mId.isNotBlank() && path.isNotBlank()) {
                     Text(
                         text = "＋",
                         color = Color(0xFFE2E8F0),
                         fontSize = 18.sp,
-                        modifier = Modifier.clickable { onNew(mId, path) }.padding(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.clickable { onNew(mId, path) }.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
             onCollapse?.let { collapse ->
                 Text(
-                    text = "⌄",
+                    text = "—",
                     color = Color(0xFFD6DEE8),
                     fontSize = 18.sp,
-                    modifier = Modifier.clickable(onClick = collapse).padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                    modifier = Modifier.clickable(onClick = collapse).padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+            onClose?.let { close ->
+                Text(
+                    text = "✕",
+                    color = Color(0xFFE08C7E),
+                    fontSize = 18.sp,
+                    modifier = Modifier.clickable(onClick = close).padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
         }
@@ -201,7 +216,7 @@ internal fun TaskSelector(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (!browseByDirectory) {
+            if (false) {
                 if (allSortedSessions.isEmpty()) {
                     item { Text("暂无可切换的任务窗口", color = Color(0xFF94A3B8), fontSize = 13.sp, modifier = Modifier.padding(12.dp)) }
                 }
@@ -291,7 +306,12 @@ internal fun TaskSelector(
             } else {
                 val selected = directory
                 if (selected == null) {
-                    items(directories) { item ->
+                    items(directories, key = { "${it.first}:${it.second}" }) { item ->
+                        val dirName = item.second.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { item.second }
+                        val dirSessions = allSortedSessions.filter {
+                            it.metadata?.machineId.orEmpty() == item.first && it.metadata?.path?.trim() == item.second
+                        }
+                        val runningCount = dirSessions.count { it.active && it.thinking }
                         Surface(
                             onClick = { directory = item },
                             shape = RoundedCornerShape(12.dp),
@@ -301,16 +321,23 @@ internal fun TaskSelector(
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    item.second.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'),
+                                    dirName,
                                     color = Color(0xFFF3F6FA),
                                     fontSize = 14.sp,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (dirSessions.isNotEmpty()) {
+                                    Text(
+                                        if (runningCount > 0) "${runningCount} 运行 / ${dirSessions.size}" else "${dirSessions.size}",
+                                        color = if (runningCount > 0) AnyHarnessColors.IceBlue else Color(0xFF94A3B8),
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
                                 Text("›", color = Color(0x88FFFFFF), fontSize = 16.sp)
                             }
                         }

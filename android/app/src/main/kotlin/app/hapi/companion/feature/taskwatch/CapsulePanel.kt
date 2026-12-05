@@ -229,7 +229,16 @@ internal fun CapsulePanel(
 
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val keyboardHeight = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
-    val capHeight = minOf(screenHeight * .68f, (screenHeight - keyboardHeight - 36.dp).coerceAtLeast(210.dp))
+    val capsuleUiPrefs = remember(context) { context.getSharedPreferences("anyharness_capsule_ui", android.content.Context.MODE_PRIVATE) }
+    var heightTier by remember {
+        mutableStateOf(capsuleUiPrefs.getInt("height_tier", 0).coerceIn(0, 2))
+    }
+    val heightFraction = when (heightTier) {
+        1 -> 0.56f
+        2 -> 0.72f
+        else -> 0.42f
+    }
+    val capHeight = minOf(screenHeight * heightFraction, (screenHeight - keyboardHeight - 36.dp).coerceAtLeast(210.dp))
 
     val interaction = remember(state, model) {
         ChatInteractions(
@@ -302,7 +311,7 @@ internal fun CapsulePanel(
 
     val shape = RoundedCornerShape(if (expanded) 24.dp else 28.dp)
     val glassBrush = Brush.verticalGradient(
-        colors = listOf(Color(0xEB1A1816), Color(0xF2141311)),
+        colors = listOf(Color(0xF81A1816), Color(0xFC141311)),
     )
     val islandProseColor = Color(0xFFEFE9DD)
 
@@ -481,9 +490,13 @@ internal fun CapsulePanel(
                                     )
                                 }
                             }
+                            GlassHeaderIcon("↕") {
+                                heightTier = (heightTier + 1) % 3
+                                capsuleUiPrefs.edit().putInt("height_tier", heightTier).apply()
+                            }
                             GlassHeaderIcon("⇄") { popoverMenuOpen = false; module = "tasks" }
                             GlassHeaderIcon("↗") { onOpen() }
-                            GlassHeaderIcon("⌄") {
+                            GlassHeaderIcon("—") {
                                 if (popoverMenuOpen) popoverMenuOpen = false
                                 else if (module.isNotEmpty()) module = ""
                                 else onExpand(false)
@@ -522,6 +535,7 @@ internal fun CapsulePanel(
                                 onSelect = { id -> onSelect(id, true) },
                                 onBack = { module = "" },
                                 onCollapse = { onExpand(false) },
+                                onClose = onStop,
                                 selectedSessionId = model.sessionId,
                                 initialDirectory = detail?.metadata?.let { it.machineId.orEmpty() to it.path },
                                 onNew = { machine, path ->
@@ -882,7 +896,7 @@ internal fun CapsulePanel(
 private fun GlassHeaderIcon(symbol: String, tint: Color = Color(0xFFE6DFD3), onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(40.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,

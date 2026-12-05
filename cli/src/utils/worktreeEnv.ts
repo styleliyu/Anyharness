@@ -90,7 +90,8 @@ function runGit(args: string[], cwd: string): string | null {
         const output = execFileSync('git', args, {
             cwd,
             encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore']
+            stdio: ['ignore', 'pipe', 'ignore'],
+            windowsHide: process.platform === 'win32'
         }).trim();
         return output.length > 0 ? output : null;
     } catch {

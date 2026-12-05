@@ -1,25 +1,25 @@
-import { describe, expect, it, vi } from 'vitest'
-import { createNativeSessionTitleMetadataSync } from './nativeSessionTitle'
-import type { Metadata } from '@/api/types'
+import { describe, expect, it } from 'bun:test'
+import { normalizeNativeSessionTitle } from './nativeSessionTitle'
 
-describe('createNativeSessionTitleMetadataSync', () => {
-    it('writes summary without overwriting an intentional metadata.name', () => {
-        let metadata: Metadata = {
-            path: '/tmp',
-            host: 'localhost',
-            name: 'issue-triage-#54'
-        }
-        const client = {
-            getMetadata: () => metadata,
-            updateMetadata: vi.fn((handler: (current: Metadata) => Metadata) => {
-                metadata = handler(metadata)
-            })
-        }
+describe('normalizeNativeSessionTitle (v0.10.0 FR-1.4)', () => {
+    it('rejects bare attachment temp paths under hapi-blobs', () => {
+        expect(normalizeNativeSessionTitle('@C:\\Users\\11476\\AppData\\Local\\Temp\\hapi-blobs\\84bab01d\\shot.png')).toBeNull()
+        expect(normalizeNativeSessionTitle('@/tmp/hapi-blobs/session1/pic.jpg')).toBeNull()
+        expect(normalizeNativeSessionTitle('C:\\Users\\11476\\AppData\\Local\\Temp\\hapi-blobs\\a.png')).toBeNull()
+    })
 
-        const sync = createNativeSessionTitleMetadataSync(client)
-        sync('Native generated title')
+    it('strips leading attachment references while keeping real user text', () => {
+        expect(
+            normalizeNativeSessionTitle('@C:\\Users\\11476\\AppData\\Local\\Temp\\hapi-blobs\\s1\\shot.png   修复模型切换卡死')
+        ).toBe('修复模型切换卡死')
+    })
 
-        expect(metadata.name).toBe('issue-triage-#54')
-        expect(metadata.summary?.text).toBe('Native generated title')
+    it('keeps rejecting default placeholders and truncates overly long titles', () => {
+        expect(normalizeNativeSessionTitle('Untitled')).toBeNull()
+        expect(normalizeNativeSessionTitle('New Session')).toBeNull()
+        const longTitle = 'A'.repeat(80)
+        const normalized = normalizeNativeSessionTitle(longTitle)
+        expect(normalized?.length).toBe(60)
+        expect(normalized?.endsWith('…')).toBe(true)
     })
 })

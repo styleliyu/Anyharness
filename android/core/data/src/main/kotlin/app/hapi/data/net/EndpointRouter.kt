@@ -181,7 +181,7 @@ class EndpointRouter(
 
     companion object {
         const val LAN_PROBE_TIMEOUT_MS: Long = 600L
-        const val PUBLIC_PROBE_TIMEOUT_MS: Long = 2_500L
+        const val PUBLIC_PROBE_TIMEOUT_MS: Long = 5_000L
 
         fun defaultProbe(): suspend (String, Long) -> EndpointProbeResult = { origin, timeoutMs ->
             withContext(Dispatchers.IO) {

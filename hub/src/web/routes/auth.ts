@@ -9,7 +9,9 @@ import type { WebAppEnv } from '../middleware/auth'
 import type { Store } from '../../store'
 import { AuthFailureRateLimiter } from '../rateLimit'
 
-function extractDeviceModel(headers: { deviceModel?: string; userAgent?: string }, bodyModel?: unknown): string | null {
+const IGNORED_UA_PREFIX_RE = /^(okhttp|curl|dart|undici|node|bun|axios|got|python-requests)\b/i
+
+export function extractDeviceModel(headers: { deviceModel?: string; userAgent?: string }, bodyModel?: unknown): string | null {
     if (typeof bodyModel === 'string' && bodyModel.trim()) {
         return bodyModel.trim().slice(0, 80)
     }
@@ -17,12 +19,16 @@ function extractDeviceModel(headers: { deviceModel?: string; userAgent?: string 
         return headers.deviceModel.trim().slice(0, 80)
     }
     const ua = headers.userAgent?.trim()
-    if (!ua) return null
+    if (!ua || IGNORED_UA_PREFIX_RE.test(ua)) return null
     const androidMatch = ua.match(/Android\s+[\d.]+;\s*([^;)]+)/i)
     if (androidMatch?.[1]?.trim()) {
         return androidMatch[1].trim().slice(0, 80)
     }
-    return ua.slice(0, 80)
+    const customAppMatch = ua.match(/^AnyHarness-Android\/[^\s]+\s*\(([^)]+)\)/i)
+    if (customAppMatch?.[1]?.trim()) {
+        return customAppMatch[1].trim().slice(0, 80)
+    }
+    return null
 }
 
 export function createAuthRoutes(

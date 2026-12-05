@@ -3,6 +3,9 @@ package app.hapi.companion.feature.settings
 import android.content.Context
 import android.os.Build
 import app.hapi.companion.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -16,6 +19,13 @@ object AppDiagnosticsLog {
     private const val MAX_ENTRIES = 200
     private const val CRASH_FILE_NAME = "anyharness_diagnostics_crash.log"
     private const val MAX_CRASH_FILE_BYTES = 64 * 1024
+    private const val CRASH_LOOP_PREFS = "anyharness_crash_loop_guard"
+    private const val KEY_CRASH_TIMESTAMPS = "crash_timestamps_csv"
+    private const val CRASH_LOOP_WINDOW_MS = 60_000L
+    private const val CRASH_LOOP_THRESHOLD = 2
+
+    private val mutableSafeModeActive = MutableStateFlow(false)
+    val safeModeActive: StateFlow<Boolean> = mutableSafeModeActive.asStateFlow()
 
     private val JWT_RE = Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")
     private val BEARER_RE = Regex("Bearer\\s+[A-Za-z0-9._~+/-]+=*", RegexOption.IGNORE_CASE)
@@ -57,6 +67,36 @@ object AppDiagnosticsLog {
         synchronized(lock) { ring.clear() }
     }
 
+    fun evaluateSafeModeOnLaunch(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(CRASH_LOOP_PREFS, Context.MODE_PRIVATE)
+        val recent = parseRecentTimestamps(prefs.getString(KEY_CRASH_TIMESTAMPS, null), nowMs)
+        val trigger = recent.size >= CRASH_LOOP_THRESHOLD
+        mutableSafeModeActive.value = trigger
+        if (trigger) {
+            record("WARN", "SafeMode", "Detected ${recent.size} crashes within 60s; entering Safe Mode")
+        }
+        return trigger
+    }
+
+    fun exitSafeMode(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(CRASH_LOOP_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().remove(KEY_CRASH_TIMESTAMPS).apply()
+        mutableSafeModeActive.value = false
+    }
+
+    internal fun recordCrashTimestamp(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val prefs = context.applicationContext.getSharedPreferences(CRASH_LOOP_PREFS, Context.MODE_PRIVATE)
+        val recent = parseRecentTimestamps(prefs.getString(KEY_CRASH_TIMESTAMPS, null), nowMs) + nowMs
+        prefs.edit().putString(KEY_CRASH_TIMESTAMPS, recent.takeLast(5).joinToString(",")).commit()
+    }
+
+    internal fun parseRecentTimestamps(raw: String?, nowMs: Long): List<Long> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split(',')
+            .mapNotNull { it.trim().toLongOrNull() }
+            .filter { ts -> ts in (nowMs - CRASH_LOOP_WINDOW_MS)..nowMs }
+    }
+
     fun installCrashHandler(context: Context) {
         if (crashHandlerInstalled) return
         crashHandlerInstalled = true
@@ -64,9 +104,11 @@ object AppDiagnosticsLog {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
+                val nowMs = System.currentTimeMillis()
+                recordCrashTimestamp(appContext, nowMs)
                 val trace = redactSecrets(throwable.stackTraceToString())
                 record("CRASH", thread.name, trace)
-                appendCrashFile(appContext, "[${formatTs(System.currentTimeMillis())}] CRASH/${thread.name}\n$trace\n\n")
+                appendCrashFile(appContext, "[${formatTs(nowMs)}] CRASH/${thread.name}\n$trace\n\n")
             }
             previous?.uncaughtException(thread, throwable)
         }

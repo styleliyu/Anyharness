@@ -99,8 +99,9 @@ internal fun SessionConfigSheetContent(
     section: ConfigSheetSection = ConfigSheetSection.ALL,
 ) {
     var modelQuery by rememberSaveable(config.flavor) { mutableStateOf("") }
+    var pendingDangerousMode by remember { mutableStateOf<PermissionMode?>(null) }
     val preferences = LocalContext.current.getSharedPreferences("model-picker", Context.MODE_PRIVATE)
-    var favorites by remember(config.flavor) { mutableStateOf(preferences.getStringSet("favorites:${config.flavor}", emptySet())!!.toSet()) }
+    var favorites by remember(config.flavor) { mutableStateOf(preferences.getStringSet("favorites:${config.flavor}", emptySet()).orEmpty().toSet()) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -135,13 +136,42 @@ internal fun SessionConfigSheetContent(
         if (section != ConfigSheetSection.MODEL && config.permissionModes.isNotEmpty() && !permissionSwitchWithheld) {
             SectionTitle(stringResource(R.string.chat_config_permission_mode))
             config.permissionModes.forEach { mode ->
+                val localizedLabel = when (mode.wireId) {
+                    "default" -> "逐条确认"
+                    "always-proceed", "yolo" -> "自动执行（跳过审批）"
+                    "acceptEdits", "accept-edits" -> "自动接受编辑"
+                    "plan" -> "仅规划"
+                    else -> mode.label
+                }
                 OptionRow(
-                    label = mode.label,
+                    label = localizedLabel,
                     selected = mode.wireId == (config.permissionMode ?: "default"),
                     tone = mode.tone,
-                    onClick = { onSetPermissionMode(mode) },
+                    onClick = {
+                        if (mode.wireId == "always-proceed" || mode.wireId == "yolo") {
+                            pendingDangerousMode = mode
+                        } else {
+                            onSetPermissionMode(mode)
+                        }
+                    },
                 )
             }
+        }
+        pendingDangerousMode?.let { dangerousMode ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { pendingDangerousMode = null },
+                title = { Text("确认开启自动执行？") },
+                text = { Text("开启后，Agent 将不再逐条请求审批，直接执行终端命令和文件修改。建议仅在可信工作目录中开启。") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onSetPermissionMode(dangerousMode)
+                        pendingDangerousMode = null
+                    }) { Text("确认开启") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDangerousMode = null }) { Text("取消") }
+                },
+            )
         }
 
         val modelOptions = config.modelOptions
@@ -169,13 +199,13 @@ internal fun SessionConfigSheetContent(
             } else {
                 val currentModel = normalizedCurrentModel(config)
                 OutlinedTextField(modelQuery, { modelQuery = it }, label = { Text("搜索模型或服务商") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                onRefreshModels?.let { refresh -> TextButton(enabled = !config.changeDisabled, onClick = refresh) { Text("刷新当前目录") } }
+                onRefreshModels?.let { refresh -> TextButton(enabled = !config.changeDisabled, onClick = refresh) { Text("刷新模型列表") } }
                 val visible = modelOptions.filter { it.label.contains(modelQuery, true) || it.value?.contains(modelQuery, true) == true }
                 val groups = visible.sortedByDescending { it.value in favorites }.groupBy { option ->
-                    if (option.value in favorites) "常用模型" else if (config.flavor == "pi") option.value?.substringBefore('/') ?: "模型" else "模型"
+                    if (option.value in favorites) "常用模型" else if (config.flavor == "pi") option.value?.substringBefore('/') ?: "" else ""
                 }
                 for ((name, options) in groups) {
-                    SectionTitle(name)
+                    if (name.isNotBlank()) SectionTitle(name)
                     for (option in options) Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) { OptionRow(label = option.label, selected = option.value == currentModel,
                             onClick = { onSetModel(option.value) }, enabled = !config.changeDisabled) }
@@ -206,8 +236,14 @@ internal fun SessionConfigSheetContent(
             SectionTitle("执行模式")
             config.executionModes.forEach { option ->
                 val modeId = option.value ?: return@forEach
+                val localizedMode = when (modeId.lowercase()) {
+                    "accept-edits" -> "自动接受编辑"
+                    "auto" -> "全自动"
+                    "plan" -> "仅规划"
+                    else -> option.label
+                }
                 OptionRow(
-                    label = option.label,
+                    label = localizedMode,
                     selected = modeId == config.executionMode,
                     onClick = { onSetExecutionMode(modeId) },
                     enabled = !config.changeDisabled,
@@ -216,7 +252,7 @@ internal fun SessionConfigSheetContent(
         }
 
         if (section != ConfigSheetSection.MODEL && config.sandboxSupported && onSetSandbox != null) {
-            SectionTitle("安全沙箱 (--sandbox)")
+            SectionTitle("安全沙箱")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -249,7 +285,7 @@ internal fun SessionConfigSheetContent(
                     )
                     if (!auth.ok && auth.supportsDeviceAuth && onStartCodexDeviceAuth != null) {
                         TextButton(enabled = !config.changeDisabled, onClick = onStartCodexDeviceAuth) {
-                            Text("启动 Codex 设备码登录 (--device-auth)")
+                            Text("启动 Codex 设备码登录")
                         }
                     }
                 }

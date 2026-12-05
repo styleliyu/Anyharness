@@ -8,6 +8,7 @@ import {
     showToast,
     agentShortLabel
 } from '../store.js';
+import { healthSummary } from '../logic.js';
 
 export function syncAgentMenuState() {
     for (const menu of document.querySelectorAll('.popover-menu[data-agent-menu]')) {
@@ -17,9 +18,8 @@ export function syncAgentMenuState() {
 
 export function syncHealthStripState() {
     const diagItems = state.diagnostics?.items ?? [];
-    const okCount = diagItems.filter(i => i.ok).length;
-    const allOk = diagItems.length > 0 && okCount === diagItems.length;
-    const expanded = state.healthExpanded === null ? !allOk : state.healthExpanded;
+    const summary = healthSummary(diagItems);
+    const expanded = state.healthExpanded === null ? !summary.allOk : state.healthExpanded;
     setTextIfChanged($('health-toggle-label'), expanded ? '收起详情' : '展开详情');
     $('health-strip-toggle').setAttribute('aria-expanded', String(expanded));
     $('health-strip-body').classList.toggle('hidden', !expanded);
@@ -32,14 +32,12 @@ export function syncCompatState() {
 
 export function renderAgentsPage() {
     const diagItems = state.diagnostics?.items ?? [];
-    const okCount = diagItems.filter(i => i.ok).length;
-    const allOk = diagItems.length > 0 && okCount === diagItems.length;
-    const hasError = diagItems.some(i => i.level === 'error');
+    const summary = healthSummary(diagItems);
 
-    $('health-overall-dot').className = `status-dot ${allOk ? 'ok' : hasError ? 'error' : 'warn'}`;
+    $('health-overall-dot').className = `status-dot ${summary.level}`;
     setTextIfChanged($('health-overall-text'), diagItems.length
-        ? (allOk ? `五维环境自检 · ${okCount}/${diagItems.length} 项全部正常` : `五维环境自检 · ${okCount}/${diagItems.length} 项正常，点击排查异常`)
-        : '五维环境自检 · 检测中…');
+        ? (summary.allOk ? `环境自检 · ${summary.okCount}/${summary.total} 项正常` : `环境自检 · ${summary.okCount}/${summary.total} 项正常，存在需关注项`)
+        : '环境自检 · 检测中…');
     syncHealthStripState();
     setHtmlIfChanged($('health-strip-body'), diagItems.map(item => `
         <div class="diag-row">
@@ -84,10 +82,10 @@ export function renderAgentsPage() {
                 </div>
                 <div class="btn-row">
                     <span class="pill ${agent.found ? 'pill-sage' : 'pill-terra'}">${agent.found ? '已就绪' : '未发现'}</span>
-                    <span class="pill ${agent.credentialsReady ? 'pill-sage' : 'pill-muted'}">${agent.credentialsReady ? '本机凭据就绪' : '未检测到凭据'}</span>
+                    <span class="pill ${agent.credentialsReady ? 'pill-sage' : 'pill-muted'}">${agent.credentialsReady ? '已登录' : '未登录'}</span>
                 </div>
                 <div class="agent-meta-list">
-                    <div>探测来源：${escapeHtml(agent.source || '未定位到可执行文件')}</div>
+                    <div>状态：${agent.found ? '可直接运行' : '未定位到程序'}</div>
                     <div>已关联：${wsCount} 个目录 · ${sessCount} 个活跃/本地窗口</div>
                 </div>
                 <div class="agent-path-line" title="${escapeHtml(agent.executable || '')}">${escapeHtml(agent.executable || '点击右上角 ⋯ 手动选择程序')}</div>

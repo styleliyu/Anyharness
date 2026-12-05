@@ -7,36 +7,45 @@ const { AGENTS } = require('../config.cjs');
 
 const ALLOWED_DEV_TOOLS = new Set(['vscode', 'antigravity', 'terminal']);
 
-function spawnDetached(command, args, cwd) {
+function spawnDetached(command, args, cwd, options = {}) {
+    const windowsHide = options.windowsHide !== undefined ? Boolean(options.windowsHide) : true;
     return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (fn, value) => {
+            if (settled) return;
+            settled = true;
+            fn(value);
+        };
         try {
             const child = spawn(command, args, {
                 cwd,
                 detached: true,
                 stdio: 'ignore',
-                windowsHide: false
+                windowsHide
             });
-            child.once('error', reject);
-            child.unref();
-            resolve();
+            child.once('error', (error) => finish(reject, error));
+            child.once('spawn', () => {
+                try { child.unref(); } catch { /* ignore */ }
+                finish(resolve, undefined);
+            });
         } catch (error) {
-            reject(error);
+            finish(reject, error);
         }
     });
 }
 
-async function openDirectoryInTool(directory, tool, controller) {
+async function openDirectoryInTool(directory, tool, controller, spawnFn = spawnDetached) {
     if (!ALLOWED_DEV_TOOLS.has(tool)) {
         throw new Error('不支持的外部工具类型');
     }
     const localAppData = process.env.LOCALAPPDATA || '';
     const candidates = [];
+    const showWindow = tool === 'terminal';
     if (tool === 'vscode') {
         if (localAppData) {
             const guiExe = path.join(localAppData, 'Programs', 'Microsoft VS Code', 'Code.exe');
             if (fs.existsSync(guiExe)) candidates.push([guiExe, [directory]]);
         }
-        candidates.push(['code.cmd', [directory]]);
         candidates.push(['code', [directory]]);
     } else if (tool === 'antigravity') {
         const configuredAgy = controller?.config?.agents?.agy?.executable;
@@ -44,17 +53,16 @@ async function openDirectoryInTool(directory, tool, controller) {
             const agyGui = path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe');
             if (fs.existsSync(agyGui)) candidates.push([agyGui, [directory]]);
         }
-        if (configuredAgy && fs.existsSync(configuredAgy)) {
+        if (configuredAgy && fs.existsSync(configuredAgy) && !/\.cmd$/i.test(configuredAgy)) {
             candidates.push([configuredAgy, [directory]]);
         }
         candidates.push(['antigravity', [directory]]);
-        candidates.push(['agy', [directory]]);
     } else if (tool === 'terminal') {
         if (process.platform === 'win32') {
             candidates.push(['wt.exe', ['-d', directory]]);
             candidates.push(['pwsh.exe', ['-NoExit', '-WorkingDirectory', directory]]);
-            candidates.push(['powershell.exe', ['-NoExit']]);
-            candidates.push(['cmd.exe', ['/k']]);
+            candidates.push(['powershell.exe', ['-NoExit', '-Command', `Set-Location -LiteralPath '${directory.replace(/'/g, "''")}'`]]);
+            candidates.push(['cmd.exe', ['/k', 'cd', '/d', directory]]);
         } else {
             candidates.push(['x-terminal-emulator', []]);
         }
@@ -63,7 +71,7 @@ async function openDirectoryInTool(directory, tool, controller) {
     let lastError = null;
     for (const [cmd, args] of candidates) {
         try {
-            await spawnDetached(cmd, args, directory);
+            await spawnFn(cmd, args, directory, { windowsHide: !showWindow });
             return { opened: directory, tool, command: cmd };
         } catch (error) {
             lastError = error;

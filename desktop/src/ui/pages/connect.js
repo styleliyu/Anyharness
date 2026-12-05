@@ -8,6 +8,12 @@ import {
     showToast,
     formatRelativeTime
 } from '../store.js';
+import {
+    getActiveDevices,
+    pairingMode,
+    deviceDisplayName,
+    sanitizeDeviceModel
+} from '../logic.js';
 
 function channelDisplayName(channel) {
     switch (channel) {
@@ -22,6 +28,11 @@ function channelDisplayName(channel) {
 export function updateQrCountdownText(refreshPairing) {
     const badge = $('qr-countdown');
     if (!badge) return;
+    if (pairingMode(state.devices, state.showPairingQr) === 'paired') {
+        badge.textContent = '已配对';
+        badge.className = 'pill pill-sage';
+        return;
+    }
     if (!state.pairing?.expiresAt) {
         badge.textContent = state.snapshot?.phase === 'running' ? '等待入口' : '未运行';
         badge.className = 'pill pill-muted';
@@ -47,7 +58,7 @@ export function renderConnectPage(refreshPairing) {
     $('metric-hub-dot').className = `status-dot ${hubOk ? 'ok' : snap.phase === 'starting' ? 'warn' : 'error'}`;
     $('metric-hub-val').textContent = hubOk ? '在线常驻' : snap.phase === 'starting' ? '启动中' : '已停止';
     $('metric-hub-sub').textContent = hubOk
-        ? `${snap.config?.lanEnabled !== false ? '0.0.0.0' : '127.0.0.1'}:${snap.port}${snap.hubPid ? ` · PID ${snap.hubPid}` : ''}`
+        ? '本机服务运行正常'
         : (snap.error || '点击左下角「启动服务」上线');
 
     const openDirCount = snap.config?.workspaceRoots?.length ?? 0;
@@ -90,16 +101,25 @@ export function renderConnectPage(refreshPairing) {
         ? channelBits.join(' · ')
         : '可在设置中切换公网通道或局域网直连';
 
+    const activeDevices = getActiveDevices(state.devices);
+    const mode = pairingMode(state.devices, state.showPairingQr);
+    const isPairedCollapsed = mode === 'paired';
+
     const qrImg = $('qr-img');
     const qrPlaceholder = $('qr-placeholder');
     const displayEndpoint = hasPublic && hasLan
-        ? `公网：${snap.publicUrl}\n局域网：${snap.lanUrl}`
-        : (snap.publicUrl || snap.lanUrl || '服务运行且网络入口就绪后显示');
+        ? `局域网：${snap.lanUrl}\n公网：${snap.publicUrl}`
+        : (snap.lanUrl || snap.publicUrl || '服务运行且网络入口就绪后显示');
     $('pairing-url-text').textContent = displayEndpoint;
     $('copy-url-btn').disabled = !anyReady;
     $('qr-refresh-btn').disabled = snap.phase !== 'running' || !anyReady;
+    $('qr-refresh-btn').textContent = isPairedCollapsed ? '添加新手机' : '刷新二维码';
 
-    if (state.pairing?.qrDataUrl) {
+    if (isPairedCollapsed) {
+        qrImg.classList.add('hidden');
+        qrPlaceholder.classList.remove('hidden');
+        setTextIfChanged(qrPlaceholder, `已配对 ${activeDevices.length} 台手机（二维码已自动停用）\n点击下方「添加新手机」可展开新配对码`);
+    } else if (state.pairing?.qrDataUrl) {
         if (qrImg.dataset.lastSrc !== state.pairing.qrDataUrl) {
             qrImg.src = state.pairing.qrDataUrl;
             qrImg.dataset.lastSrc = state.pairing.qrDataUrl;
@@ -115,14 +135,14 @@ export function renderConnectPage(refreshPairing) {
     }
     updateQrCountdownText(refreshPairing);
 
-    const activeDevices = (state.devices ?? []).filter(d => !d.revoked_at);
-    $('revoke-all-btn').classList.toggle('hidden', activeDevices.length <= 1);
+    $('revoke-all-btn').classList.toggle('hidden', activeDevices.length < 1);
     const listEl = $('device-list');
     const devicesHtml = !activeDevices.length
         ? '<div class="empty-block">暂无已配对手机，扫码即可完成授权。</div>'
         : activeDevices.map(dev => {
-            const label = dev.name || dev.label || `手机 ${String(dev.id).slice(0, 7)}`;
-            const model = dev.device_model ? ` · ${dev.device_model}` : '';
+            const label = deviceDisplayName(dev);
+            const cleanModel = sanitizeDeviceModel(dev.device_model);
+            const model = cleanModel && cleanModel !== label ? `${cleanModel} · ` : '';
             const online = Boolean(dev.online);
             const ts = dev.last_used_at || dev.created_at;
             const seen = ts ? `最近活跃 ${formatRelativeTime(Number(ts))}` : '已授权';
@@ -138,7 +158,7 @@ export function renderConnectPage(refreshPairing) {
                             }
                             <span class="pill ${online ? 'pill-sage' : 'pill-muted'}">${online ? '在线' : '离线'}</span>
                         </div>
-                        <div class="device-meta">${escapeHtml(String(dev.id).slice(0, 12))}…${escapeHtml(model)} · ${escapeHtml(seen)}</div>
+                        <div class="device-meta">${escapeHtml(model)}${escapeHtml(seen)}</div>
                     </div>
                     <div class="device-actions">
                         ${isRenaming
@@ -161,7 +181,10 @@ export function bindConnectEvents({ switchPage, refreshAll, refreshPairing }) {
         await refreshAll();
         showToast('状态与双通道延迟已刷新');
     });
-    $('qr-refresh-btn').addEventListener('click', () => refreshPairing(true));
+    $('qr-refresh-btn').addEventListener('click', () => {
+        state.showPairingQr = true;
+        void refreshPairing(true);
+    });
     $('copy-url-btn').addEventListener('click', async () => {
         const target = state.snapshot?.publicUrl || state.snapshot?.lanUrl;
         if (!target) return;
@@ -173,9 +196,13 @@ export function bindConnectEvents({ switchPage, refreshAll, refreshPairing }) {
         }
     });
     $('revoke-all-btn').addEventListener('click', async () => {
+        if (!window.confirm('确认撤销全部已配对手机的访问权限？撤销后所有手机需要重新扫码配对。')) {
+            return;
+        }
         try {
             const res = await api['revoke-devices']();
             if (res?.cancelled) return;
+            state.showPairingQr = false;
             showToast('已撤销全部手机授权');
             await refreshAll();
         } catch (error) {

@@ -42,7 +42,7 @@
                 <button type="button" class="nav-item" data-page="workspaces">
                     <span class="nav-index">02</span>
                     <svg class="ico" viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l2 2.2H18.5a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V6.5z"/></svg>
-                    <span class="nav-label">工作目录与窗口</span>
+                    <span class="nav-label" style="white-space:nowrap">工作目录</span>
                     <span class="nav-badge" id="nav-ws-count">0</span>
                 </button>
                 <button type="button" class="nav-item" data-page="agents">
@@ -83,7 +83,6 @@
             <section class="page active" id="page-connect">
                 <header class="page-head">
                     <div>
-                        <div class="eyebrow">01 · CONNECT &amp; DEVICES</div>
                         <h1 class="serif-title">连接与手机设备<span class="dot">.</span></h1>
                     </div>
                     <div class="head-actions">
@@ -94,7 +93,7 @@
                 <div class="metrics-grid">
                     <article class="metric-card">
                         <div class="metric-top">
-                            <span class="metric-kicker">核心服务 · HUB</span>
+                            <span class="metric-kicker">核心服务</span>
                             <span class="status-dot" id="metric-hub-dot"></span>
                         </div>
                         <div class="metric-val" id="metric-hub-val">准备中</div>
@@ -125,12 +124,11 @@
                     <article class="card pairing-card">
                         <div class="card-head">
                             <div>
-                                <div class="eyebrow-sm">PAIRING</div>
                                 <h2 class="card-title">Android 扫码配对</h2>
                             </div>
                             <span class="pill pill-muted" id="qr-countdown">等待入口就绪</span>
                         </div>
-                        <p class="card-desc">打开手机端 AnyHarness 扫描下方一次性配对码，绑定本机工作台；电脑始终保留真实执行与代码提交主权。</p>
+                        <p class="card-desc">打开手机端 AnyHarness 扫码绑定本机工作台。</p>
                         <div class="qr-stage">
                             <div class="qr-frame" id="qr-frame">
                                 <img id="qr-img" alt="配对二维码" class="hidden">
@@ -143,7 +141,7 @@
                                     <button type="button" class="btn btn-primary" id="qr-refresh-btn">刷新二维码</button>
                                     <button type="button" class="btn btn-secondary" id="copy-url-btn">复制地址</button>
                                 </div>
-                                <div class="tiny-note">一次性配对码 110 秒后自动轮换，绝不写入本地运行日志。</div>
+                                <div class="tiny-note">一次性配对码 110 秒后自动刷新。</div>
                             </div>
                         </div>
                     </article>
@@ -151,7 +149,6 @@
                     <article class="card devices-card">
                         <div class="card-head">
                             <div>
-                                <div class="eyebrow-sm">AUTHORIZED PHONES</div>
                                 <h2 class="card-title">已授权手机设备</h2>
                             </div>
                             <button type="button" class="btn btn-ghost-danger hidden" id="revoke-all-btn">全部撤销</button>
@@ -167,16 +164,15 @@
             <section class="page" id="page-workspaces">
                 <header class="page-head">
                     <div>
-                        <div class="eyebrow">02 · WORKSPACES &amp; SESSIONS</div>
-                        <h1 class="serif-title">工作目录与窗口<span class="dot">.</span></h1>
+                        <h1 class="serif-title">工作目录<span class="dot">.</span></h1>
                     </div>
                     <div class="head-actions">
-                        <button type="button" class="btn btn-secondary" id="ws-rescan-btn">重新扫描目录与会话</button>
-                        <button type="button" class="btn btn-primary" id="ws-add-manual-btn">手动补充目录</button>
+                        <button type="button" class="btn btn-secondary" id="ws-rescan-btn">重新扫描</button>
+                        <button type="button" class="btn btn-primary" id="ws-add-manual-btn">添加目录</button>
                     </div>
                 </header>
 
-                <p class="page-lead">已基于本机安装的 Antigravity、Codex、DeepSeek Harness 自动提取并去重工作目录（默认对手机开放），同一目录下按所属 Agent 分组呈现本地独立 CLI/桌面 GUI 会话与手机发起窗口。</p>
+                <p class="page-lead">点击目录可展开或收起窗口列表，右侧开关控制是否对手机开放。</p>
 
                 <div class="workspace-tree" id="workspace-tree">
                     <div class="empty-block">正在聚合本机工作目录与会话…</div>
@@ -192,20 +188,19 @@
             <section class="page" id="page-agents">
                 <header class="page-head">
                     <div>
-                        <div class="eyebrow">03 · AGENT RUNTIME</div>
                         <h1 class="serif-title">Agent 环境<span class="dot">.</span></h1>
                     </div>
                     <div class="head-actions">
-                        <button type="button" class="btn btn-secondary" id="agents-redetect-btn">重新探测本机 CLI</button>
+                        <button type="button" class="btn btn-secondary" id="agents-redetect-btn">重新探测</button>
                     </div>
                 </header>
 
-                <!-- Collapsible 5D Health Strip (Default Collapsed when 5/5 OK) -->
+                <!-- Collapsible Health Strip -->
                 <div class="health-strip" id="health-strip">
                     <button type="button" class="health-strip-bar" id="health-strip-toggle" aria-expanded="false">
                         <span class="health-strip-left">
                             <span class="status-dot" id="health-overall-dot"></span>
-                            <span class="health-strip-title" id="health-overall-text">五维环境自检 · 检测中…</span>
+                            <span class="health-strip-title" id="health-overall-text">环境自检 · 检测中…</span>
                         </span>
                         <span class="health-strip-right">
                             <span id="health-toggle-label">展开详情</span>
@@ -231,22 +226,20 @@
             <section class="page" id="page-settings">
                 <header class="page-head">
                     <div>
-                        <div class="eyebrow">04 · PREFERENCES &amp; REMOTE</div>
                         <h1 class="serif-title">设置<span class="dot">.</span></h1>
                     </div>
                 </header>
 
                 <div class="settings-stack">
-                    <!-- 1. Multi-Channel Zero-Config Network Ingress -->
+                    <!-- 1. Network Ingress -->
                     <article class="card setting-card">
                         <div class="card-head">
                             <div>
-                                <div class="eyebrow-sm">NETWORK INGRESS</div>
-                                <h2 class="card-title">多人零配置网络接入</h2>
+                                <h2 class="card-title">网络连接</h2>
                             </div>
                             <span class="pill" id="settings-probe-pill">未探测</span>
                         </div>
-                        <p class="card-desc">默认开箱即启用「同 Wi-Fi 局域网直连 + 内置公网中继」双通道，二维码同时携带双地址，手机自动竞速择优并在切网时无感切换。</p>
+                        <p class="card-desc">默认优先同 Wi-Fi 局域网直连，离开局域网自动切换公网通道。</p>
 
                         <div class="pref-list" style="margin-bottom: 12px;">
                             <div class="pref-row">
@@ -320,7 +313,6 @@
 
                     <!-- 2. Connection & Startup Toggles -->
                     <article class="card setting-card">
-                        <div class="eyebrow-sm">SERVICE &amp; STARTUP</div>
                         <h2 class="card-title">连接策略与系统自启</h2>
                         <div class="pref-list">
                             <div class="pref-row">
@@ -370,7 +362,6 @@
 
                     <!-- 3. Appearance -->
                     <article class="card setting-card">
-                        <div class="eyebrow-sm">APPEARANCE</div>
                         <h2 class="card-title">桌面外观主题</h2>
                         <div class="pref-row no-border">
                             <div>
@@ -386,7 +377,6 @@
 
                     <!-- 4. Hidden Workspaces Recovery -->
                     <article class="card setting-card">
-                        <div class="eyebrow-sm">HIDDEN WORKSPACES</div>
                         <h2 class="card-title">已隐藏的工作目录</h2>
                         <p class="card-desc">以下目录已从手机端隐藏，自动扫描不会重新将其开放；可随时一键恢复。</p>
                         <div class="hidden-list" id="settings-hidden-list">
@@ -396,8 +386,7 @@
 
                     <!-- 5. Logs, OTA Update & Local Maintenance -->
                     <article class="card setting-card">
-                        <div class="eyebrow-sm">DIAGNOSTICS &amp; UPDATES</div>
-                        <h2 class="card-title">脱敏日志、Android OTA 更新与数据维护</h2>
+                        <h2 class="card-title">诊断、日志与手机安装包</h2>
                         <div id="ota-update-box" style="margin-bottom: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; display: flex; gap: 14px; align-items: center;">
                             <div id="ota-qr-wrap" class="hidden" style="flex-shrink: 0;">
                                 <img id="ota-qr-img" alt="Android OTA 更新二维码" style="width: 112px; height: 112px; border-radius: 8px; display: block;">
@@ -452,7 +441,6 @@
         <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="agent-modal-title">
             <div class="modal-head">
                 <div>
-                    <div class="eyebrow-sm">CLI OVERRIDE</div>
                     <h3 class="card-title" id="agent-modal-title">高级启动配置</h3>
                 </div>
                 <button type="button" class="icon-btn" id="agent-modal-close" aria-label="关闭">

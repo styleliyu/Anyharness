@@ -8,7 +8,7 @@ export function requireSyncEngine(
 ): SyncEngine | Response {
     const engine = getSyncEngine()
     if (!engine) {
-        return c.json({ error: 'Not connected' }, 503)
+        return c.json({ code: 'hub_not_connected', error: 'Not connected' }, 503)
     }
     return engine
 }
@@ -23,8 +23,9 @@ export function requireSession(
     const access = engine.resolveSessionAccess(sessionId, namespace)
     if (!access.ok) {
         const status = access.reason === 'access-denied' ? 403 : 404
+        const code = access.reason === 'access-denied' ? 'session_access_denied' : 'session_not_found'
         const error = access.reason === 'access-denied' ? 'Session access denied' : 'Session not found'
-        return c.json({ error }, status)
+        return c.json({ code, error }, status)
     }
     if (options?.requireActive && !access.session.active) {
         // `code` lets the web client discriminate the inactive-session 409 from
@@ -43,11 +44,7 @@ export function requireSessionFromParam(
 ): { sessionId: string; session: Session } | Response {
     const paramName = options?.paramName ?? 'id'
     const sessionId = c.req.param(paramName) ?? ''
-    const result = requireSession(c, engine, sessionId, { requireActive: options?.requireActive })
-    if (result instanceof Response) {
-        return result
-    }
-    return result
+    return requireSession(c, engine, sessionId, { requireActive: options?.requireActive })
 }
 
 export function requireMachine(
@@ -58,10 +55,10 @@ export function requireMachine(
     const namespace = c.get('namespace')
     const machine = engine.getMachine(machineId)
     if (!machine) {
-        return c.json({ error: 'Machine not found' }, 404)
+        return c.json({ code: 'machine_not_found', error: 'Machine not found' }, 404)
     }
     if (machine.namespace !== namespace) {
-        return c.json({ error: 'Machine access denied' }, 403)
+        return c.json({ code: 'session_access_denied', error: 'Machine access denied' }, 403)
     }
     return machine
 }

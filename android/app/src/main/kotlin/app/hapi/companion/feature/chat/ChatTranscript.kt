@@ -241,6 +241,7 @@ internal fun ChatTranscript(
     }
 
     Box(modifier.fillMaxSize()) {
+        val distinctRows = remember(rows) { rows.distinctBy { it.id } }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag("chat-transcript").layout { measurable, constraints ->
@@ -262,7 +263,7 @@ internal fun ChatTranscript(
             item(key = HISTORY_KEY, contentType = HISTORY_KEY) {
                 HistoryControl(paging.phase, state.hasMore, state.isSyncingTail, onRetryHistory)
             }
-            items(rows, key = { it.id }, contentType = { it.block.contentKind }) { row ->
+            items(distinctRows, key = { it.id }, contentType = { it.block.contentKind }) { row ->
                 rowState.SaveableStateProvider(row.id) {
                     val rowModifier = Modifier
                         .onSizeChanged { heights[row.id] = it.height }

@@ -26,5 +26,5 @@ export function formatMessageWithAttachments(
     if (!text) {
         return attachmentText
     }
-    return `${attachmentText}\n\n${text}`
+    return `${text}\n\n${attachmentText}`
 }

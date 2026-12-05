@@ -566,9 +566,10 @@ private class InlineContext(val colors: HapiExtendedColors, val handler: Markdow
         ),
     )
     val codeSpanStyle = SpanStyle(
-        fontFamily = FontFamily.Monospace,
-        fontSize = 0.89.em,
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 0.92.em,
         color = colors.inlineCodeForeground,
+        background = colors.inlineCodeForeground.copy(alpha = 0.08f),
     )
     val fileCodeSpanStyle = SpanStyle(
         fontFamily = FontFamily.Monospace,

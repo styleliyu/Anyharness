@@ -1034,21 +1034,13 @@ class NewSessionViewModel(
             else -> null
         }
 
-        /** `getMachineOptionLabel` (web `MachineSelector`), minus capability-skew (TODO). */
+        /** Clean machine label without win32 / CLI version / CPU·Mem clutter (v0.10.0 FR-2.3). */
         fun machineOption(machine: Machine): MachineOptionUi {
             val metadata = machine.metadata
             val title = metadata?.displayName?.takeIf { it.isNotBlank() }
                 ?: metadata?.host
                 ?: machine.id.take(8)
-            val platform = metadata?.platform?.let { " ($it)" }.orEmpty()
-            val version = metadata?.happyCliVersion?.let { " · CLI $it" }.orEmpty()
-            val health = machine.health?.let { health ->
-                listOfNotNull(
-                    health.cpuPercent?.let { "CPU ${it.toInt()}%" },
-                    health.memoryPercent?.let { "Mem ${it.toInt()}%" },
-                ).joinToString(" · ").ifEmpty { null }
-            }
-            return MachineOptionUi(id = machine.id, label = "$title$platform$version", healthLabel = health)
+            return MachineOptionUi(id = machine.id, label = title, healthLabel = null)
         }
 
         /** `formatRunnerSpawnError` (`web/src/utils/formatRunnerSpawnError.ts`). */

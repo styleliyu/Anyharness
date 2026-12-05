@@ -347,7 +347,7 @@
     <string name="chat_picker_files">文件</string>
 
     <!-- Session config sheet (B-M3b) -->
-    <string name="chat_config_offline_note">会话已离线 — 更改将在恢复后生效，也可能被拒绝。</string>
+    <string name="chat_config_offline_note">会话休眠中 — 更改已保存，发送消息唤醒后自动生效。</string>
     <string name="chat_config_terminal_note">会话由终端控制 — 配置更改会被拒绝。</string>
     <string name="chat_config_permission_mode">权限模式</string>
     <string name="chat_config_model">模型</string>

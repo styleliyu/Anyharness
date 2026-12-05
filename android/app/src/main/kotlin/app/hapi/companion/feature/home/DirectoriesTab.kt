@@ -474,7 +474,7 @@ internal fun DirectoriesTab(
                         ) {
                             AgentFlavorBadge(flavor)
                             Text(
-                                text = "${groupSessions.size} 个活跃 / 本地窗口",
+                                text = "${groupSessions.size} 个窗口",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -29,6 +29,7 @@ import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SyncEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,7 +54,14 @@ import java.util.Date
  * HTTP polling (RL-3).
  */
 class TaskWatchService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        app.hapi.companion.feature.settings.AppDiagnosticsLog.record(
+            "ERROR",
+            "TaskWatchService",
+            throwable.message ?: throwable.javaClass.simpleName,
+        )
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + serviceExceptionHandler)
     private val graph get() = (application as HapiApp).appGraph
     private val strings get() = localizedForAppLanguage(graph.appLanguage.value)
     private var monitorJob: Job? = null
@@ -77,12 +85,19 @@ class TaskWatchService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
         when (intent?.action) {
             ACTION_SHOW -> {
+                if (startedAsForeground && !isForegroundStarted) {
+                    if (!ensureForeground(overlayTargetFlow.value, current)) return START_NOT_STICKY
+                }
                 capsule?.show()
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
+                if (startedAsForeground && !isForegroundStarted) {
+                    ensureForeground(null, current)
+                }
                 keepAliveRequested = false
                 overlayTargetFlow.value = null
                 TaskWatchRuntime.mutableTarget.value = null
@@ -91,6 +106,9 @@ class TaskWatchService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RELEASE_KEEP_ALIVE -> {
+                if (startedAsForeground && !isForegroundStarted) {
+                    ensureForeground(null, current)
+                }
                 keepAliveRequested = false
                 if (overlayTargetFlow.value == null) {
                     stopSelf()
@@ -98,18 +116,24 @@ class TaskWatchService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_KEEP_ALIVE -> {
+                // Always satisfy startForegroundService contract before any early stopSelf (RL-3).
+                if (!ensureForeground(overlayTargetFlow.value, current)) {
+                    return START_NOT_STICKY
+                }
                 if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 keepAliveRequested = true
-                ensureForeground(overlayTargetFlow.value, current)
                 ensureMonitorLoop()
                 return START_STICKY
             }
         }
 
         // Explicit Dynamic Island / session watch gesture
+        if (startedAsForeground && !isForegroundStarted) {
+            if (!ensureForeground(overlayTargetFlow.value, current)) return START_NOT_STICKY
+        }
         if (!HarnessPrefs(this).islandEnabled()) {
             HarnessPrefs(this).clearTarget()
             overlayTargetFlow.value = null
@@ -135,29 +159,55 @@ class TaskWatchService : Service() {
         TaskWatchRuntime.mutableTarget.value = target
         overlayTargetFlow.value = target
         current = TaskWatchState()
-        ensureForeground(target, current)
+        if (!ensureForeground(target, current)) {
+            return START_NOT_STICKY
+        }
         ensureMonitorLoop()
         return START_NOT_STICKY
     }
 
-    private fun ensureForeground(target: WatchTarget?, state: TaskWatchState) {
-        val notif = if (target != null) notification(target, state) else keepAliveNotification(state)
-        if (!isForegroundStarted) {
-            isForegroundStarted = true
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(ID, notif)
-            }
-        } else {
-            getSystemService(NotificationManager::class.java).notify(ID, notif)
+    private fun ensureForeground(target: WatchTarget?, state: TaskWatchState): Boolean {
+        val notif = runCatching {
+            if (target != null) notification(target, state) else keepAliveNotification(state)
+        }.getOrElse { error ->
+            app.hapi.companion.feature.settings.AppDiagnosticsLog.record(
+                "ERROR",
+                "TaskWatchService",
+                "Notification build failed: ${error.message ?: error.javaClass.simpleName}",
+            )
+            stopSelf()
+            return false
         }
+        if (!isForegroundStarted) {
+            return try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                } else {
+                    startForeground(ID, notif)
+                }
+                isForegroundStarted = true
+                true
+            } catch (error: Throwable) {
+                app.hapi.companion.feature.settings.AppDiagnosticsLog.record(
+                    "ERROR",
+                    "TaskWatchService",
+                    "startForeground rejected: ${error.javaClass.simpleName}: ${error.message}",
+                )
+                stopSelf()
+                false
+            }
+        }
+        runCatching { getSystemService(NotificationManager::class.java).notify(ID, notif) }
+        return true
     }
 
     private fun ensureMonitorLoop() {
         if (monitorJob?.isActive == true) return
         monitorJob = scope.launch {
-            graph.awaitReady()
+            runCatching { graph.awaitReady() }.onFailure {
+                stopSelf()
+                return@launch
+            }
             combine(graph.activeHubGraph, overlayTargetFlow) { hub, target -> hub to target }
                 .collectLatest { (hub, target) ->
                     activeHubForKeepAlive?.takeIf { it !== hub }?.setBackgroundKeepAlive(false)
@@ -524,6 +574,7 @@ class TaskWatchService : Service() {
         private const val EXTRA_SESSION = "session"
         private const val EXTRA_OVERLAY = "overlay"
         private const val EXTRA_EXPAND = "expand"
+        private const val EXTRA_FOREGROUND_START = "foreground_start"
         private const val ACTION_STOP = "app.hapi.companion.watch.STOP"
         private const val ACTION_SHOW = "app.hapi.companion.watch.SHOW"
         private const val ACTION_KEEP_ALIVE = "app.hapi.companion.watch.KEEP_ALIVE"
@@ -532,12 +583,14 @@ class TaskWatchService : Service() {
         private const val ID = 0x5741
 
         fun ensureKeepAlive(context: Context, hubUrl: String) {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             runCatching {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, TaskWatchService::class.java)
                         .setAction(ACTION_KEEP_ALIVE)
-                        .putExtra(EXTRA_HUB, hubUrl),
+                        .putExtra(EXTRA_HUB, hubUrl)
+                        .putExtra(EXTRA_FOREGROUND_START, true),
                 )
             }
         }
@@ -558,6 +611,9 @@ class TaskWatchService : Service() {
             taskId: String? = null,
             expandImmediately: Boolean = false,
         ) {
+            if (!HarnessPrefs(context).islandEnabled() || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                return
+            }
             runCatching {
                 ContextCompat.startForegroundService(
                     context,
@@ -566,7 +622,8 @@ class TaskWatchService : Service() {
                         .putExtra(EXTRA_SESSION, sessionId)
                         .putExtra(EXTRA_OVERLAY, overlay)
                         .putExtra(EXTRA_TASK, taskId)
-                        .putExtra(EXTRA_EXPAND, expandImmediately),
+                        .putExtra(EXTRA_EXPAND, expandImmediately)
+                        .putExtra(EXTRA_FOREGROUND_START, true),
                 )
             }
         }

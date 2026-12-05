@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import { resolveWindowsCmdShim } from '@/utils/safeSpawn';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
@@ -136,10 +137,15 @@ export class AcpStdioTransport {
             }
         }
 
+        const resolved = resolveWindowsCmdShim(options.command, options.args ?? []);
+        const spawnOpts: SpawnOptions = {
+            ...buildAcpStdioSpawnOptions(options.env, options.cwd),
+            shell: resolved.needsShell
+        };
         const process = spawn(
-            options.command,
-            options.args ?? [],
-            buildAcpStdioSpawnOptions(options.env, options.cwd)
+            resolved.command,
+            resolved.args,
+            spawnOpts
         ) as ChildProcessWithoutNullStreams;
         return new AcpStdioTransport(process, false, options.command);
     }

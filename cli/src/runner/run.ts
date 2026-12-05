@@ -220,7 +220,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     });
 
     apiMachine.connect();
-    scheduleCursorModelsPrewarm();
+    if (process.env.ANYHARNESS_ENABLE_NON_PRIMARY_PROBES === '1') {
+        scheduleCursorModelsPrewarm();
+    }
 
     console.log('');
     console.log('Hapi runner started.');

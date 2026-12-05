@@ -1,0 +1,76 @@
+const IGNORED_DEVICE_MODEL_RE = /^(okhttp|curl|dart|undici|node|bun)\b/i;
+
+export function getActiveDevices(devices) {
+    return (Array.isArray(devices) ? devices : []).filter(d => d && !d.revoked_at);
+}
+
+/**
+ * Pure paired/unpaired state selector (v0.10.0 FR-3.1).
+ * When at least one active phone is paired and the user has not explicitly clicked
+ * "Add new phone", hide the QR code and stop auto-rotating pairing grants.
+ */
+export function pairingMode(devices, showAddQr = false) {
+    const active = getActiveDevices(devices);
+    if (active.length > 0 && !showAddQr) {
+        return 'paired';
+    }
+    return 'pairing';
+}
+
+export function sanitizeDeviceModel(model) {
+    if (typeof model !== 'string') return '';
+    const trimmed = model.trim();
+    if (!trimmed || IGNORED_DEVICE_MODEL_RE.test(trimmed)) return '';
+    return trimmed;
+}
+
+export function deviceDisplayName(dev) {
+    const rawName = typeof dev?.name === 'string' ? dev.name.trim() : '';
+    if (rawName && !IGNORED_DEVICE_MODEL_RE.test(rawName)) {
+        return rawName;
+    }
+    const rawLabel = typeof dev?.label === 'string' ? dev.label.trim() : '';
+    if (rawLabel && !IGNORED_DEVICE_MODEL_RE.test(rawLabel)) {
+        return rawLabel;
+    }
+    const cleanModel = sanitizeDeviceModel(dev?.device_model);
+    if (cleanModel) return cleanModel;
+    return `已配对手机 ${String(dev?.id || '').slice(0, 6)}`;
+}
+
+/**
+ * Computes true diagnostics summary strictly using `ok && level === 'ok'`
+ * so warnings like 2400ms public congestion never show as "5/5 all green".
+ */
+export function healthSummary(items) {
+    const list = Array.isArray(items) ? items : [];
+    const okCount = list.filter(item => Boolean(item?.ok) && item?.level === 'ok').length;
+    const hasError = list.some(item => item?.level === 'error' || !item?.ok);
+    const hasWarn = list.some(item => item?.level === 'warn');
+    return {
+        total: list.length,
+        okCount,
+        allOk: list.length > 0 && okCount === list.length,
+        level: hasError ? 'error' : hasWarn ? 'warn' : 'ok',
+    };
+}
+
+/**
+ * Canonical v0.10.0 session display status shared with Android & Hub (RL-2).
+ */
+export function sessionDisplayStatus(session) {
+    const lifecycle = session?.metadata?.lifecycleState;
+    if (lifecycle === 'archived') {
+        return { key: 'archived', label: '已归档', tone: 'muted' };
+    }
+    if ((session?.pendingRequestsCount ?? 0) > 0) {
+        return { key: 'needs_approval', label: '等待审批', tone: 'warn' };
+    }
+    if (session?.active && session?.thinking) {
+        return { key: 'running', label: '运行中', tone: 'ok' };
+    }
+    if (session?.active) {
+        return { key: 'completed', label: '已完成', tone: 'ok' };
+    }
+    return { key: 'dormant', label: '休眠（可续聊）', tone: 'muted' };
+}

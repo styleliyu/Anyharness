@@ -53,7 +53,8 @@ export async function runGitCommand(
     try {
         const options: ExecFileOptions = {
             cwd,
-            timeout: timeout ?? 10_000
+            timeout: timeout ?? 10_000,
+            windowsHide: process.platform === 'win32'
         }
         const { stdout, stderr } = await execFileAsync('git', args, options)
         return {

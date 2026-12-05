@@ -1,6 +1,7 @@
 import React from 'react';
 import { randomUUID } from 'node:crypto';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawnHidden } from '@/utils/safeSpawn';
 import { logger } from '@/ui/logger';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
 import { AgyPlannerAccumulator, parseAgyNdjsonLine } from './agyNdjsonParser';
@@ -106,7 +107,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         super(process.env.DEBUG ? opts.session.logPath : undefined);
         this.session = opts.session;
         this.spawnAgy = opts.spawnAgy ?? ((args, cwd) => {
-            const child = spawn(getAgentLaunchCommand('agy'), args, {
+            const child = spawnHidden(getAgentLaunchCommand('agy'), args, {
                 cwd,
                 stdio: ['pipe', 'pipe', 'pipe'],
                 env: buildAgySpawnEnv(),
@@ -342,12 +343,12 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
     private describeFailure(code: number | null, stderrTail: string): string {
         const stderr = stderrTail.trim();
         if (/authentication|not signed in|keyring/i.test(stderr)) {
-            return 'agy failed to authenticate. Ensure the login keyring is unlocked.';
+            return 'Antigravity 登录态已失效，请在电脑端重新登录后重试。';
         }
-        if (/quota|limit/i.test(stderr)) {
-            return 'Antigravity quota reached';
+        if (/quota|rate.?limit|429/i.test(stderr)) {
+            return 'Antigravity 当前配额或频率受限，请稍后重试。';
         }
-        return `agy exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 300)}` : ''}`;
+        return `Antigravity 执行进程异常退出（退出码 ${code ?? '未知'}），请重试或在诊断页查看日志。`;
     }
 
     /**
@@ -563,11 +564,11 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         const reportSoftDeny = () => {
             if (softDenyReported || !/auto-denied|permissions\.allow|allow-rule/i.test(stream.stderrTail)) return;
             softDenyReported = true;
-            const match = /(?:run_command|\S+)\s+auto-denied[^\n]*/i.exec(stream.stderrTail);
-            const detail = match?.[0] ? `: ${match[0].trim()}` : '';
+            const toolMatch = /(run_command|edit_file|write_file|delete_file|[a-z0-9_]+)\s+(?:was\s+)?auto-denied/i.exec(stream.stderrTail);
+            const toolLabel = toolMatch?.[1] && toolMatch[1].toLowerCase() !== 'was' ? `（${toolMatch[1]}）` : '';
             this.session.client.sendSessionEvent({
                 type: 'message',
-                message: `A tool call was auto-denied (no allow-rule)${detail}. Approve it in agy's settings.json or switch to always-proceed, then resend.`,
+                message: `Antigravity 无头模式自动拒绝了工具调用${toolLabel}。请在配置面板将权限切换为「自动执行（Always Proceed）」后重发。`,
             });
         };
         let finalization: Promise<void> | null = null;

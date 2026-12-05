@@ -102,6 +102,7 @@ async function getOrCreateUploadDir(sessionId?: string): Promise<string> {
     const creation = (async () => {
         try {
             const blobsDir = getHapiBlobsDir()
+            scheduleUploadTtlSweepOnce()
             await mkdir(blobsDir, { recursive: true })
             const dir = await mkdtemp(join(blobsDir, `${safeKey}-`))
             if (uploadDirCleanupRequested.has(sessionKey)) {
@@ -160,6 +161,43 @@ export async function cleanupUploadDir(sessionId?: string): Promise<void> {
  * Explicit cleanup still removes them; otherwise normal OS temp cleanup applies. */
 export function preserveUploadDirOnExit(sessionId: string): void {
     retainedUploadDirs.add(getSessionKey(sessionId))
+}
+
+const DEFAULT_UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000
+let ttlSweepScheduled = false
+
+/** Best-effort sweep of expired session folders under the shared hapi-blobs root (v0.10.0 FR-1.4). */
+export async function sweepExpiredUploadDirs(maxAgeMs: number = DEFAULT_UPLOAD_TTL_MS): Promise<number> {
+    let removed = 0
+    try {
+        const { readdir, stat } = await import('node:fs/promises')
+        const { join } = await import('node:path')
+        const root = getHapiBlobsDir()
+        const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+        const cutoff = Date.now() - maxAgeMs
+        for (const entry of entries) {
+            if (!entry.isDirectory()) continue
+            const full = join(root, entry.name)
+            try {
+                const info = await stat(full)
+                if (info.mtimeMs < cutoff) {
+                    await rm(full, { recursive: true, force: true })
+                    removed += 1
+                }
+            } catch {
+                // ignore individual entry races
+            }
+        }
+    } catch {
+        // ignore missing base dir
+    }
+    return removed
+}
+
+export function scheduleUploadTtlSweepOnce(): void {
+    if (ttlSweepScheduled) return
+    ttlSweepScheduled = true
+    void sweepExpiredUploadDirs().catch(() => {})
 }
 
 function cleanupUploadDirsSync(): void {

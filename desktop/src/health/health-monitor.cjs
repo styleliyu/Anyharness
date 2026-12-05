@@ -209,34 +209,37 @@ class HealthMonitor {
             || net.lan?.hint
             || (c.port ? `本机 Hub 端口：${c.config.lanEnabled !== false ? '0.0.0.0' : '127.0.0.1'}:${c.port}` : '启动服务后自动探测双通道');
 
+        const remoteDegraded = Boolean(net.publicUrl) && (!remoteOk || net.remote?.grade === 'degraded');
         const items = [
             {
                 id: 'hub',
-                label: '① 本机 Hub 服务',
+                label: '① 本机服务状态',
                 ok: ready.hub,
                 level: ready.hub ? 'ok' : 'error',
-                message: ready.hub ? `运行正常（${c.origin}${c.hub?.pid ? ` · PID ${c.hub.pid}` : ''}）` : '本机 Hub 未运行',
-                hint: ready.hub ? '修改工作区目录或 Agent 路径时 Hub 保持常驻不掉线。' : '请在「连接与设备」点击「启动服务」。'
+                message: ready.hub ? '本机服务运行正常' : '本机服务未运行',
+                hint: ready.hub ? '切换工作目录或修改配置时服务保持在线。' : '请在「连接与设备」启动服务。'
             },
             {
                 id: 'runner',
-                label: '② 本机 Runner 执行器',
+                label: '② 执行器与目录授权',
                 ok: ready.runner,
                 level: ready.runner ? 'ok' : c.reloadingRunner ? 'warn' : 'error',
-                message: c.reloadingRunner ? '正在热重载工作区与 CLI 环境…' : ready.runner ? `已连接，已授权 ${c.config.workspaceRoots.length} 个开放目录` : 'Runner 尚未就绪或目录未同步',
-                hint: ready.runner ? '会话进程独立托管，退出前端或手机断网不会终止任务。' : '请检查下方日志确认 Runner 启动状态。'
+                message: c.reloadingRunner ? '正在热重载工作区与环境…' : ready.runner ? `已就绪，已开放 ${c.config.workspaceRoots.length} 个目录` : '执行器尚未就绪或目录未同步',
+                hint: ready.runner ? '后台任务独立运行，关闭窗口或手机断网不会中断任务。' : '请查看诊断日志确认执行器状态。'
             },
             {
                 id: 'remote',
                 label: '③ 双通道网络与延迟监测',
-                ok: lanOk || remoteOk,
-                level: (lanOk || remoteOk) ? (net.grade === 'degraded' ? 'warn' : 'ok') : anyChannelReady ? 'warn' : 'error',
+                ok: (lanOk || remoteOk) && !remoteDegraded,
+                level: !(lanOk || remoteOk)
+                    ? (anyChannelReady ? 'warn' : 'error')
+                    : (remoteDegraded || net.grade === 'degraded') ? 'warn' : 'ok',
                 message: networkMsg,
-                hint: networkHint
+                hint: remoteDegraded ? '局域网直连正常，但公网通道偏慢或不可达，离开 Wi-Fi 时可能卡顿。' : networkHint
             },
             {
                 id: 'workspace',
-                label: '④ 工作区与 DSH 权限',
+                label: '④ 工作区读写权限',
                 ok: c.config.workspaceRoots.length > 0 && dsh.ok,
                 level: c.config.workspaceRoots.length === 0 ? 'warn' : dsh.ok ? 'ok' : 'error',
                 message: c.config.workspaceRoots.length === 0
@@ -247,10 +250,10 @@ class HealthMonitor {
             {
                 id: 'agents',
                 label: '⑤ 主力 CLI（AGY / Codex / DSH）',
-                ok: primary.some(a => a.found),
+                ok: primary.length > 0 && primary.every(a => a.found),
                 level: primary.every(a => a.found) ? 'ok' : primary.some(a => a.found) ? 'warn' : 'error',
                 message: primary.map(a => `${a.label}: ${a.found ? '已就绪' : '未发现'}`).join(' · '),
-                hint: primary.some(a => !a.found) ? '缺失的 CLI 可点击「选择程序」手动绑定（如 agy.exe / agy.cmd）。' : '三大主力 CLI 均已就绪。'
+                hint: primary.some(a => !a.found) ? '缺失的 CLI 可点击「选择程序」手动绑定。' : '三大主力 CLI 均已就绪。'
             }
         ];
         return { items, dsh, agents, network: net };

@@ -142,16 +142,15 @@ internal fun WorkbenchTab(
     }
     val activeSessions = remember(localQueryMatches) {
         localQueryMatches
-            .filter { it.active && it.pendingRequestsCount == 0 }
+            .filter { it.active && it.thinking && it.pendingRequestsCount == 0 }
             .sortedWith(
                 compareByDescending<SessionSummary> { it.pinned == true || it.globalPinned == true }
-                    .thenBy { if (it.thinking) 0 else 1 }
                     .thenByDescending { it.updatedAt },
             )
     }
     val recentLocalOrStopped = remember(localQueryMatches) {
         localQueryMatches
-            .filter { !it.active && it.hasConversationContent }
+            .filter { (!it.active || !it.thinking) && it.pendingRequestsCount == 0 && (it.active || it.hasConversationContent) }
             .sortedWith(
                 compareByDescending<SessionSummary> { it.pinned == true || it.globalPinned == true }
                     .thenByDescending { it.updatedAt },
@@ -484,7 +483,7 @@ internal fun WorkbenchTab(
 
                 item(key = "header-active") {
                     Text(
-                        text = "正在运行与活跃窗口 (${activeSessions.size})",
+                        text = "正在运行 (${activeSessions.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = if (pendingSessions.isNotEmpty()) 8.dp else 2.dp),

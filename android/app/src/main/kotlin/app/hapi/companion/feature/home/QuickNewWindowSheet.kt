@@ -177,7 +177,8 @@ internal fun QuickNewWindowSheet(
         try {
             val response = hub.session.api.getMachineAgentAvailability(machineId)
             val available = response.agents.filter { it.available }.map { it.agent }
-            val ordered = PRIMARY_AGENT_ORDER.filter { it in available } + available.filterNot { it in PRIMARY_AGENT_ORDER }
+            val primaryAvailable = PRIMARY_AGENT_ORDER.filter { it in available }
+            val ordered = primaryAvailable.ifEmpty { available }
             availableAgents = ordered
 
             // Batch default: directory preference → most recent window in directory → global preference → first available.

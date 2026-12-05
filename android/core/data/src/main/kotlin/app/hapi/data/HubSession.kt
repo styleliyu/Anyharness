@@ -41,6 +41,8 @@ class HubSession internal constructor(
     imageCacheMaxBytes: Long = DEFAULT_IMAGE_CACHE_BYTES,
     val endpointRouter: EndpointRouter? = null,
     enforceCleartextLanOnly: Boolean = false,
+    userAgent: String? = null,
+    deviceModel: String? = null,
 ) : Closeable {
     /** Public production entry point: HTTPS or RFC1918 private LAN HTTP only (RL-7). */
     constructor(
@@ -50,6 +52,8 @@ class HubSession internal constructor(
         imageCacheDir: File? = null,
         imageCacheMaxBytes: Long = DEFAULT_IMAGE_CACHE_BYTES,
         endpointRouter: EndpointRouter? = null,
+        userAgent: String? = null,
+        deviceModel: String? = null,
     ) : this(
         baseUrl = requireAllowedBaseUrl(hubUrl),
         credentialStore = credentialStore,
@@ -58,6 +62,8 @@ class HubSession internal constructor(
         imageCacheMaxBytes = imageCacheMaxBytes,
         endpointRouter = endpointRouter,
         enforceCleartextLanOnly = true,
+        userAgent = userAgent,
+        deviceModel = deviceModel,
     )
 
     private val baseUrl: HttpUrl = baseUrl.newBuilder()
@@ -71,6 +77,14 @@ class HubSession internal constructor(
 
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .apply {
+            if (!userAgent.isNullOrBlank() || !deviceModel.isNullOrBlank()) {
+                addInterceptor { chain ->
+                    val builder = chain.request().newBuilder()
+                    if (!userAgent.isNullOrBlank()) builder.header("User-Agent", userAgent)
+                    if (!deviceModel.isNullOrBlank()) builder.header("X-Device-Model", deviceModel)
+                    chain.proceed(builder.build())
+                }
+            }
             endpointRouter?.let { addInterceptor(it.createRewriteInterceptor()) }
             if (enforceCleartextLanOnly) addInterceptor(CleartextLanOnlyInterceptor())
         }

@@ -45,15 +45,27 @@ fun ToolGroupBlockView(block: ToolGroupBlock, basePath: String?, modifier: Modif
     }
 }
 
-/** "file, other-file +2 · 1 command" style digest from the group summary. */
+/** Deduplicated digest hiding internal temp blob paths (v0.10.0 FR-2.2). */
 private fun groupSummaryText(block: ToolGroupBlock): String {
     val summary: ToolGroupSummary = block.summary
-    val targets = (summary.fileTargets + summary.searchTargets + summary.commandTargets +
+    val rawTargets = (summary.fileTargets + summary.searchTargets + summary.commandTargets +
         summary.urlTargets + summary.otherTargets)
-    if (targets.isEmpty()) return ""
-    val shown = targets.take(3).joinToString(", ") { it.substringAfterLast('/').ifEmpty { it } }
-    val more = targets.size - 3
-    return if (more > 0) "$shown +$more" else shown
+    if (rawTargets.isEmpty()) return ""
+    val normalized = rawTargets.map { target ->
+        if (target.contains("hapi-blobs", ignoreCase = true)) {
+            "附件图片"
+        } else {
+            target.substringAfterLast('/').substringAfterLast('\\').ifEmpty { target }
+        }
+    }
+    val counts = LinkedHashMap<String, Int>()
+    for (item in normalized) {
+        counts[item] = (counts[item] ?: 0) + 1
+    }
+    val entries = counts.entries.map { (name, count) -> if (count > 1) "$name ×$count" else name }
+    val shown = entries.take(3).joinToString("、")
+    val more = entries.size - 3
+    return if (more > 0) "$shown 等 ${entries.size} 项" else shown
 }
 
 @Preview(showBackground = true)

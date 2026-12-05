@@ -444,6 +444,8 @@ private fun ComposerAttachmentChip(
     onRemove: () -> Unit,
 ) {
     val failed = attachment.status == ComposerAttachmentStatus.Failed
+    var previewOpen by remember { mutableStateOf(false) }
+    val canPreview = !failed && attachment.previewBytes != null
     Surface(
         color = if (failed) {
             MaterialTheme.colorScheme.errorContainer
@@ -456,8 +458,11 @@ private fun ComposerAttachmentChip(
             MaterialTheme.colorScheme.onSurface
         },
         shape = RoundedCornerShape(10.dp),
-        onClick = { if (failed) onRetry() },
-        enabled = failed,
+        onClick = {
+            if (failed) onRetry()
+            else if (canPreview) previewOpen = true
+        },
+        enabled = failed || canPreview,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -492,6 +497,40 @@ private fun ComposerAttachmentChip(
                     .clickable(onClick = onRemove)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             )
+        }
+    }
+    if (previewOpen && attachment.previewBytes != null) {
+        val fullBitmap = rememberChipThumbnail(attachment.previewBytes)
+        if (fullBitmap != null) {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { previewOpen = false }) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = attachment.filename,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            androidx.compose.material3.TextButton(onClick = { previewOpen = false }) { Text("关闭") }
+                        }
+                        Image(
+                            bitmap = fullBitmap,
+                            contentDescription = attachment.filename,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 460.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -706,21 +745,12 @@ private fun PrimaryActionButton(
         else -> ComposerPrimaryAction.Send
     }
 
-    Box {
-        when (action) {
-            ComposerPrimaryAction.Sending -> ComposerActionButton(
-                contentDescription = stringResource(R.string.chat_composer_send),
-                onClick = {},
-                enabled = false,
-                contentColor = MaterialTheme.hapi.hint,
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.hapi.hint,
-                )
-            }
-            ComposerPrimaryAction.Stop -> ComposerActionButton(
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (state.canSteer && hasDraft && action == ComposerPrimaryAction.Send) {
+            ComposerActionButton(
                 contentDescription = stringResource(R.string.chat_composer_abort),
                 onClick = onAbort,
                 color = MaterialTheme.colorScheme.error,
@@ -728,38 +758,62 @@ private fun PrimaryActionButton(
             ) {
                 Icon(StopGlyph, contentDescription = null, modifier = Modifier.size(19.dp))
             }
-            ComposerPrimaryAction.Send -> ComposerActionButton(
-                contentDescription = stringResource(R.string.chat_composer_send),
-                onClick = onSend,
-                onLongClick = if (supportsSteer && state.canSteer && canSubmit) {
-                    { steerMenuOpen = true }
-                } else {
-                    null
-                },
-                enabled = canSubmit,
-                color = if (canSubmit) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                contentColor = if (canSubmit) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    MaterialTheme.hapi.hint
-                },
-            ) {
-                Icon(ArrowUpGlyph, contentDescription = null, modifier = Modifier.size(20.dp))
-            }
         }
-        if (action == ComposerPrimaryAction.Send) {
-            DropdownMenu(expanded = steerMenuOpen, onDismissRequest = { steerMenuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.chat_send_steer)) },
-                    onClick = {
-                        steerMenuOpen = false
-                        onSendSteer()
+        Box {
+            when (action) {
+                ComposerPrimaryAction.Sending -> ComposerActionButton(
+                    contentDescription = stringResource(R.string.chat_composer_send),
+                    onClick = {},
+                    enabled = false,
+                    contentColor = MaterialTheme.hapi.hint,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.hapi.hint,
+                    )
+                }
+                ComposerPrimaryAction.Stop -> ComposerActionButton(
+                    contentDescription = stringResource(R.string.chat_composer_abort),
+                    onClick = onAbort,
+                    color = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ) {
+                    Icon(StopGlyph, contentDescription = null, modifier = Modifier.size(19.dp))
+                }
+                ComposerPrimaryAction.Send -> ComposerActionButton(
+                    contentDescription = stringResource(R.string.chat_composer_send),
+                    onClick = onSend,
+                    onLongClick = if (supportsSteer && state.canSteer && canSubmit) {
+                        { steerMenuOpen = true }
+                    } else {
+                        null
                     },
-                )
+                    enabled = canSubmit,
+                    color = if (canSubmit) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (canSubmit) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.hapi.hint
+                    },
+                ) {
+                    Icon(ArrowUpGlyph, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
+            }
+            if (action == ComposerPrimaryAction.Send) {
+                DropdownMenu(expanded = steerMenuOpen, onDismissRequest = { steerMenuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_send_steer)) },
+                        onClick = {
+                            steerMenuOpen = false
+                            onSendSteer()
+                        },
+                    )
+                }
             }
         }
     }

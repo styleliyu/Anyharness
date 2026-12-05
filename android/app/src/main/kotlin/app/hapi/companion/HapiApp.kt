@@ -13,6 +13,7 @@ import app.hapi.companion.fcm.NotificationChannels
 import app.hapi.companion.feature.settings.AppDiagnosticsLog
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
+import app.hapi.companion.feature.taskwatch.TaskWatchService
 
 /**
  * Owns the process-singleton [AppGraph]. Compose reads it through
@@ -39,6 +40,10 @@ class HapiApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         AppDiagnosticsLog.installCrashHandler(this)
+        val safeMode = AppDiagnosticsLog.evaluateSafeModeOnLaunch(this)
+        if (safeMode) {
+            runCatching { TaskWatchService.stop(this) }
+        }
         HarnessPrefsRuntime.syncFrom(this)
         appGraph = AppGraph(this)
         appGraph.start()

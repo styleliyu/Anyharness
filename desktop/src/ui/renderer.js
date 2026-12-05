@@ -1,5 +1,6 @@
 import { api, state, $, showToast, applyThemeDom } from './store.js';
 import { renderConnectPage, updateQrCountdownText, bindConnectEvents } from './pages/connect.js';
+import { pairingMode } from './logic.js';
 import { renderWorkspacesPage, bindWorkspacesEvents } from './pages/workspaces.js';
 import {
     renderAgentsPage,
@@ -24,9 +25,9 @@ function renderChrome() {
     const dotClass = running ? 'ok' : starting ? 'warn' : 'error';
     $('title-dot').className = `status-dot ${dotClass}`;
     $('title-status-text').textContent = snap.reloadingRunner
-        ? '热更新 Runner 中…'
+        ? '正在更新环境…'
         : running
-            ? `服务在线 · :${snap.port ?? '—'}`
+            ? '服务在线'
             : starting
                 ? '正在启动底座…'
                 : snap.error ? '服务异常' : '服务已停止';
@@ -95,6 +96,11 @@ async function refreshDevices() {
 }
 
 async function refreshPairing(force = false) {
+    if (!force && pairingMode(state.devices, state.showPairingQr) === 'paired') {
+        state.pairing = null;
+        if (state.page === 'connect') renderConnectPage(refreshPairing);
+        return;
+    }
     const hasEndpoint = Boolean(state.snapshot?.publicUrl || state.snapshot?.lanUrl);
     if (!state.snapshot || state.snapshot.phase !== 'running' || !hasEndpoint) {
         state.pairing = null;
@@ -104,8 +110,9 @@ async function refreshPairing(force = false) {
     if (!force && state.pairing?.expiresAt && state.pairing.expiresAt - Date.now() > 15_000) return;
     try {
         state.pairing = await api.pairing();
-    } catch {
+    } catch (err) {
         state.pairing = null;
+        showToast(`生成配对码失败：${err?.message || '请稍后重试'}`);
     }
     if (state.page === 'connect') renderConnectPage(refreshPairing);
 }
@@ -225,6 +232,14 @@ function bindGlobalEvents() {
     document.addEventListener('click', async event => {
         const target = event.target.closest('button');
         if (!target) {
+            const wsHeaderToggle = event.target.closest('[data-toggle-ws]');
+            if (wsHeaderToggle?.dataset.toggleWs) {
+                const set = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
+                if (set.has(wsHeaderToggle.dataset.toggleWs)) set.delete(wsHeaderToggle.dataset.toggleWs);
+                else set.add(wsHeaderToggle.dataset.toggleWs);
+                renderWorkspacesPage();
+                return;
+            }
             if (state.openAgentMenu) {
                 state.openAgentMenu = null;
                 syncAgentMenuState();
@@ -295,6 +310,13 @@ function bindGlobalEvents() {
             } catch (error) {
                 showToast(error.message || '复制路径失败', true);
             }
+            return;
+        }
+        if (target.dataset.toggleWs) {
+            const set = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
+            if (set.has(target.dataset.toggleWs)) set.delete(target.dataset.toggleWs);
+            else set.add(target.dataset.toggleWs);
+            renderWorkspacesPage();
             return;
         }
         if (target.dataset.toggleGroup) {

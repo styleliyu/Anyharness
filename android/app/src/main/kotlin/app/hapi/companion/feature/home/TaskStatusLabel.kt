@@ -79,12 +79,13 @@ internal data class SessionDisplayStatus(
 )
 
 internal fun sessionDisplayStatus(session: SessionSummary, offline: Boolean = false): SessionDisplayStatus = when {
-    offline -> SessionDisplayStatus("电脑离线", AnyHarnessColors.OfflineGray, 4)
+    session.metadata?.lifecycleState == "archived" -> SessionDisplayStatus("已归档", AnyHarnessColors.MutedSlate, 5)
+    offline -> SessionDisplayStatus("电脑未连接", AnyHarnessColors.OfflineGray, 4)
     session.active && "input" in session.pendingRequestKinds -> SessionDisplayStatus("等待输入", AnyHarnessColors.Amber, 0)
     session.active && session.pendingRequestsCount > 0 -> SessionDisplayStatus("等待审批", AnyHarnessColors.Amber, 0)
-    session.active && session.thinking -> SessionDisplayStatus("执行中", AnyHarnessColors.IceBlue, 1)
-    session.active -> SessionDisplayStatus("本轮结束", AnyHarnessColors.Emerald, 2)
-    else -> SessionDisplayStatus("已停止", AnyHarnessColors.MutedSlate, 3)
+    session.active && session.thinking -> SessionDisplayStatus("运行中", AnyHarnessColors.IceBlue, 1)
+    session.active -> SessionDisplayStatus("已完成", AnyHarnessColors.Emerald, 2)
+    else -> SessionDisplayStatus("休眠（可续聊）", AnyHarnessColors.MutedSlate, 3)
 }
 
 internal fun sessionShortTitle(session: SessionSummary): String =
