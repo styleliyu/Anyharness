@@ -1,8 +1,8 @@
 # AnyHarness v0.13.0 技术架构设计（DESIGN · 通用 Electron CDP 桥接与 Antigravity 桌面直连）
 
 - **文档角色**：`v0.13.0` 通用 `ElectronCdpTransport` 积木与 Antigravity Desktop 2.0 适配设计（直接插入 `v0.12.0` `ConnectorRegistry` 1 号槽位）
-- **状态**：Queued · 预规划就绪（待 `v0.12.0` 收官后启动）
-- **最近更新**：2026-12-05
+- **状态**：已发布并归档（Read-Only）
+- **最近更新**：2026-12-06
 - **渐进式阅读提示**：任何阶段实现均必须加载 `#rl-all`，并按 [EXECUTION.md](EXECUTION.md) 仅读取当前阶段对应的 `#arch-stageX` 切片。
 
 ---

@@ -1,4 +1,4 @@
-import { api, state, $, showToast, applyThemeDom } from './store.js';
+import { api, state, $, showToast, applyThemeDom, getAgyBridgePrefs } from './store.js';
 import { renderConnectPage, updateQrCountdownText, bindConnectEvents } from './pages/connect.js';
 import { pairingMode } from './logic.js';
 import { renderWorkspacesPage, bindWorkspacesEvents } from './pages/workspaces.js';
@@ -290,6 +290,27 @@ function bindGlobalEvents() {
                 await api['open-folder'](target.dataset.openFolder);
             } catch (error) {
                 showToast(error.message || '无法打开文件夹', true);
+            }
+            return;
+        }
+        if (target.dataset.launchAgyBridge) {
+            const dir = target.dataset.launchAgyBridge;
+            const prefs = getAgyBridgePrefs();
+            target.disabled = true;
+            try {
+                const res = await api['launch-antigravity-bridge']({
+                    directory: dir,
+                    port: prefs.port,
+                    disableBackgroundThrottle: prefs.disableBackgroundThrottle
+                });
+                const st = await api['agy-bridge-status']?.(prefs.port).catch(() => null);
+                if (st) state.agyBridgeStatus = st;
+                showToast(res?.message || '已通过直连模式启动 Antigravity', !res?.ok);
+                renderActivePage();
+            } catch (error) {
+                showToast(error.message || '直连启动 Antigravity 失败', true);
+            } finally {
+                target.disabled = false;
             }
             return;
         }

@@ -1,0 +1,445 @@
+import {
+    AGY_CDP_CAPABILITY_FLAGS,
+    BUILTIN_CONNECTOR_MANIFESTS,
+    type ConnectorBridgeChannel,
+    type ConnectorCapabilityFlags,
+} from '@hapi/protocol'
+import { ConnectorAntiEchoCache } from '@/connectors/registry'
+import type {
+    ConnectorApprovalDecision,
+    ConnectorRealtimeEvent,
+    ConnectorTransportSlot,
+    TransportProbeResult,
+} from '@/connectors/types'
+import {
+    BRIDGE_UI_MISMATCH_CODE,
+    DEFAULT_CDP_TIMEOUT_MS,
+    DEFAULT_ELECTRON_CDP_PORT,
+    ElectronCdpTransport,
+    isBridgeUiMismatchError,
+    type BridgeUiMismatchKind,
+    type CdpClientLike,
+    type DiscoverElectronTargetResult,
+    type ElectronCdpStreamEvent,
+    type ExpectedConversationTarget,
+} from '@/transports/cdp'
+import {
+    ANTIGRAVITY_CDP_VENDOR,
+    ANTIGRAVITY_DEFAULT_SELECTORS,
+    ANTIGRAVITY_TARGET_TITLE_PATTERN,
+    ANTIGRAVITY_TARGET_URL_PATTERN,
+} from './cdpSelectors'
+
+export const AGY_CDP_BRIDGE_TARGET = 'antigravity-desktop' as const
+
+export interface AgyCdpBridgeOptions {
+    port?: number
+    host?: string
+    timeoutMs?: number
+    homeDir?: string
+    overridePath?: string
+    mutationThrottleMs?: number
+    antiEchoTtlMs?: number
+    fetchImpl?: typeof fetch
+    clientFactory?: () => CdpClientLike
+    onLiveStreamEvent?: (event: ConnectorRealtimeEvent) => void
+}
+
+export interface AgyBridgeConnectResult {
+    mode: 'electron-cdp' | 'stream-json-cli'
+    bridgeChannel: ConnectorBridgeChannel
+    bridgeTarget?: string
+    fallbackUsed: boolean
+    capabilities: ConnectorCapabilityFlags
+    discovery: DiscoverElectronTargetResult
+    reason?: string
+}
+
+export interface AgyBridgeSendResult {
+    delivered: boolean
+    errorCode?: typeof BRIDGE_UI_MISMATCH_CODE | 'CDP_DISCONNECTED'
+    mismatchKind?: BridgeUiMismatchKind
+    message?: string
+    recoverableViaCliFallback?: boolean
+}
+
+export function resolveConfiguredAgyCdpPort(explicitPort?: number): number {
+    if (typeof explicitPort === 'number' && Number.isInteger(explicitPort) && explicitPort >= 1024 && explicitPort <= 65535) {
+        return explicitPort
+    }
+    const rawEnv = process.env.ANYHARNESS_AGY_CDP_PORT?.trim()
+    if (rawEnv) {
+        const parsed = Number.parseInt(rawEnv, 10)
+        if (Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535) {
+            return parsed
+        }
+    }
+    return DEFAULT_ELECTRON_CDP_PORT
+}
+
+/**
+ * Antigravity Desktop 2.0 live-sync bridge built directly on generic `ElectronCdpTransport`.
+ * Mounts into `agy` connector slot #1 (`electron-cdp`, priority 1) and transparently falls back
+ * to slot #2 (`stream-json-cli`) whenever loopback CDP port (default 9333) is not open.
+ *
+ * Future-proofing (DESIGN#arch-stage1): when Google ships an official multi-turn streaming RPC,
+ * it can be inserted as priority 0 without modifying any upper-layer caller.
+ */
+export class AgyCdpBridge {
+    readonly transport: ElectronCdpTransport
+    readonly antiEcho: ConnectorAntiEchoCache
+    readonly port: number
+    private readonly listeners = new Set<(event: ConnectorRealtimeEvent) => void>()
+    private readonly onLiveStreamEvent?: (event: ConnectorRealtimeEvent) => void
+    private boundSessionId: string | null = null
+    private unsubscribeTransport: (() => void) | null = null
+
+    constructor(options: AgyCdpBridgeOptions = {}) {
+        this.port = resolveConfiguredAgyCdpPort(options.port)
+        this.antiEcho = new ConnectorAntiEchoCache(options.antiEchoTtlMs)
+        this.onLiveStreamEvent = options.onLiveStreamEvent
+        this.transport = new ElectronCdpTransport({
+            vendor: ANTIGRAVITY_CDP_VENDOR,
+            defaultSelectors: ANTIGRAVITY_DEFAULT_SELECTORS,
+            host: options.host ?? '127.0.0.1',
+            port: this.port,
+            timeoutMs: options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS,
+            urlPattern: ANTIGRAVITY_TARGET_URL_PATTERN,
+            titlePattern: ANTIGRAVITY_TARGET_TITLE_PATTERN,
+            homeDir: options.homeDir,
+            overridePath: options.overridePath,
+            mutationThrottleMs: options.mutationThrottleMs,
+            fetchImpl: options.fetchImpl,
+            clientFactory: options.clientFactory,
+        })
+    }
+
+    /**
+     * Honest capability matrix (FR-1.1):
+     * - In `electron-cdp` mode: `liveDesktopSync = true`, `bidirectionalUserEcho = true`,
+     *   `remoteApproval = true`, `structuredToolArgs = false`, `dormantPreConfig = true`.
+     * - In `stream-json-cli` fallback mode: returns built-in `agy` CLI capabilities.
+     */
+    getCapabilities(mode: 'electron-cdp' | 'stream-json-cli' = this.transport.isConnected ? 'electron-cdp' : 'stream-json-cli'): ConnectorCapabilityFlags {
+        if (mode === 'electron-cdp') {
+            return { ...AGY_CDP_CAPABILITY_FLAGS }
+        }
+        const builtin = BUILTIN_CONNECTOR_MANIFESTS.find(m => m.id === 'agy')
+        return builtin ? { ...builtin.capabilities } : { ...AGY_CDP_CAPABILITY_FLAGS, liveDesktopSync: false, bidirectionalUserEcho: false }
+    }
+
+    /** Expose slot #1 for ConnectorRegistry (`electron-cdp`, priority 1). */
+    createTransportSlot(): ConnectorTransportSlot {
+        return {
+            kind: 'electron-cdp',
+            priority: 1,
+            probe: async (timeoutMs: number): Promise<TransportProbeResult> => {
+                const start = Date.now()
+                const discovery = await this.transport.probe(Math.min(timeoutMs, DEFAULT_CDP_TIMEOUT_MS))
+                return {
+                    available: discovery.ok,
+                    installed: discovery.ok || discovery.errorCode !== 'CDP_UNREACHABLE',
+                    loggedIn: discovery.ok,
+                    desktopRunning: discovery.ok,
+                    latencyMs: Date.now() - start,
+                    target: AGY_CDP_BRIDGE_TARGET,
+                    reason: discovery.ok
+                        ? undefined
+                        : (discovery.reason || `Antigravity Desktop 调试端口 127.0.0.1:${this.port} 未开启，已自动回落无头 CLI`),
+                }
+            },
+        }
+    }
+
+    /**
+     * Attempt to connect to Antigravity Desktop via 127.0.0.1:<port> and mount 120ms MutationObserver.
+     * Falls back cleanly to `stream-json-cli` when port is closed or host is not Electron.
+     */
+    async connectWithFallback(options: {
+        sessionId: string
+        timeoutMs?: number
+        startObserver?: boolean
+    }): Promise<AgyBridgeConnectResult> {
+        const discovery = await this.transport.connect(options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS)
+        if (!discovery.ok) {
+            return {
+                mode: 'stream-json-cli',
+                bridgeChannel: 'cli-headless',
+                fallbackUsed: true,
+                capabilities: this.getCapabilities('stream-json-cli'),
+                discovery,
+                reason: discovery.reason,
+            }
+        }
+
+        this.bindSession(options.sessionId)
+        if (options.startObserver !== false) {
+            try {
+                await this.transport.startStreamObserver()
+            } catch (error) {
+                await this.disconnect()
+                return {
+                    mode: 'stream-json-cli',
+                    bridgeChannel: 'cli-headless',
+                    fallbackUsed: true,
+                    capabilities: this.getCapabilities('stream-json-cli'),
+                    discovery,
+                    reason: error instanceof Error ? error.message : String(error),
+                }
+            }
+        }
+
+        return {
+            mode: 'electron-cdp',
+            bridgeChannel: 'desktop-bridge',
+            bridgeTarget: AGY_CDP_BRIDGE_TARGET,
+            fallbackUsed: false,
+            capabilities: this.getCapabilities('electron-cdp'),
+            discovery,
+        }
+    }
+
+    /** Bind an active session to stream events (also usable when a client is attached directly in tests). */
+    bindSession(sessionId: string): void {
+        this.boundSessionId = sessionId
+        if (this.unsubscribeTransport) {
+            this.unsubscribeTransport()
+        }
+        this.unsubscribeTransport = this.transport.subscribe((event) => {
+            this.handleTransportEvent(sessionId, event)
+        })
+    }
+
+    async disconnect(): Promise<void> {
+        if (this.unsubscribeTransport) {
+            this.unsubscribeTransport()
+            this.unsubscribeTransport = null
+        }
+        if (this.boundSessionId) {
+            this.antiEcho.clearSession(this.boundSessionId)
+            this.boundSessionId = null
+        }
+        await this.transport.disconnect()
+    }
+
+    /**
+     * Mobile -> Antigravity Desktop prompt injection:
+     * 1. Marks AntiEchoCache so MutationObserver seeing the new user bubble does not echo it back to mobile.
+     * 2. Verifies active desktop conversation matches target (RL-5) and injects via `Input.insertText` (RL-7).
+     * 3. Returns structured `BRIDGE_UI_MISMATCH` without blind clicking/typing on any UI/window mismatch.
+     */
+    async sendPromptFromMobile(params: {
+        sessionId: string
+        text: string
+        localId?: string
+        expectedConversation: ExpectedConversationTarget
+        allowSafeSwitch?: boolean
+        submitMode?: 'button' | 'enter'
+        now?: number
+    }): Promise<AgyBridgeSendResult> {
+        if (!this.transport.isConnected) {
+            return {
+                delivered: false,
+                errorCode: 'CDP_DISCONNECTED',
+                message: 'Antigravity 桌面直连已断开，请一键转后台 CLI 继续聊。',
+                recoverableViaCliFallback: true,
+            }
+        }
+
+        const now = params.now ?? Date.now()
+        const fp = this.textFingerprint(params.text)
+        if (params.localId) this.antiEcho.mark(params.sessionId, params.localId, now)
+        this.antiEcho.mark(params.sessionId, fp, now)
+
+        try {
+            await this.transport.injectPrompt({
+                text: params.text,
+                expectedConversation: params.expectedConversation,
+                allowSafeSwitch: params.allowSafeSwitch ?? false,
+                submitMode: params.submitMode,
+            })
+            return { delivered: true }
+        } catch (error) {
+            if (isBridgeUiMismatchError(error)) {
+                return {
+                    delivered: false,
+                    errorCode: BRIDGE_UI_MISMATCH_CODE,
+                    mismatchKind: error.details.mismatchKind,
+                    message: error.message,
+                    recoverableViaCliFallback: true,
+                }
+            }
+            return {
+                delivered: false,
+                errorCode: 'CDP_DISCONNECTED',
+                message: error instanceof Error ? error.message : String(error),
+                recoverableViaCliFallback: true,
+            }
+        }
+    }
+
+    /** Mobile -> Antigravity Desktop approval click with uniqueness & interactivity assertion. */
+    async respondApprovalFromMobile(params: {
+        sessionId: string
+        decision: ConnectorApprovalDecision
+        expectedConversation?: ExpectedConversationTarget
+    }): Promise<AgyBridgeSendResult> {
+        if (!this.transport.isConnected) {
+            return {
+                delivered: false,
+                errorCode: 'CDP_DISCONNECTED',
+                message: 'Antigravity 桌面直连已断开，无法远程点击审批按钮。',
+                recoverableViaCliFallback: true,
+            }
+        }
+        const action = params.decision.decision === 'approved' || params.decision.decision === 'approved_for_session'
+            ? 'allow'
+            : 'deny'
+        try {
+            await this.transport.clickApproval(action, params.expectedConversation)
+            this.emit({
+                type: 'approval_resolved',
+                sessionId: params.sessionId,
+                requestId: params.decision.requestId,
+                decision: params.decision.decision,
+                resolvedBy: 'mobile',
+                reason: params.decision.reason,
+                timestamp: Date.now(),
+            })
+            return { delivered: true }
+        } catch (error) {
+            if (isBridgeUiMismatchError(error)) {
+                return {
+                    delivered: false,
+                    errorCode: BRIDGE_UI_MISMATCH_CODE,
+                    mismatchKind: error.details.mismatchKind,
+                    message: error.message,
+                    recoverableViaCliFallback: true,
+                }
+            }
+            return {
+                delivered: false,
+                errorCode: 'CDP_DISCONNECTED',
+                message: error instanceof Error ? error.message : String(error),
+                recoverableViaCliFallback: true,
+            }
+        }
+    }
+
+    /** Mobile -> Antigravity Desktop stop button click with uniqueness assertion. */
+    async abortTurnFromMobile(params: {
+        sessionId: string
+        expectedConversation?: ExpectedConversationTarget
+    }): Promise<AgyBridgeSendResult> {
+        if (!this.transport.isConnected) {
+            return {
+                delivered: false,
+                errorCode: 'CDP_DISCONNECTED',
+                message: 'Antigravity 桌面直连已断开。',
+                recoverableViaCliFallback: true,
+            }
+        }
+        try {
+            await this.transport.clickStop(params.expectedConversation)
+            this.emit({
+                type: 'turn_state',
+                sessionId: params.sessionId,
+                state: 'aborted',
+                timestamp: Date.now(),
+            })
+            return { delivered: true }
+        } catch (error) {
+            if (isBridgeUiMismatchError(error)) {
+                return {
+                    delivered: false,
+                    errorCode: BRIDGE_UI_MISMATCH_CODE,
+                    mismatchKind: error.details.mismatchKind,
+                    message: error.message,
+                    recoverableViaCliFallback: true,
+                }
+            }
+            return {
+                delivered: false,
+                errorCode: 'CDP_DISCONNECTED',
+                message: error instanceof Error ? error.message : String(error),
+                recoverableViaCliFallback: true,
+            }
+        }
+    }
+
+    subscribe(listener: (event: ConnectorRealtimeEvent) => void): () => void {
+        this.listeners.add(listener)
+        return () => this.listeners.delete(listener)
+    }
+
+    private handleTransportEvent(sessionId: string, event: ElectronCdpStreamEvent): void {
+        if (event.type === 'user_message') {
+            const fp = this.textFingerprint(event.text)
+            if (this.antiEcho.consumeOrMark(sessionId, fp, event.timestamp)) {
+                return // Drop mobile-originated echo (RL-7)
+            }
+            this.emit({
+                type: 'user_message',
+                sessionId,
+                text: event.text,
+                origin: 'desktop',
+                timestamp: event.timestamp,
+            })
+            return
+        }
+
+        if (event.type === 'assistant_delta') {
+            this.emit({
+                type: 'assistant_delta',
+                sessionId,
+                channel: 'text',
+                delta: event.delta,
+                streamId: `agy-cdp-${event.messageIndex}`,
+                timestamp: event.timestamp,
+            })
+            return
+        }
+
+        if (event.type === 'thinking_state') {
+            this.emit({
+                type: 'turn_state',
+                sessionId,
+                state: event.thinking ? 'started' : 'completed',
+                timestamp: event.timestamp,
+            })
+            return
+        }
+
+        if (event.type === 'approval_state' && event.visible) {
+            this.emit({
+                type: 'approval_request',
+                sessionId,
+                requestId: `agy-cdp-approval-${event.timestamp}`,
+                toolName: 'desktop_action',
+                timestamp: event.timestamp,
+            })
+            return
+        }
+
+        if (event.type === 'ui_mismatch') {
+            this.emit({
+                type: 'turn_state',
+                sessionId,
+                state: 'error',
+                error: `${BRIDGE_UI_MISMATCH_CODE}: ${event.error.message}`,
+                timestamp: event.timestamp,
+            })
+        }
+    }
+
+    private textFingerprint(text: string): string {
+        return `agy-txt:${text.trim().slice(0, 256)}:${text.trim().length}`
+    }
+
+    private emit(event: ConnectorRealtimeEvent): void {
+        this.onLiveStreamEvent?.(event)
+        for (const listener of this.listeners) {
+            try { listener(event) } catch { /* isolate subscriber errors */ }
+        }
+    }
+}

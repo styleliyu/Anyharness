@@ -230,6 +230,7 @@ export function renderWorkspacesPage() {
                                 <span>对手机开放</span>
                                 <button type="button" class="switch" role="switch" aria-checked="true" data-ws-toggle="${escapeHtml(ws.path)}" data-next-visible="false"><span class="switch-thumb"></span></button>
                             </label>
+                            <button type="button" class="btn btn-primary btn-xs" data-launch-agy-bridge="${escapeHtml(ws.path)}" title="以本机 127.0.0.1 CDP 调试端口直连启动 Antigravity 打开此目录">直连 Antigravity</button>
                             <button type="button" class="btn btn-secondary btn-xs" data-open-tool="antigravity" data-tool-dir="${escapeHtml(ws.path)}">Antigravity</button>
                             <button type="button" class="btn btn-secondary btn-xs" data-open-tool="vscode" data-tool-dir="${escapeHtml(ws.path)}">VS Code</button>
                             <button type="button" class="btn btn-secondary btn-xs" data-open-tool="terminal" data-tool-dir="${escapeHtml(ws.path)}">终端</button>

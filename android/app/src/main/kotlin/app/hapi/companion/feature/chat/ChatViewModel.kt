@@ -226,6 +226,7 @@ class ChatViewModel(
     val mentionSuggestions: StateFlow<List<MentionSuggestion>> get() = composerController.mentionSuggestions
     val queueBusy: MutableStateFlow<Boolean> get() = queueController.queueBusy
     val queueControl: StateFlow<QueueControl?> get() = queueController.queueControl
+    val bridgeMismatch: StateFlow<BridgeMismatchState?> get() = queueController.bridgeMismatch
     val config: StateFlow<SessionConfigUi> get() = capabilityController.config
 
     // Pipeline memo state — touched only inside the single uiState map stage.
@@ -708,6 +709,15 @@ class ChatViewModel(
         }
     }
 
+    fun dismissBridgeMismatch() {
+        queueController.dismissBridgeMismatch()
+    }
+
+    fun fallbackToHeadlessCli() {
+        queueController.dismissBridgeMismatch()
+        reopenSession()
+    }
+
     fun reopenSession() {
         if (!sessionOpPending.compareAndSet(expect = false, update = true)) return
         scope.launch {
@@ -750,7 +760,12 @@ class ChatViewModel(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
-                if (error is ApiError && (error.status == 404 || error.status == 409)) {
+                val mismatch = with(ChatQueueController) { error.parseBridgeMismatch() }
+                if (mismatch != null) {
+                    permissionOverrides.update { it - requestId }
+                    queueController.reportBridgeMismatch(mismatch)
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.BridgeUiMismatch(mismatch.message)))
+                } else if (error is ApiError && (error.status == 404 || error.status == 409)) {
                     permissionOverrides.update { it + (requestId to PermissionRowOverride.AlreadyHandled) }
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionAlreadyHandled))
                 } else {

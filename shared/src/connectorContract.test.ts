@@ -105,8 +105,17 @@ describe('connectorContract (v0.12.0 Stage 0)', () => {
         expect(APP_ERROR_CODES.BRIDGE_UNAVAILABLE).toBe('bridge_unavailable')
         expect(APP_ERROR_CODES.BRIDGE_DISCONNECTED).toBe('bridge_disconnected')
         expect(APP_ERROR_CODES.BRIDGE_SETUP_REQUIRED).toBe('bridge_setup_required')
+        expect(APP_ERROR_CODES.BRIDGE_UI_MISMATCH).toBe('BRIDGE_UI_MISMATCH')
+        expect(APP_ERROR_CODES.BRIDGE_CONVERSATION_MISMATCH).toBe('bridge_conversation_mismatch')
         expect(APP_ERROR_MESSAGES_ZH[APP_ERROR_CODES.BRIDGE_UNAVAILABLE]).toContain('CLI')
         expect(APP_ERROR_MESSAGES_ZH[APP_ERROR_CODES.BRIDGE_DISCONNECTED]).toContain('CLI')
         expect(APP_ERROR_MESSAGES_ZH[APP_ERROR_CODES.BRIDGE_SETUP_REQUIRED]).toContain('插件')
+        expect(APP_ERROR_MESSAGES_ZH[APP_ERROR_CODES.BRIDGE_UI_MISMATCH]).toContain('CLI')
+        expect(APP_ERROR_MESSAGES_ZH[APP_ERROR_CODES.BRIDGE_CONVERSATION_MISMATCH]).toContain('窗口')
+    })
+
+    it('wires agy manifest to electron-cdp slot #1 with stream-json-cli fallback', () => {
+        const agy = BUILTIN_CONNECTOR_MANIFESTS.find(m => m.id === 'agy')!
+        expect(agy.supportedTransports).toEqual(['electron-cdp', 'stream-json-cli'])
     })
 })

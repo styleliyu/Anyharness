@@ -6,7 +6,9 @@ import {
     setTextIfChanged,
     escapeHtml,
     showToast,
-    agentShortLabel
+    agentShortLabel,
+    getAgyBridgePrefs,
+    saveAgyBridgePrefs
 } from '../store.js';
 import { healthSummary } from '../logic.js';
 
@@ -142,10 +144,12 @@ function buildInlineDefaultsHtml(agentId) {
 async function ensureCustomAcpAgents(force = false) {
     if (!force && state.customAcpLoaded) return;
     try {
-        const [acpRes, dshRes, codexRes] = await Promise.all([
+        const agyPrefs = getAgyBridgePrefs();
+        const [acpRes, dshRes, codexRes, agyRes] = await Promise.all([
             api['get-custom-acp-agents']?.().catch(() => null),
             api['dsh-bridge-status']?.().catch(() => null),
-            api['codex-daemon-status']?.().catch(() => null)
+            api['codex-daemon-status']?.().catch(() => null),
+            api['agy-bridge-status']?.(agyPrefs.port).catch(() => null)
         ]);
         if (Array.isArray(acpRes?.agents)) {
             state.customAcpAgents = acpRes.agents;
@@ -157,7 +161,43 @@ async function ensureCustomAcpAgents(force = false) {
         if (codexRes) {
             state.codexDaemonStatus = codexRes;
         }
+        if (agyRes) {
+            state.agyBridgeStatus = agyRes;
+        }
     } catch { /* ignore */ }
+}
+
+function buildAgyBridgeControlsHtml() {
+    const prefs = getAgyBridgePrefs();
+    const st = state.agyBridgeStatus;
+    const statusText = st?.message
+        || `仅限本机 127.0.0.1:${prefs.port} 回环直连；未开启调试端口时自动回落后台 agy CLI。`;
+    const toneStyle = st?.state === 'single_instance_locked' || st?.state === 'port_conflict_chrome'
+        ? 'color:var(--terra);'
+        : st?.ready
+            ? 'color:var(--sage);'
+            : 'color:var(--text-muted);';
+    const launchLabel = st?.ready ? '直连端口已就绪（重新检查）' : '以直连模式启动 Antigravity';
+    return `
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:grid;gap:6px;">
+            <div style="font-size:12px;color:var(--text-muted);font-weight:500;">Antigravity Desktop 2.0 桌面直连（127.0.0.1 CDP · 零剪贴板污染）</div>
+            <div style="font-size:11.5px;${toneStyle}">${escapeHtml(statusText)}</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;">
+                <label style="display:inline-flex;align-items:center;gap:4px;">
+                    <span>调试端口</span>
+                    <input type="number" min="1024" max="65535" value="${escapeHtml(String(prefs.port))}" data-agy-bridge-port class="log-select" style="width:82px;padding:3px 6px;" title="默认 9333，严禁使用 9222" />
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="附加 --disable-renderer-backgrounding 缓解最小化/锁屏节流">
+                    <input type="checkbox" data-agy-bridge-bg-throttle ${prefs.disableBackgroundThrottle ? 'checked' : ''} />
+                    <span>防后台节流</span>
+                </label>
+            </div>
+            <div class="btn-row">
+                <button type="button" class="btn ${st?.ready ? 'btn-secondary' : 'btn-primary'} btn-xs" data-agy-bridge-action="launch">${escapeHtml(launchLabel)}</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-agy-bridge-action="probe">检测端口</button>
+            </div>
+        </div>
+    `;
 }
 
 function buildCodexDaemonHintHtml() {
@@ -206,6 +246,9 @@ function buildBridgeStatusPill(agent) {
     const hasDesktopBridgeSession = state.sessions.some(
         s => String(s.flavor || '').toLowerCase() === agent.id && s.bridgeChannel === 'desktop-bridge'
     );
+    if (agent.id === 'agy' && state.agyBridgeStatus?.ready) {
+        return `<span class="pill pill-sage" title="本机 127.0.0.1:${escapeHtml(String(state.agyBridgeStatus.port))} Electron CDP 已就绪">CDP 直连就绪 (:${escapeHtml(String(state.agyBridgeStatus.port))})</span>`;
+    }
     if (agent.id === 'dsh' && state.dshBridgeStatus?.installed) {
         if (state.dshBridgeStatus.overwritten) {
             return `<span class="pill pill-terra" title="检测到 DSH 更新覆写了插件配置">插件待重挂</span>`;
@@ -329,6 +372,7 @@ export function renderAgentsPage() {
                     <div>已关联：${wsCount} 个目录 · ${sessCount} 个活跃/本地窗口</div>
                 </div>
                 <div class="agent-path-line" title="${escapeHtml(agent.executable || '')}">${escapeHtml(agent.executable || '点击右上角 ⋯ 手动选择程序')}</div>
+                ${agent.id === 'agy' ? buildAgyBridgeControlsHtml() : ''}
                 ${agent.id === 'dsh' ? buildDshBridgeControlsHtml() : ''}
                 ${agent.id === 'codex' ? buildCodexDaemonHintHtml() : ''}
                 ${buildInlineDefaultsHtml(agent.id)}
@@ -444,6 +488,7 @@ export function bindAgentsEvents({ refreshAll, refreshAgentsAndDiagnostics }) {
     $('agents-redetect-btn').addEventListener('click', async () => {
         await refreshAgentsAndDiagnostics({ force: true });
         await ensureAgentDefaultsAndCatalog(true);
+        await ensureCustomAcpAgents(true);
         renderAgentsPage();
         showToast('已重新探测本机 Agent CLI 环境与模型目录');
     });
@@ -453,6 +498,34 @@ export function bindAgentsEvents({ refreshAll, refreshAgentsAndDiagnostics }) {
         syncHealthStripState();
     });
     $('agent-primary-grid').addEventListener('click', async (event) => {
+        const agyBtn = event.target?.closest?.('[data-agy-bridge-action]');
+        if (agyBtn) {
+            const action = agyBtn.dataset.agyBridgeAction;
+            const prefs = getAgyBridgePrefs();
+            try {
+                if (action === 'probe') {
+                    const st = await api['agy-bridge-status'](prefs.port);
+                    state.agyBridgeStatus = st;
+                    renderAgentsPage();
+                    showToast(st?.message || '已完成端口检测', st?.state === 'port_conflict_chrome' || st?.state === 'invalid_port');
+                } else if (action === 'launch') {
+                    agyBtn.disabled = true;
+                    const res = await api['launch-antigravity-bridge']({
+                        port: prefs.port,
+                        disableBackgroundThrottle: prefs.disableBackgroundThrottle
+                    });
+                    const st = await api['agy-bridge-status'](prefs.port).catch(() => null);
+                    if (st) state.agyBridgeStatus = st;
+                    renderAgentsPage();
+                    showToast(res?.message || '已发送 Antigravity 直连启动指令', !res?.ok);
+                }
+            } catch (error) {
+                showToast(error.message || 'Antigravity 直连操作失败', true);
+            } finally {
+                agyBtn.disabled = false;
+            }
+            return;
+        }
         const dshBtn = event.target?.closest?.('[data-dsh-bridge-action]');
         if (!dshBtn) return;
         const action = dshBtn.dataset.dshBridgeAction;
@@ -475,6 +548,27 @@ export function bindAgentsEvents({ refreshAll, refreshAgentsAndDiagnostics }) {
         }
     });
     $('agent-primary-grid').addEventListener('change', async (event) => {
+        const portInput = event.target?.closest?.('input[data-agy-bridge-port]');
+        if (portInput) {
+            const parsed = Number.parseInt(portInput.value.trim(), 10);
+            if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535 || parsed === 9222) {
+                showToast('端口需在 1024–65535 之间且不可使用 9222（默认 9333）', true);
+                portInput.value = String(getAgyBridgePrefs().port);
+                return;
+            }
+            saveAgyBridgePrefs({ port: parsed });
+            const st = await api['agy-bridge-status']?.(parsed).catch(() => null);
+            if (st) state.agyBridgeStatus = st;
+            renderAgentsPage();
+            showToast(`已将 Antigravity 调试端口设为 127.0.0.1:${parsed}`);
+            return;
+        }
+        const bgCheck = event.target?.closest?.('input[data-agy-bridge-bg-throttle]');
+        if (bgCheck) {
+            saveAgyBridgePrefs({ disableBackgroundThrottle: Boolean(bgCheck.checked) });
+            showToast(bgCheck.checked ? '已开启防后台节流参数 (--disable-renderer-backgrounding)' : '已关闭防后台节流参数');
+            return;
+        }
         const select = event.target?.closest?.('select[data-default-agent]');
         if (!select) return;
         const agentId = select.dataset.defaultAgent;

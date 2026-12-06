@@ -297,6 +297,7 @@ export class ConnectorRegistry {
 }
 
 export interface BuiltinConnectorProbes {
+    agyCdpProbe?: (timeoutMs: number) => Promise<TransportProbeResult>
     codexDaemonProbe?: (timeoutMs: number) => Promise<TransportProbeResult>
     codexStandaloneProbe?: (timeoutMs: number) => Promise<TransportProbeResult>
     dshPluginProbe?: (timeoutMs: number) => Promise<TransportProbeResult>
@@ -323,6 +324,11 @@ export function createBuiltinConnectorRegistry(probes: BuiltinConnectorProbes = 
     registry.register({
         manifest: agyManifest,
         transports: [
+            {
+                kind: 'electron-cdp',
+                priority: 1,
+                probe: probes.agyCdpProbe ?? unavailableProbe('antigravity desktop CDP port (9333) not enabled'),
+            },
             {
                 kind: 'stream-json-cli',
                 priority: 2,

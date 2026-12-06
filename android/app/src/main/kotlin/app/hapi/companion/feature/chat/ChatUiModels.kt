@@ -120,6 +120,13 @@ data class SessionConfigUi(
     val deviceAuthPrompt: CodexDeviceAuthResponse? = null,
 )
 
+/** Blocked-send / UI-mismatch state surfaced above the composer for desktop bridges (v0.13.0). */
+data class BridgeMismatchState(
+    val code: String,
+    val message: String,
+    val isConversationMismatch: Boolean,
+)
+
 /** One-shot side effects for the screen. */
 sealed interface ChatEvent {
     data class SessionSuperseded(val sessionId: String) : ChatEvent
@@ -148,6 +155,7 @@ sealed interface ChatNotice {
     data class ModelsLoadFailed(val detail: String?) : ChatNotice
     data class ReadStateFailed(val detail: String?) : ChatNotice
     data class ConfigUpdateFailed(val detail: String?) : ChatNotice
+    data class BridgeUiMismatch(val detail: String?) : ChatNotice
 }
 
 /** A permission decision the UI can request (bodies mirror `PermissionFooter.tsx`). */

@@ -16,6 +16,10 @@ const {
     restoreDshBridgeBackup
 } = require('../services/dshBridgeInstaller.cjs');
 const { probeCodexDaemonStatus } = require('../services/codexDaemonProbe.cjs');
+const {
+    inspectAntigravityBridgeStatus,
+    launchAntigravityWithBridge
+} = require('../services/antigravityBridge.cjs');
 
 const ALLOWED_DEV_TOOLS = new Set(['vscode', 'antigravity', 'terminal']);
 
@@ -404,6 +408,29 @@ function registerIpcHandlers({
     handle('codex-daemon-status', async () => probeCodexDaemonStatus({
         openWorkspaces: controller.config?.workspaceRoots ?? []
     }));
+    handle('agy-bridge-status', async (port) => inspectAntigravityBridgeStatus({ port }));
+    handle('launch-antigravity-bridge', async (payload = {}) => {
+        const rawDir = typeof payload?.directory === 'string' && payload.directory.trim()
+            ? controller.resolveAllowedDirectory(payload.directory)
+            : '';
+        const result = await launchAntigravityWithBridge({
+            directory: rawDir,
+            port: payload?.port,
+            disableBackgroundThrottle: payload?.disableBackgroundThrottle !== false,
+            controller,
+            spawnFn: spawnDetached
+        });
+        if (result.status === 'single_instance_locked') {
+            await dialog.showMessageBox(getMainWindow(), {
+                type: 'warning',
+                buttons: ['我知道了'],
+                defaultId: 0,
+                message: '请先彻底退出正在运行的 Antigravity（含托盘图标）',
+                detail: result.message
+            });
+        }
+        return result;
+    });
 }
 
-module.exports = { registerIpcHandlers };
+module.exports = { registerIpcHandlers, spawnDetached };

@@ -184,6 +184,7 @@ internal fun ChatScreen(
     var gitChangesError by remember(viewModel.sessionId) { mutableStateOf<String?>(null) }
     var gitRefreshTick by remember(viewModel.sessionId) { mutableStateOf(0) }
     val queueBusy by viewModel.queueBusy.collectAsState()
+    val bridgeMismatch by viewModel.bridgeMismatch.collectAsState()
     val editingQueue by viewModel.editingQueue.collectAsState()
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
     val appGraph = LocalAppGraph.current
@@ -512,6 +513,13 @@ internal fun ChatScreen(
                             Text(if (configState.catalogRefreshPending) "模型目录刷新中，草稿已保留" else "设置尚未确认，后续输入已暂停", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = { configSheetSection = ConfigSheetSection.ALL }) { Text("核对设置") }
                         }
+                    }
+                    bridgeMismatch?.let { mismatch ->
+                        BridgeMismatchBar(
+                            mismatch = mismatch,
+                            onFallbackCli = viewModel::fallbackToHeadlessCli,
+                            onDismiss = viewModel::dismissBridgeMismatch,
+                        )
                     }
                     if (!state.header.active && !state.isInitialLoading && !state.loadFailed) {
                         if (state.header.bridgeChannel == "desktop-bridge") {
@@ -1203,6 +1211,55 @@ private fun compactPermissionLabel(mode: PermissionMode): String = when (mode.wi
  * (B-M3ab), Reopen is the explicit restart without a message.
  */
 @Composable
+private fun BridgeMismatchBar(
+    mismatch: BridgeMismatchState,
+    onFallbackCli: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = if (mismatch.isConversationMismatch) "已阻止发送 · 桌面激活窗口不匹配" else "已阻止操作 · 桌面界面不匹配 (${mismatch.code})",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = mismatch.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("知道了", fontSize = 12.sp, color = MaterialTheme.colorScheme.onErrorContainer)
+                }
+                TextButton(onClick = onFallbackCli) {
+                    Text(
+                        "转后台 CLI 继续聊",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun BridgeDisconnectedBar(target: String?, onFallbackCli: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
@@ -1435,4 +1492,5 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     is ChatNotice.ModelsLoadFailed -> notice.detail ?: context.getString(R.string.chat_notice_models_failed)
     is ChatNotice.ReadStateFailed -> notice.detail ?: context.getString(R.string.chat_notice_read_state_failed)
     is ChatNotice.ConfigUpdateFailed -> notice.detail ?: context.getString(R.string.chat_notice_config_failed)
+    is ChatNotice.BridgeUiMismatch -> notice.detail ?: "桌面窗口界面不匹配，已阻止发送以防误触，可一键转后台 CLI 继续聊"
 }

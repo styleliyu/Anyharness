@@ -155,6 +155,25 @@ export const DEFAULT_ACP_CAPABILITY_FLAGS: ConnectorCapabilityFlags = {
     dormantPreConfig: true,
 }
 
+export const AGY_CDP_CAPABILITY_FLAGS: ConnectorCapabilityFlags = {
+    liveDesktopSync: true,
+    bidirectionalUserEcho: true,
+    remoteApproval: true,
+    interactiveQuestions: false,
+    steerMidTurn: false,
+    compactContext: false,
+    rollbackOrFork: false,
+    structuredToolArgs: false,
+    turnDiff: false,
+    fileMentions: true,
+    mediaAttachments: false,
+    deviceAuth: false,
+    mcpAndPlugins: true,
+    subagents: false,
+    sandboxToggle: false,
+    dormantPreConfig: true,
+}
+
 export const BUILTIN_CONNECTOR_MANIFESTS: readonly AgentConnectorManifest[] = [
     {
         id: 'agy',
@@ -162,7 +181,7 @@ export const BUILTIN_CONNECTOR_MANIFESTS: readonly AgentConnectorManifest[] = [
         shortLabel: 'AGY',
         accentTone: 'sage',
         source: 'builtin',
-        supportedTransports: ['stream-json-cli'],
+        supportedTransports: ['electron-cdp', 'stream-json-cli'],
         usageReporting: 'native',
         capabilities: {
             liveDesktopSync: false,

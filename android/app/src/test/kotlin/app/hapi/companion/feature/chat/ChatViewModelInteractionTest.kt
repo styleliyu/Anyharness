@@ -694,6 +694,43 @@ class ChatViewModelInteractionTest {
         assertTrue(oldRows.isEmpty())
     }
 
+    @Test
+    fun `BRIDGE_UI_MISMATCH blocks wrong-window send restores draft and supports one-tap CLI fallback`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "agy"))
+        harness.api.sendFailures += ApiError(
+            status = 409,
+            message = "目标对话与桌面当前激活窗口不匹配，已阻止发送以防发错窗口",
+            code = "BRIDGE_UI_MISMATCH",
+        )
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+
+        val noticeDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            harness.viewModel.events
+                .filterIsInstance<ChatEvent.Notice>()
+                .first()
+                .notice
+        }
+
+        harness.viewModel.setComposerText("发给项目 A 的指令")
+        harness.viewModel.sendMessage()
+        testScheduler.runCurrent()
+
+        val mismatch = harness.viewModel.bridgeMismatch.first { it != null }
+        assertNotNull(mismatch)
+        assertEquals("BRIDGE_UI_MISMATCH", mismatch.code)
+        assertTrue(mismatch.isConversationMismatch)
+        assertTrue(mismatch.message.contains("激活窗口"))
+        assertEquals("发给项目 A 的指令", harness.viewModel.composer.value.text)
+        assertTrue(harness.window().state.value.messages.none { it.localId == "local-1" })
+        assertIs<ChatNotice.BridgeUiMismatch>(noticeDeferred.await())
+
+        harness.viewModel.fallbackToHeadlessCli()
+        testScheduler.runCurrent()
+        assertNull(harness.viewModel.bridgeMismatch.value)
+        assertTrue("reopen:$IX_SESSION" in harness.sessionStore.calls.value)
+    }
+
     // --------------------------------------------------------- attachments --
 
     private fun preparedShot(id: String = "att-1", filename: String = "shot.jpg") = PreparedAttachment(

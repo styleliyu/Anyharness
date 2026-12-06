@@ -47,7 +47,9 @@ const ALLOWED_CHANNELS = [
     'dsh-bridge-install',
     'dsh-bridge-uninstall',
     'dsh-bridge-restore',
-    'codex-daemon-status'
+    'codex-daemon-status',
+    'agy-bridge-status',
+    'launch-antigravity-bridge'
 ];
 
 const bridge = Object.fromEntries(ALLOWED_CHANNELS.map(name => [name, call(name)]));

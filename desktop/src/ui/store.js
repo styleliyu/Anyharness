@@ -10,6 +10,7 @@ export const state = {
     customAcpLoaded: false,
     dshBridgeStatus: null,
     codexDaemonStatus: null,
+    agyBridgeStatus: null,
     workspaces: [],
     sessions: [],
     devices: [],
@@ -82,6 +83,39 @@ export function formatRelativeTime(timestamp) {
 
 export function normalizeKey(p) {
     return String(p ?? '').trim().replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+const AGY_BRIDGE_PREFS_KEY = 'anyharness.desktop.agyBridgePrefs.v1';
+
+export function getAgyBridgePrefs() {
+    let port = 9333;
+    let disableBackgroundThrottle = true;
+    try {
+        const raw = localStorage.getItem(AGY_BRIDGE_PREFS_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            const p = Number.parseInt(String(parsed?.port ?? 9333), 10);
+            if (Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== 9222) port = p;
+            if (typeof parsed?.disableBackgroundThrottle === 'boolean') {
+                disableBackgroundThrottle = parsed.disableBackgroundThrottle;
+            }
+        }
+    } catch { /* ignore storage errors */ }
+    return { port, disableBackgroundThrottle };
+}
+
+export function saveAgyBridgePrefs(next = {}) {
+    const current = getAgyBridgePrefs();
+    const merged = {
+        port: Number.isInteger(next.port) ? next.port : current.port,
+        disableBackgroundThrottle: typeof next.disableBackgroundThrottle === 'boolean'
+            ? next.disableBackgroundThrottle
+            : current.disableBackgroundThrottle
+    };
+    try {
+        localStorage.setItem(AGY_BRIDGE_PREFS_KEY, JSON.stringify(merged));
+    } catch { /* ignore storage errors */ }
+    return merged;
 }
 
 export function isWithinDir(targetPath, rootPath) {

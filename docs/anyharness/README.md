@@ -1,11 +1,11 @@
 # AnyHarness 文档中心（README）
 
 - **最近更新**：2026-12-06
-- **仓库模式**：纯本地 Git 仓库（`main` 为当前开发主线，当前活跃规划版本为 `v0.13.0`；`v0.11.0` 与 `v0.12.0` 代码与必要验证已完工归档，双端打包顺延至 `v0.13.0` 后三轮统一出包；`v0.10.0` 及 `v0.9.0` 均已完工发版并归档，`anyharness/v0.4.0` 为 `v0.4.0` 正式封版基线，`archive/v0.3.0-pi` 为旧版完整快照，`base/hapi-upstream` 为上游分叉基线）
+- **仓库模式**：纯本地 Git 仓库（`main` 为当前开发主线；`v0.11.0`–`v0.13.0` 新三轮已全部完工并完成双端统一发版归档；`v0.10.0` 及 `v0.9.0` 均已完工发版并归档，`anyharness/v0.4.0` 为 `v0.4.0` 正式封版基线，`archive/v0.3.0-pi` 为旧版完整快照，`base/hapi-upstream` 为上游分叉基线）
 
 > **致开发者与协作 Agent（渐进式披露入口）**  
 > 本项目按 **「长期总领文档 + 分版本三件套（`PRD.md` / `DESIGN.md` / `EXECUTION.md`）」** 组织。  
-> 当前规划了体量可控的新三轮演进路线：**`v0.11.0`（代码完工已归档，打包顺延）** → **`v0.12.0`（代码完工已归档，打包顺延）** → **`v0.13.0`（当前活跃 · 通用 Electron CDP 桥接与 Antigravity 桌面直连，并三轮统一双端出包）**；`v0.10.0` 及历史 `v0.7.0`–`v0.9.0` 均已完工交付。
+> 新三轮演进路线 **`v0.11.0`（彻底清仓与原生归位）** → **`v0.12.0`（薄注册表、通用 ACP 与 DSH/Codex 直连）** → **`v0.13.0`（通用 Electron CDP 桥接、Antigravity Desktop 2.0 直连与双端统一出包）** 均已完工交付并归档。
 
 ---
 
@@ -19,11 +19,11 @@
 
 ---
 
-## 2. 新三轮演进规划（v0.11.0 → v0.12.0 → v0.13.0 · 含红队暗坑 #1–#10 防护）
+## 2. 新三轮演进规划（v0.11.0 → v0.12.0 → v0.13.0 · 已全部完工并统一发版归档）
 
 | 触发口令 | 版本 | 核心范围 | 权威三件套入口 |
 |---|---|---|---|
-| **「开始 v0.13.0」** / **「开始 Stage 0」** | **v0.13.0（当前活跃 · 通用 Electron CDP 与 AGY 直连）** | 抽离通用仅限 `127.0.0.1` 的 **`ElectronCdpTransport` 积木**（默认端口 **`9333`** 避开 `9222`、Electron 宿主严格校验防误连 Chrome、热更新选择器表 + 唯一断言 + 防发错窗口），首批适配 **Antigravity Desktop 2.0** 与底座单实例锁检测一键启动（未来可复用于 Claude Desktop 等），并完成 `v0.11.0`–`v0.13.0` 双端统一出包 | [EXECUTION（第一实现权威）](versions/v0.13.0/EXECUTION.md) · [PRD](versions/v0.13.0/PRD.md) · [DESIGN（含红线 RL-1–RL-9）](versions/v0.13.0/DESIGN.md) |
+| **「开始 v0.13.0」** *(已发布归档)* | **v0.13.0（已发布并归档 · 通用 Electron CDP、AGY 直连与三轮统一双端发版）** | 抽离通用仅限 `127.0.0.1` 的 **`ElectronCdpTransport` 积木**（默认端口 **`9333`** 避开 `9222`、Electron 宿主严格校验防误连 Chrome、热更新选择器表 + 唯一断言 + 防发错窗口），首批适配 **Antigravity Desktop 2.0** 与底座单实例锁检测一键启动（未来可复用于 Claude Desktop 等），并完成 `v0.11.0`–`v0.13.0` 双端统一出包 | [EXECUTION（已归档）](versions/v0.13.0/EXECUTION.md) · [PRD（已归档）](versions/v0.13.0/PRD.md) · [DESIGN（已归档）](versions/v0.13.0/DESIGN.md) |
 | **「开始 v0.12.0」** *(已完工归档)* | **v0.12.0（代码完工并归档 · 打包顺延至 v0.13.0 后）** | 落地轻量 `ConnectorRegistry`（完整 5 维契约 + 16 项能力标志位）+ **通用 ACP 新厂商配置化接入入口**（保留主力原生强协议不降级）；打通 **DSH Desktop（Cordis 插件 · 熔断/单入口防重/更新巡检/救砖）** 与 **Codex Desktop（补 Windows 内置二进制探测 + 共享 `app-server daemon`）** 两条官方协议直连 | [EXECUTION（已归档）](versions/v0.12.0/EXECUTION.md) · [PRD（已归档）](versions/v0.12.0/PRD.md) · [DESIGN（已归档）](versions/v0.12.0/DESIGN.md) |
 | **「开始 v0.11.0」** *(已完工归档)* | **v0.11.0（代码完工并归档 · 打包顺延至 v0.13.0 后）** | 清 7 个废弃 CLI Agent、Hub `cursor/`、全链路 FCM/Firebase、12 张废表（v37→v39）；原生存储归位（异步直读 + `LiveStreamBuffer` 零双存）+ 原生 Token/DSH 余额直提；机器级能力快照与休眠预选 + `/api/agent-defaults`；四处多 Agent 多选筛选；合并 `hapi host` 单进程宿主与 `HostSupervisor` | [EXECUTION（已归档）](versions/v0.11.0/EXECUTION.md) · [PRD（已归档）](versions/v0.11.0/PRD.md) · [DESIGN（已归档）](versions/v0.11.0/DESIGN.md) |
 

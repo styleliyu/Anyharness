@@ -16,7 +16,7 @@ export const DEFAULT_CODEX_DAEMON_PROBE_TIMEOUT_MS = 500
 export const ANYHARNESS_CODEX_CLIENT_INFO = {
     name: 'anyharness',
     title: 'AnyHarness',
-    version: '0.12.0',
+    version: '0.13.0',
 } as const
 export const ANYHARNESS_CODEX_ORIGINATOR = 'anyharness'
 

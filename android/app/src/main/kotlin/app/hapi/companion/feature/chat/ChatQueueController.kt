@@ -34,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -68,6 +69,16 @@ internal class ChatQueueController(
     val queueControl: StateFlow<QueueControl?> = sessionStore.sessionDetail(sessionId)
         .map { it?.queueControl }
         .stateIn(scope, SharingStarted.Eagerly, null)
+    private val _bridgeMismatch = MutableStateFlow<BridgeMismatchState?>(null)
+    val bridgeMismatch: StateFlow<BridgeMismatchState?> = _bridgeMismatch.asStateFlow()
+
+    fun dismissBridgeMismatch() {
+        _bridgeMismatch.value = null
+    }
+
+    fun reportBridgeMismatch(mismatch: BridgeMismatchState) {
+        _bridgeMismatch.value = mismatch
+    }
 
     var pendingQueueRequest: QueueControlRequest? = null
 
@@ -312,12 +323,20 @@ internal class ChatQueueController(
             )
             try {
                 api.sendMessage(sessionId, request)
+                _bridgeMismatch.value = null
                 composer.finishQueuedEditAfterSend()
                 store.updateStatus(localId, successStatus())
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
+                val mismatch = error.parseBridgeMismatch()
                 when {
+                    mismatch != null -> {
+                        store.removeMessage(localId)
+                        composer.restoreUnsettledInput(text, attachments)
+                        _bridgeMismatch.value = mismatch
+                        emitEvent(ChatEvent.Notice(ChatNotice.BridgeUiMismatch(mismatch.message)))
+                    }
                     error is ApiError && error.code == "control_unsettled" -> {
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
@@ -549,8 +568,34 @@ internal class ChatQueueController(
         }
     }
 
-    private companion object {
+    internal companion object {
         fun Exception.isSessionInactive(): Boolean =
             this is ApiError && status == 409 && code == "session_inactive"
+
+        fun Exception.parseBridgeMismatch(): BridgeMismatchState? {
+            val apiError = this as? ApiError ?: return null
+            val rawCode = apiError.code.orEmpty()
+            val rawMsg = apiError.message.orEmpty()
+            val isUiMismatch = rawCode.equals("BRIDGE_UI_MISMATCH", ignoreCase = true)
+                || rawCode.equals("bridge_conversation_mismatch", ignoreCase = true)
+                || rawMsg.contains("BRIDGE_UI_MISMATCH", ignoreCase = true)
+            if (!isUiMismatch) return null
+            val isConvMismatch = rawCode.equals("bridge_conversation_mismatch", ignoreCase = true)
+                || rawMsg.contains("conversation_mismatch", ignoreCase = true)
+                || rawMsg.contains("激活窗口")
+                || rawMsg.contains("发错窗口")
+            val message = rawMsg.trim().ifEmpty {
+                if (isConvMismatch) {
+                    "目标对话与桌面当前激活窗口不匹配，已阻止发送以防发错窗口，草稿已保留。"
+                } else {
+                    "桌面窗口界面元素不匹配或已更新（BRIDGE_UI_MISMATCH），已阻止误触，草稿已保留。"
+                }
+            }
+            return BridgeMismatchState(
+                code = rawCode.ifBlank { "BRIDGE_UI_MISMATCH" },
+                message = message,
+                isConversationMismatch = isConvMismatch,
+            )
+        }
     }
 }

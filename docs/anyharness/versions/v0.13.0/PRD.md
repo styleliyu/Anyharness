@@ -6,8 +6,8 @@
   - 独立攻克 **无开放多轮续聊 API 的 Electron 桌面应用** 的实时同步难题；
   - 借鉴 `optimistengineer/remoat` / `ythx-101/antigravity-bridge` 成熟机制，先抽离 **通用、仅限 `127.0.0.1` 回环的 `ElectronCdpTransport` 公共积木**，首批接入 **Antigravity Desktop 2.0**（插进 `v0.12.0` `ConnectorRegistry` 的 1 号槽位，未开调试端口自动回落 `agy` 无头 CLI），并使未来任意 Electron 桌面端（如 Claude Desktop 等）零重构复用。
 - **触发口令**：**「开始 v0.13.0」**（Stage 0 通用 CDP 积木 → Stage 1 Antigravity 适配与底座启动引导 → Stage 2 全仓验证与双端发版）
-- **状态**：Queued · 预规划就绪（待 `v0.12.0` 收官后启动）
-- **最近更新**：2026-12-05
+- **状态**：已发布并归档（Read-Only）
+- **最近更新**：2026-12-06
 - **渐进式阅读提示**：按 [EXECUTION.md](EXECUTION.md) 当前 Stage 的锚点索引切片读取，无需一次预载全篇。
 
 ---
