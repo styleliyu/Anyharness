@@ -103,6 +103,8 @@ internal fun WorkbenchTab(
     }
     var confirmArchiveSession by remember { mutableStateOf<SessionSummary?>(null) }
     var confirmDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var renameSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
     var confirmBulkCleanup by remember { mutableStateOf(false) }
 
     // 300ms debounced Hub full-text search (FR-1.1 / NFR-3.3 / v0.11.0 two-layer search)
@@ -559,6 +561,10 @@ internal fun WorkbenchTab(
                                         .onFailure { actionError = it.message }
                                 }
                             },
+                            onRename = {
+                                renameDraft = sessionShortTitle(row)
+                                renameSession = row
+                            },
                             onArchive = { requestArchive(row) },
                         )
                     }
@@ -626,6 +632,10 @@ internal fun WorkbenchTab(
                                         .onFailure { actionError = it.message }
                                 }
                             },
+                            onRename = {
+                                renameDraft = sessionShortTitle(row)
+                                renameSession = row
+                            },
                             onArchive = { requestArchive(row) },
                             onDelete = { confirmDeleteSession = row },
                         )
@@ -688,6 +698,41 @@ internal fun WorkbenchTab(
                 }
             }
         }
+    }
+
+    renameSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameSession = null },
+            title = { Text("重命名会话") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    placeholder = { Text("输入新的会话标题") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val nextTitle = renameDraft.trim()
+                        renameSession = null
+                        scope.launch {
+                            runCatching { hub.sessionStore.renameSession(target.id, nextTitle) }
+                                .onSuccess { onShowSnackbar("已重命名为「$nextTitle」", null, null) }
+                                .onFailure { actionError = it.message ?: "重命名失败" }
+                        }
+                    },
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameSession = null }) { Text("取消") }
+            },
+        )
     }
 
     // Active session archive confirmation dialog (FR-1.3)

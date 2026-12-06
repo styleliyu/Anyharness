@@ -7,7 +7,7 @@ const DSH_RUNTIME_CONTEXT_PREFIX_RE = /^Current runtime context\.\s*This snapsho
 const DSH_INJECTED_BLOCK_RE = /<(system-reminder|available_skills|runtime-context|environment_context)>[\s\S]*?<\/\1>/gi
 const CODEX_MEM_CITATION_BLOCK_RE = /<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi
 const CODEX_MEM_CITATION_ORPHAN_RE = /<\/?(?:oai-mem-citation|citation_entries|entry|rollout_ids|id)>/gi
-const TEMP_BLOB_TITLE_RE = /^@(?:[a-zA-Z]:[\\/]|\/)[^\r\n]*?(?:AppData[\\/]Local[\\/]Temp|temp[\\/]hapi-blobs|hapi-blobs)/i
+const TEMP_BLOB_TITLE_RE = /^(?:@[a-zA-Z]:[\\/]|@\/|[a-zA-Z]:[\\/][^\r\n]*?(?:AppData[\\/]|hapi-blobs))/i
 
 function basenameOfPath(rawPath: string): string {
     const cleaned = rawPath.replace(/^@/, '').replace(/[\\/]+$/, '')

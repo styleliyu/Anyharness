@@ -674,15 +674,26 @@ private fun AnnotatedString.Builder.appendFilePathLink(
 }
 
 /** Inline code: whole-value file paths become rounded File Pills, everything else is a rounded code chip. */
+private val TRAILING_CJK_PUNCT_RE = Regex("""([。，、；：！？）】》」』]+)$""")
+private val LOOKS_LIKE_HOST_PATH_RE = Regex("""^(?:[A-Za-z]:\\|/|~/)""")
+
 private fun AnnotatedString.Builder.appendInlineCode(literal: String, ctx: InlineContext, insideLink: Boolean) {
-    val whole = if (insideLink) null else MarkdownTransforms.matchWholeFilePath(literal)
+    // Peel accidental trailing Chinese punctuation out of backticked host paths (#6).
+    val cjkTail = if (LOOKS_LIKE_HOST_PATH_RE.containsMatchIn(literal)) {
+        TRAILING_CJK_PUNCT_RE.find(literal)?.value.orEmpty()
+    } else {
+        ""
+    }
+    val core = if (cjkTail.isNotEmpty()) literal.dropLast(cjkTail.length) else literal
+    val whole = if (insideLink) null else MarkdownTransforms.matchWholeFilePath(core)
     if (whole != null) {
         appendFilePathLink(whole.display, whole.path, whole.line, ctx, monospace = true)
     } else {
-        pushStringAnnotation(TAG_CODE_PILL, literal)
-        withStyle(ctx.codeSpanStyle) { append(literal) }
+        pushStringAnnotation(TAG_CODE_PILL, core)
+        withStyle(ctx.codeSpanStyle) { append(core) }
         pop()
     }
+    if (cjkTail.isNotEmpty()) append(cjkTail)
 }
 
 private fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) {

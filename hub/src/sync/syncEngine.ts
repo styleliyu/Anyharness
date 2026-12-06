@@ -880,6 +880,14 @@ export class SyncEngine {
             this.localSessionLastSyncAt.set(key, Date.now())
             void this.syncLocalAgentSessionsForMachine(machine.id, machine.namespace).catch(() => {})
         }
+        // Pre-warm machine capabilities catalog (AGY/Codex/DSH) on first connect so mobile model sheets open in 1-2ms (#13, #37).
+        if (!process.env.VITEST && process.env.NODE_ENV !== 'test' && !this.machineCapabilitiesCatalog.has(machine.id)) {
+            this.machineCapabilitiesCatalog.set(machine.id, { fetchedAt: 0, catalog: {} })
+            const timer = setTimeout(() => {
+                void this.getCapabilitiesCatalog(machine.namespace, { machineId: machine.id, refresh: true }).catch(() => {})
+            }, 1200)
+            timer.unref?.()
+        }
     }
 
     /**
@@ -1892,6 +1900,26 @@ export class SyncEngine {
 
         const machineId = session?.metadata?.machineId
         if (machineId) {
+            // Serve warm machine-level catalog snapshot in 1ms (SWR) instead of blocking 3.4s on live CLI probe (#13, #37).
+            const existingSlot = this.machineCapabilitiesCatalog.get(machineId)
+            const cachedFlavor = existingSlot?.catalog[flavor]
+            if (!options?.refresh && cachedFlavor?.success && cachedFlavor.capabilities) {
+                if (existingSlot && Date.now() - existingSlot.fetchedAt > 60_000) {
+                    void this.rpcGateway.getAgentCapabilitiesForMachine(machineId, flavor, { refresh: true })
+                        .then((fresh) => {
+                            if (fresh.success && fresh.capabilities) {
+                                const slot = this.machineCapabilitiesCatalog.get(machineId) ?? { fetchedAt: Date.now(), catalog: {} }
+                                slot.catalog[flavor] = fresh
+                                slot.fetchedAt = Date.now()
+                                this.machineCapabilitiesCatalog.set(machineId, slot)
+                            }
+                        })
+                        .catch(() => {})
+                }
+                const hydrated = hydrateCurrent(cachedFlavor)
+                this.capabilitiesCache.set(cacheKey, { response: hydrated, fetchedAt: Date.now() })
+                return hydrated
+            }
             try {
                 const res = hydrateCurrent(await this.rpcGateway.getAgentCapabilitiesForMachine(machineId, flavor, options))
                 if (res.success && res.capabilities) {

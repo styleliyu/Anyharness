@@ -325,6 +325,8 @@ internal fun SessionWindowRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val isLargeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f
+                val compactStatusLabel = if (isLargeFont && status.label.startsWith("休眠")) "休眠" else status.label
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -333,9 +335,11 @@ internal fun SessionWindowRow(
                     if (showFlavorBadge) {
                         AgentFlavorBadge(session.metadata?.flavor)
                     }
-                    SessionOriginBadge(session.metadata?.sessionOrigin)
+                    if (!isLargeFont) {
+                        SessionOriginBadge(session.metadata?.sessionOrigin)
+                    }
                     Text(
-                        text = status.label,
+                        text = compactStatusLabel,
                         color = status.color,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
