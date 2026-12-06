@@ -999,16 +999,16 @@ export class MessageService {
 
         const sentFrom = payload.sentFrom ?? 'webapp'
         const original = payload.localId ? this.store.messages.lookupQueuedMessage(sessionId, payload.localId) : null
-        // Wait briefly for freshly spawned DSH/controlled-queue sessions to finish control reconcile (#31).
+        // Wait for freshly spawned DSH/controlled-queue sessions to finish control reconcile (#31).
         if (!original || original.status === 'absent') {
-            const settleDeadline = Date.now() + 2_500
+            const settleDeadline = Date.now() + 8_000
             while (Date.now() < settleDeadline) {
                 const s = this.store.sessions.getSession(sessionId)
                 const m = s?.metadata as Metadata | null
                 const gated = this.queueGated(sessionId)
                 const dshUnconfirmed = m?.flavor === 'dsh' && (m.runtimeConfiguration?.status !== 'applied' || !m.dshDesiredConfiguration)
                 if (!gated && !dshUnconfirmed) break
-                await new Promise((resolve) => setTimeout(resolve, 75))
+                await new Promise((resolve) => setTimeout(resolve, 100))
             }
         }
         if (this.queueGated(sessionId) && (!original || original.status === 'absent')) {

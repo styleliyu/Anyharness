@@ -9,8 +9,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
@@ -138,7 +142,11 @@ internal fun SessionConfigSheetContent(
             config.permissionModes.forEach { mode ->
                 val localizedLabel = when (mode.wireId) {
                     "default" -> "逐条确认"
+                    "request-review" -> "请求审查"
                     "always-proceed", "yolo" -> "自动执行（跳过审批）"
+                    "auto" -> "自动执行"
+                    "auto-review" -> "自动审核"
+                    "read-only" -> "仅阅读"
                     "acceptEdits", "accept-edits" -> "自动接受编辑"
                     "plan" -> "仅规划"
                     else -> mode.label
@@ -176,7 +184,26 @@ internal fun SessionConfigSheetContent(
 
         val modelOptions = config.modelOptions
         if (section != ConfigSheetSection.PERMISSION && (modelOptions != null || config.modelOptionsLoading)) {
-            SectionTitle(stringResource(R.string.chat_config_model))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SectionTitle(stringResource(R.string.chat_config_model))
+                if (onRefreshModels != null && !config.modelOptionsLoading) {
+                    IconButton(
+                        onClick = onRefreshModels,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "刷新模型列表",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
             if (config.modelOptionsLoading) {
                 Row(
                     modifier = Modifier.padding(vertical = 8.dp),

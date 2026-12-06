@@ -131,8 +131,77 @@ private class QuoteSelectionTextToolbar(
     private val fullMarkdownProvider: () -> String?,
 ) : TextToolbar {
     private var actionMode: ActionMode? = null
+    private var currentRect: Rect = Rect.Zero
+    private var currentOnCopy: (() -> Unit)? = null
+    private var currentOnSelectAll: (() -> Unit)? = null
     override var status: TextToolbarStatus = TextToolbarStatus.Hidden
         private set
+
+    private val callback = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            populateMenu(menu)
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.clear()
+            populateMenu(menu)
+            return true
+        }
+
+        private fun populateMenu(menu: Menu) {
+            if (currentOnCopy != null) {
+                menu.add(0, MENU_COPY, 0, "复制").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                menu.add(0, MENU_QUOTE, 1, "引用到输入").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            }
+            if (!fullMarkdownProvider().isNullOrBlank()) {
+                menu.add(0, MENU_COPY_FULL_MD, 2, "复制整条").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            }
+            if (currentOnSelectAll != null) {
+                menu.add(0, MENU_SELECT_ALL, 3, "全选").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            }
+        }
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            when (item.itemId) {
+                MENU_COPY -> currentOnCopy?.invoke()
+                MENU_QUOTE -> {
+                    val copy = currentOnCopy
+                    if (copy != null) {
+                        clipboardProxy.captureWithoutWritingSystemClipboard(
+                            invokeCopy = copy,
+                            onCaptured = onQuote,
+                        )
+                    }
+                }
+                MENU_COPY_FULL_MD -> {
+                    val full = fullMarkdownProvider()?.trim()
+                    if (!full.isNullOrEmpty()) {
+                        realClipboard.setText(AnnotatedString(full))
+                        Toast.makeText(view.context, "已复制整条回复", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                MENU_SELECT_ALL -> currentOnSelectAll?.invoke()
+                else -> return false
+            }
+            mode.finish()
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            actionMode = null
+            status = TextToolbarStatus.Hidden
+        }
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: AndroidRect) {
+            outRect.set(
+                currentRect.left.roundToInt(),
+                currentRect.top.roundToInt(),
+                currentRect.right.roundToInt(),
+                currentRect.bottom.roundToInt(),
+            )
+        }
+    }
 
     override fun showMenu(
         rect: Rect,
@@ -141,67 +210,15 @@ private class QuoteSelectionTextToolbar(
         onCutRequested: (() -> Unit)?,
         onSelectAllRequested: (() -> Unit)?,
     ) {
-        val callback = object : ActionMode.Callback2() {
-            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                if (onCopyRequested != null) {
-                    menu.add(0, MENU_COPY, 0, "复制").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                    menu.add(0, MENU_QUOTE, 1, "引用到输入").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                }
-                if (!fullMarkdownProvider().isNullOrBlank()) {
-                    menu.add(0, MENU_COPY_FULL_MD, 2, "复制整条").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-                }
-                if (onSelectAllRequested != null) {
-                    menu.add(0, MENU_SELECT_ALL, 3, "全选").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                }
-                return true
-            }
-
-            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
-
-            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                when (item.itemId) {
-                    MENU_COPY -> onCopyRequested?.invoke()
-                    MENU_QUOTE -> {
-                        val copy = onCopyRequested
-                        if (copy != null) {
-                            clipboardProxy.captureWithoutWritingSystemClipboard(
-                                invokeCopy = copy,
-                                onCaptured = onQuote,
-                            )
-                        }
-                    }
-                    MENU_COPY_FULL_MD -> {
-                        val full = fullMarkdownProvider()?.trim()
-                        if (!full.isNullOrEmpty()) {
-                            realClipboard.setText(AnnotatedString(full))
-                            Toast.makeText(view.context, "已复制整条 Markdown 回复", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    MENU_SELECT_ALL -> onSelectAllRequested?.invoke()
-                    else -> return false
-                }
-                mode.finish()
-                return true
-            }
-
-            override fun onDestroyActionMode(mode: ActionMode) {
-                actionMode = null
-                status = TextToolbarStatus.Hidden
-            }
-
-            override fun onGetContentRect(mode: ActionMode, view: View, outRect: AndroidRect) {
-                outRect.set(
-                    rect.left.roundToInt(),
-                    rect.top.roundToInt(),
-                    rect.right.roundToInt(),
-                    rect.bottom.roundToInt(),
-                )
-            }
-        }
+        currentRect = rect
+        currentOnCopy = onCopyRequested
+        currentOnSelectAll = onSelectAllRequested
 
         if (actionMode == null) {
-            status = TextToolbarStatus.Shown
-            actionMode = view.startActionMode(callback, ActionMode.TYPE_FLOATING)
+            val started = view.startActionMode(callback, ActionMode.TYPE_FLOATING)
+                ?: view.startActionMode(callback, ActionMode.TYPE_PRIMARY)
+            actionMode = started
+            status = if (started != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
         } else {
             actionMode?.invalidateContentRect()
             actionMode?.invalidate()

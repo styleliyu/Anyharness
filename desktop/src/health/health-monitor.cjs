@@ -1,3 +1,6 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { checkDshEnvironment } = require('./dsh-env-check.cjs');
 const { probeEndpoint, classifyLatency } = require('./endpoint-probe.cjs');
 const {
@@ -17,8 +20,23 @@ const GRADE_LABEL = {
 const PUBLIC_HIGH_LATENCY_THRESHOLD_MS = 800;
 const PUBLIC_HIGH_LATENCY_CONFIRM_COUNT = 2;
 
+function detectCloudflaredQuicProtocol(userHome = os.homedir()) {
+    try {
+        const cfgPath = path.join(userHome, '.cloudflared', 'config.yml');
+        if (!fs.existsSync(cfgPath)) return false;
+        const content = fs.readFileSync(cfgPath, 'utf8');
+        return /^\s*protocol\s*:\s*quic\b/im.test(content);
+    } catch {
+        return false;
+    }
+}
+
 function buildPublicProxyHint(latencyMs) {
-    return `公网延迟偏高（${latencyMs}ms），若电脑开启了代理 / TUN，请将 cloudflared.exe 加入直连（Direct）规则以避免绕行海外节点。`;
+    const quicDetected = detectCloudflaredQuicProtocol();
+    const quicAdvice = quicDetected
+        ? '检测到本机 ~/.cloudflared/config.yml 使用 protocol: quic，建议改为 protocol: http2 以减少 UDP 丢包重连；'
+        : '';
+    return `公网延迟偏高（${latencyMs}ms）。${quicAdvice}若电脑开启了代理 / TUN，请将 cloudflared.exe 加入直连（Direct）规则以避免绕行海外节点，或在同组网下使用 Tailscale 直连。`;
 }
 
 class HealthMonitor {

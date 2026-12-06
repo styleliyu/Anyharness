@@ -216,6 +216,19 @@ fun ChatComposer(
                                 )
                             }
                         }
+                        val firstFailedError = attachments.firstOrNull {
+                            it.status == ComposerAttachmentStatus.Failed && !it.errorMessage.isNullOrBlank()
+                        }?.errorMessage
+                        if (!firstFailedError.isNullOrBlank()) {
+                            Text(
+                                text = firstFailedError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                     BasicTextField(
                         value = field,
@@ -303,8 +316,6 @@ fun ChatComposer(
                                                 onClick = {
                                                     plusMenuOpen = false
                                                     insertMention()
-                                                    focusRequester.requestFocus()
-                                                    keyboard?.show()
                                                 },
                                             )
                                         }
@@ -523,7 +534,7 @@ private fun ComposerAttachmentChip(
                     Text(
                         text = when (attachment.status) {
                             ComposerAttachmentStatus.Uploading -> stringResource(R.string.chat_attachment_uploading)
-                            ComposerAttachmentStatus.Failed -> stringResource(R.string.chat_attachment_failed_retry)
+                            ComposerAttachmentStatus.Failed -> attachment.errorMessage ?: stringResource(R.string.chat_attachment_failed_retry)
                             ComposerAttachmentStatus.Ready -> formatChipSize(attachment.sizeBytes)
                         },
                         style = MaterialTheme.typography.labelSmall,

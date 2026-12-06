@@ -1,16 +1,21 @@
 package app.hapi.companion.feature.home
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -259,76 +264,94 @@ internal fun WorkbenchTab(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Single-row quick filter chips + Mark all read + Bulk cleanup (FR-1.1 / FR-1.2)
+            // Single-row quick filter chips + Mark all read + Bulk cleanup (FR-1.1 / FR-1.2, #25(2))
             item(key = "workbench-filter-bar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val flavors = rememberDynamicFilterFlavors(hub = hub, sessions = sessions)
-                    flavors.forEach { (key, label) ->
-                        val chipSelected = if (key == null) filter.selectedFlavors.isEmpty() else key in filter.selectedFlavors
+                val filterScrollState = rememberScrollState()
+                val bgColor = MaterialTheme.colorScheme.background
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(filterScrollState),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val flavors = rememberDynamicFilterFlavors(hub = hub, sessions = sessions)
+                        flavors.forEach { (key, label) ->
+                            val chipSelected = if (key == null) filter.selectedFlavors.isEmpty() else key in filter.selectedFlavors
+                            FilterChip(
+                                selected = chipSelected,
+                                onClick = {
+                                    val next = filter.toggleFlavor(key).selectedFlavors
+                                    prefs.setSelectedAgentFlavors(next)
+                                },
+                                label = { Text(label, fontSize = 12.sp) },
+                            )
+                        }
                         FilterChip(
-                            selected = chipSelected,
-                            onClick = {
-                                val next = filter.toggleFlavor(key).selectedFlavors
-                                prefs.setSelectedAgentFlavors(next)
-                            },
-                            label = { Text(label, fontSize = 12.sp) },
+                            selected = filter.onlyRunning,
+                            onClick = { statusFilter = statusFilter.copy(onlyRunning = !statusFilter.onlyRunning) },
+                            label = { Text("运行中", fontSize = 12.sp) },
                         )
-                    }
-                    FilterChip(
-                        selected = filter.onlyRunning,
-                        onClick = { statusFilter = statusFilter.copy(onlyRunning = !statusFilter.onlyRunning) },
-                        label = { Text("运行中", fontSize = 12.sp) },
-                    )
-                    FilterChip(
-                        selected = filter.onlyPending,
-                        onClick = { statusFilter = statusFilter.copy(onlyPending = !statusFilter.onlyPending) },
-                        label = { Text("待审批", fontSize = 12.sp) },
-                    )
-                    FilterChip(
-                        selected = filter.onlyUnread,
-                        onClick = { statusFilter = statusFilter.copy(onlyUnread = !statusFilter.onlyUnread) },
-                        label = { Text("未读", fontSize = 12.sp) },
-                    )
-                    FilterChip(
-                        selected = filter.timeWindow != SearchTimeWindow.ALL,
-                        onClick = {
-                            val nextWindow = when (statusFilter.timeWindow) {
-                                SearchTimeWindow.ALL -> SearchTimeWindow.TODAY
-                                SearchTimeWindow.TODAY -> SearchTimeWindow.SEVEN_DAYS
-                                SearchTimeWindow.SEVEN_DAYS -> SearchTimeWindow.ALL
-                            }
-                            statusFilter = statusFilter.copy(timeWindow = nextWindow)
-                        },
-                        label = { Text(filter.timeWindow.labelZh, fontSize = 12.sp) },
-                    )
-                    if (unreadSessions.isNotEmpty()) {
-                        TextButton(
+                        FilterChip(
+                            selected = filter.onlyPending,
+                            onClick = { statusFilter = statusFilter.copy(onlyPending = !statusFilter.onlyPending) },
+                            label = { Text("待审批", fontSize = 12.sp) },
+                        )
+                        FilterChip(
+                            selected = filter.onlyUnread,
+                            onClick = { statusFilter = statusFilter.copy(onlyUnread = !statusFilter.onlyUnread) },
+                            label = { Text("未读", fontSize = 12.sp) },
+                        )
+                        FilterChip(
+                            selected = filter.timeWindow != SearchTimeWindow.ALL,
                             onClick = {
-                                scope.launch {
-                                    unreadSessions.forEach { s ->
-                                        hub.lastSeenStore.markSeen(s.id, s.contentRevision ?: s.updatedAt)
-                                    }
-                                    onShowSnackbar("已将 ${unreadSessions.size} 个会话全部标为已读", null, null)
+                                val nextWindow = when (statusFilter.timeWindow) {
+                                    SearchTimeWindow.ALL -> SearchTimeWindow.TODAY
+                                    SearchTimeWindow.TODAY -> SearchTimeWindow.SEVEN_DAYS
+                                    SearchTimeWindow.SEVEN_DAYS -> SearchTimeWindow.ALL
                                 }
+                                statusFilter = statusFilter.copy(timeWindow = nextWindow)
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text("全部标已读", fontSize = 12.sp)
+                            label = { Text(filter.timeWindow.labelZh, fontSize = 12.sp) },
+                        )
+                        if (unreadSessions.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        unreadSessions.forEach { s ->
+                                            hub.lastSeenStore.markSeen(s.id, s.contentRevision ?: s.updatedAt)
+                                        }
+                                        onShowSnackbar("已将 ${unreadSessions.size} 个会话全部标为已读", null, null)
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("全部标已读", fontSize = 12.sp)
+                            }
                         }
+                        if (recentLocalOrStopped.size >= 2) {
+                            TextButton(
+                                onClick = { confirmBulkCleanup = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("清理历史", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
                     }
-                    if (recentLocalOrStopped.size >= 2) {
-                        TextButton(
-                            onClick = { confirmBulkCleanup = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text("清理历史", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    if (filterScrollState.canScrollForward) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(28.dp)
+                                .height(40.dp)
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        colors = listOf(bgColor.copy(alpha = 0f), bgColor),
+                                    ),
+                                ),
+                        )
                     }
                 }
             }

@@ -1,4 +1,4 @@
-import { mergeReadState } from '@hapi/protocol'
+import { mergeReadState, sanitizeSessionTitle } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
@@ -219,7 +219,20 @@ export class SessionCache {
 
         const metadata = (() => {
             const parsed = MetadataSchema.safeParse(stored.metadata)
-            return parsed.success ? parsed.data : null
+            if (!parsed.success) return null
+            const data = parsed.data
+            const cleanName = sanitizeSessionTitle(data.name)
+            const cleanSummary = sanitizeSessionTitle(data.summary?.text)
+            if (cleanName === data.name && (!data.summary || cleanSummary === data.summary.text)) {
+                return data
+            }
+            return {
+                ...data,
+                ...(cleanName ? { name: cleanName } : { name: undefined }),
+                ...(data.summary
+                    ? (cleanSummary ? { summary: { ...data.summary, text: cleanSummary } } : { summary: undefined })
+                    : {}),
+            }
         })()
 
         const agentState = (() => {

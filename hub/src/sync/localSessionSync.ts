@@ -171,6 +171,7 @@ export class LocalSessionSynchronizer {
         let created = 0
         let updated = 0
         let skipped = 0
+        const seenKeys = new Set<string>()
 
         for (const local of response.sessions) {
             const isScratch = local.workspaceKind === 'scratch' || (!local.cwd?.trim() && local.flavor === 'agy')
@@ -179,6 +180,7 @@ export class LocalSessionSynchronizer {
                 continue
             }
             const key = sessionLookupKey(local.flavor, local.nativeSessionId)
+            seenKeys.add(key)
             const existing = existingByKey.get(key)
 
             if (existing) {
@@ -186,6 +188,7 @@ export class LocalSessionSynchronizer {
                 const cleanTitle = sanitizeLocalSummaryText(local.flavor, local.title) || local.title
                 const needsMetaRefresh = !existing.active && (
                     !prevMirror
+                    || prevMirror.messageCount === undefined
                     || prevMirror.modifiedAt < local.modifiedAt
                     || (!existing.metadata?.titleLocked && existing.metadata?.name !== cleanTitle)
                 )
@@ -224,6 +227,29 @@ export class LocalSessionSynchronizer {
             host.refreshSessionInCache(session.id)
             existingByKey.set(key, session)
             created += 1
+        }
+
+        // Demote stale inactive mirror rows that the native scanner dropped (e.g. 0-message empty shells) (#4).
+        if (response.sessions.length > 0) {
+            for (const [key, existing] of existingByKey.entries()) {
+                if (seenKeys.has(key) || existing.active) continue
+                const prevMirror = existing.metadata?.localSessionMirror
+                if (!prevMirror || prevMirror.messageCount === 0) continue
+                const belongsToMachine = existing.metadata?.machineId === machine.id
+                const flavor = existing.metadata?.flavor
+                if (!belongsToMachine || (flavor !== 'dsh' && flavor !== 'codex' && flavor !== 'agy')) continue
+                const nextMetadata: Metadata = {
+                    ...existing.metadata!,
+                    localSessionMirror: {
+                        ...prevMirror,
+                        messageCount: 0,
+                    },
+                }
+                if (host.updateSessionMetadata(existing.id, nextMetadata, existing.metadataVersion, namespace)) {
+                    host.refreshSessionInCache(existing.id)
+                    updated += 1
+                }
+            }
         }
 
         return {

@@ -53,6 +53,8 @@ data class ComposerAttachmentUi(
     val status: ComposerAttachmentStatus,
     /** 0f..1f real byte upload progress while [ComposerAttachmentStatus.Uploading]. */
     val progress: Float? = null,
+    /** Explicit human-readable Chinese error reason when [ComposerAttachmentStatus.Failed]. */
+    val errorMessage: String? = null,
 )
 
 /**
@@ -234,6 +236,7 @@ class ComposerAttachments(
     private fun upload(id: String, filename: String, mimeType: String, bytes: ByteArray) {
         uploadJobs.remove(id)?.cancel()
         val job = scope.launch {
+            var failureReason: String? = null
             val path = try {
                 val response = withContext(encodeDispatcher) {
                     api.uploadFileMultipart(
@@ -253,10 +256,16 @@ class ComposerAttachments(
                         },
                     )
                 }
-                if (response.success) response.path else null
+                if (response.success) {
+                    response.path
+                } else {
+                    failureReason = formatUploadFailure(response.error)
+                    null
+                }
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                failureReason = formatUploadFailure(error.message)
                 null
             } finally {
                 uploadJobs.remove(id)
@@ -270,8 +279,8 @@ class ComposerAttachments(
                     when {
                         entry.ui.id != id -> entry
                         // Success: drop the payload bytes — only the preview stays.
-                        path != null -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Ready, progress = 1f), path = path)
-                        else -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Failed, progress = null), bytes = entry.bytes)
+                        path != null -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Ready, progress = 1f, errorMessage = null), path = path)
+                        else -> Entry(entry.ui.copy(status = ComposerAttachmentStatus.Failed, progress = null, errorMessage = failureReason ?: "上传失败，点按重试"), bytes = entry.bytes)
                     }
                 }
             }
@@ -281,5 +290,19 @@ class ComposerAttachments(
             }
         }
         uploadJobs[id] = job
+    }
+
+    private fun formatUploadFailure(raw: String?): String {
+        val msg = raw.orEmpty().lowercase()
+        return when {
+            "empty" in msg || "0 byte" in msg -> "空文件无法上传"
+            "413" in msg || "too large" in msg || "limit" in msg -> "文件过大"
+            "inactive" in msg || "409" in msg || "resume" in msg -> "会话唤醒失败，点按重试"
+            "401" in msg || "403" in msg || "unauthorized" in msg -> "连接授权已过期"
+            "timeout" in msg || "timed out" in msg -> "上传超时，点按重试"
+            "connect" in msg || "network" in msg || "unreachable" in msg -> "网络异常，点按重试"
+            !raw.isNullOrBlank() && raw.length <= 28 -> raw
+            else -> "上传失败，点按重试"
+        }
     }
 }

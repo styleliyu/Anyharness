@@ -70,10 +70,18 @@ private val FLAVOR_CAPABILITY_PROFILES: Map<String, FlavorCapabilityProfile> = m
     "dsh" to FlavorCapabilityProfile(
         defersOptimisticConfig = true,
         remembersPerModelEffort = true,
-        hidesPermissionModes = true,
+        hidesPermissionModes = false,
         fetchesRemoteModels = true,
     ),
 )
+
+private object ModelCatalogProcessCache {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, RemoteModelCatalogState.Loaded>()
+    fun get(flavor: String?): RemoteModelCatalogState.Loaded? = flavor?.lowercase()?.let { cache[it] }
+    fun put(flavor: String?, loaded: RemoteModelCatalogState.Loaded) {
+        flavor?.lowercase()?.let { cache[it] = loaded }
+    }
+}
 
 internal sealed interface RemoteModelCatalogState {
     data object Idle : RemoteModelCatalogState
@@ -266,9 +274,15 @@ internal class SessionCapabilityController(
             remoteModels.value is RemoteModelCatalogState.Loaded)
         ) return
 
-        remoteModels.value = RemoteModelCatalogState.Loading
+        // Show warm process-level snapshot immediately if available so the model sheet never stalls (#13).
+        val cachedSnapshot = ModelCatalogProcessCache.get(flavor)
+        if (!forceRefresh && cachedSnapshot != null) {
+            remoteModels.value = cachedSnapshot
+        } else {
+            remoteModels.value = RemoteModelCatalogState.Loading
+        }
         scope.launch {
-            remoteModels.value = try {
+            val nextState = try {
                 val loaded = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
                     val unified = runCatching { api.getSessionCapabilities(sessionId, refresh = forceRefresh) }.getOrNull()
                     val catalog = unified?.takeIf { it.success }?.capabilities
@@ -281,20 +295,32 @@ internal class SessionCapabilityController(
                         if (response.success && models != null) {
                             RemoteModelCatalogState.Loaded(models, catalog = null)
                         } else {
-                            emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error ?: unified?.error)))
+                            if (cachedSnapshot == null) {
+                                emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error ?: unified?.error)))
+                            }
                             RemoteModelCatalogState.Failed
                         }
                     }
                 }
                 loaded ?: run {
-                    emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed("拉取模型列表超时，请重试")))
+                    if (cachedSnapshot == null) {
+                        emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed("拉取模型列表超时，请重试")))
+                    }
                     RemoteModelCatalogState.Failed
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
-                emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
+                if (cachedSnapshot == null) {
+                    emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
+                }
                 RemoteModelCatalogState.Failed
+            }
+            if (nextState is RemoteModelCatalogState.Loaded) {
+                ModelCatalogProcessCache.put(flavor, nextState)
+                remoteModels.value = nextState
+            } else if (cachedSnapshot == null) {
+                remoteModels.value = nextState
             }
         }
     }

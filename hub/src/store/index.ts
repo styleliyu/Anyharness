@@ -439,26 +439,36 @@ export class Store {
     private pruneStaleNativeSearchIndex(): void {
         if (this._dbPath === ':memory:' || this._dbPath.startsWith('file::memory:')) return
         try {
+            const hasLookup = this.db.query(
+                `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message_content_search_lookup'`
+            ).get()
+            if (!hasLookup) return
             const countRow = this.db.query(`SELECT COUNT(*) AS cnt FROM message_content_search_short`).get() as { cnt?: number } | null
-            if ((countRow?.cnt ?? 0) > 1000) {
+            if ((countRow?.cnt ?? 0) > 0) {
                 this.db.exec(`
                     DELETE FROM message_content_search_short
                     WHERE search_rowid IN (
                         SELECT l.search_rowid FROM message_content_search_lookup l
-                        JOIN sessions s ON s.id = l.session_id
-                        WHERE json_extract(s.metadata, '$.flavor') IN ('agy', 'codex', 'dsh')
+                        LEFT JOIN messages m ON m.id = l.target_message_id
+                        LEFT JOIN sessions s ON s.id = m.session_id
+                        WHERE m.id IS NULL
+                           OR json_extract(s.metadata, '$.flavor') IN ('agy', 'codex', 'dsh')
                     );
                     DELETE FROM message_content_search
                     WHERE rowid IN (
                         SELECT l.search_rowid FROM message_content_search_lookup l
-                        JOIN sessions s ON s.id = l.session_id
-                        WHERE json_extract(s.metadata, '$.flavor') IN ('agy', 'codex', 'dsh')
+                        LEFT JOIN messages m ON m.id = l.target_message_id
+                        LEFT JOIN sessions s ON s.id = m.session_id
+                        WHERE m.id IS NULL
+                           OR json_extract(s.metadata, '$.flavor') IN ('agy', 'codex', 'dsh')
                     );
                     DELETE FROM message_content_search_lookup
-                    WHERE session_id IN (
-                        SELECT id FROM sessions
-                        WHERE json_extract(metadata, '$.flavor') IN ('agy', 'codex', 'dsh')
-                    );
+                    WHERE target_message_id NOT IN (SELECT id FROM messages)
+                       OR target_message_id IN (
+                           SELECT m.id FROM messages m
+                           JOIN sessions s ON s.id = m.session_id
+                           WHERE json_extract(s.metadata, '$.flavor') IN ('agy', 'codex', 'dsh')
+                       );
                     PRAGMA wal_checkpoint(TRUNCATE);
                 `)
             }

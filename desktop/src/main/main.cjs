@@ -10,8 +10,9 @@ if (process.env.ANYHARNESS_DESKTOP_HOME) app.setPath('userData', path.join(proce
 app.setAppUserModelId('app.anyharness.desktop');
 if (!app.requestSingleInstanceLock()) app.quit();
 
-let main, trayManager, controller, quitting = false;
+let main = null, trayManager, controller, quitting = false;
 let stopLogForwarder = null;
+let workbenchHome = '';
 
 process.on('uncaughtException', error => {
     controller?.log({ source: 'desktop', level: 'error', text: `主进程未捕获异常：${error?.stack || error?.message || error}` });
@@ -55,8 +56,67 @@ function applyWindowChrome(win, themeName) {
     }
 }
 
+function createMainWindow(show = true) {
+    const themeName = controller?.config?.theme === 'dark' ? 'dark' : 'light';
+    const chrome = THEME_CHROME[themeName];
+    const win = new BrowserWindow({
+        width: 1180,
+        height: 800,
+        minWidth: 920,
+        minHeight: 640,
+        title: 'AnyHarness',
+        show,
+        backgroundColor: chrome.bg,
+        titleBarStyle: 'hidden',
+        titleBarOverlay: process.platform === 'win32'
+            ? { color: chrome.overlayColor, symbolColor: chrome.symbolColor, height: 42 }
+            : false,
+        webPreferences: {
+            preload: path.join(__dirname, 'preload.cjs'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+        }
+    });
+    win.setMenuBarVisibility(false);
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => { if (url !== managerUrl) event.preventDefault(); });
+    win.on('close', event => {
+        if (quitting) return;
+        if (controller.config.closeToTray === false) {
+            app.quit();
+            return;
+        }
+        // Destroy the BrowserWindow when tucked into tray so Renderer/GPU memory is released (#29).
+        event.preventDefault();
+        if (!controller.config.trayHintShown) {
+            controller.config = { ...controller.config, trayHintShown: true };
+            try {
+                const { writeJson } = require('../config.cjs');
+                writeJson(path.join(workbenchHome, 'desktop.json'), controller.config);
+            } catch { /* ignore */ }
+            try {
+                trayManager?.tray?.displayBalloon?.({
+                    title: 'AnyHarness 已缩至系统托盘',
+                    content: '连接服务与托管 Agent 将继续在后台运行，双击托盘图标可重新打开主界面。'
+                });
+            } catch { /* non-Windows or unsupported */ }
+        }
+        try { win.hide(); } catch { /* ignore */ }
+        if (main === win) main = null;
+        try { win.destroy(); } catch { /* ignore */ }
+    });
+    win.on('closed', () => {
+        if (main === win) main = null;
+    });
+    void win.loadURL(managerUrl);
+    return win;
+}
+
 function reveal() {
-    if (!main) return;
+    if (!main || main.isDestroyed()) {
+        main = createMainWindow(true);
+    }
     main.show();
     main.focus();
 }
@@ -73,7 +133,7 @@ function resolveUiAsset(pathname) {
     return { file: resolved, mime };
 }
 
-app.on('second-instance', () => { if (main) reveal(); });
+app.on('second-instance', () => { if (controller) reveal(); });
 
 app.whenReady().then(async () => {
     protocol.handle('anyharness', request => {
@@ -89,59 +149,15 @@ app.whenReady().then(async () => {
     });
 
     const home = process.env.ANYHARNESS_DESKTOP_HOME || path.join(app.getPath('userData'), 'workbench');
+    workbenchHome = home;
     const backend = app.isPackaged
         ? path.join(process.resourcesPath, 'backend', 'hapi.exe')
         : path.join(__dirname, '..', '..', '..', 'cli', 'dist-exe', 'bun-windows-x64', 'hapi.exe');
     controller = new Controller(home, backend, app.isPackaged ? process.resourcesPath : undefined);
     controller.attachElectronPower({ powerSaveBlocker, powerMonitor });
-    const initialTheme = controller.config.theme === 'dark' ? 'dark' : 'light';
-    const initialChrome = THEME_CHROME[initialTheme];
     const startHidden = process.argv.includes('--hidden-test') || process.argv.includes('--hidden');
 
-    main = new BrowserWindow({
-        width: 1180,
-        height: 800,
-        minWidth: 920,
-        minHeight: 640,
-        title: 'AnyHarness',
-        show: !startHidden,
-        backgroundColor: initialChrome.bg,
-        titleBarStyle: 'hidden',
-        titleBarOverlay: process.platform === 'win32'
-            ? { color: initialChrome.overlayColor, symbolColor: initialChrome.symbolColor, height: 42 }
-            : false,
-        webPreferences: {
-            preload: path.join(__dirname, 'preload.cjs'),
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true
-        }
-    });
-    main.setMenuBarVisibility(false);
-    main.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    main.webContents.on('will-navigate', (event, url) => { if (url !== managerUrl) event.preventDefault(); });
-    main.on('close', event => {
-        if (quitting) return;
-        if (controller.config.closeToTray === false) {
-            app.quit();
-            return;
-        }
-        event.preventDefault();
-        main.hide();
-        if (!controller.config.trayHintShown) {
-            controller.config = { ...controller.config, trayHintShown: true };
-            try {
-                const { writeJson } = require('../config.cjs');
-                writeJson(path.join(home, 'desktop.json'), controller.config);
-            } catch { /* ignore */ }
-            try {
-                trayManager?.tray?.displayBalloon?.({
-                    title: 'AnyHarness 已缩至系统托盘',
-                    content: '连接服务与托管 Agent 将继续在后台运行，双击托盘图标可重新打开主界面。'
-                });
-            } catch { /* non-Windows or unsupported */ }
-        }
-    });
+    main = createMainWindow(!startHidden);
 
     stopLogForwarder = controller.logRing.subscribeBatch(batch => {
         if (main && !main.isDestroyed() && main.webContents) {
@@ -151,15 +167,22 @@ app.whenReady().then(async () => {
 
     const showPairing = () => {
         reveal();
-        if (main && !main.isDestroyed() && main.webContents) {
-            try { main.webContents.send('navigate-page', 'connect'); } catch { /* ignore */ }
+        const sendNav = () => {
+            if (main && !main.isDestroyed() && main.webContents) {
+                try { main.webContents.send('navigate-page', 'connect'); } catch { /* ignore */ }
+            }
+        };
+        if (main && !main.isDestroyed() && main.webContents.isLoading()) {
+            main.webContents.once('did-finish-load', sendNav);
+        } else {
+            sendNav();
         }
     };
 
     trayManager = new TrayManager({ app, controller, reveal, showPairing });
     registerIpcHandlers({
         app,
-        getMainWindow: () => main,
+        getMainWindow: () => (main && !main.isDestroyed() ? main : null),
         managerUrl,
         controller,
         trayManager,
@@ -169,7 +192,6 @@ app.whenReady().then(async () => {
     });
 
     await trayManager.init();
-    await main.loadURL(managerUrl);
     if (process.argv.includes('--hidden-test')) {
         setTimeout(() => app.exit(0), 800);
         return;

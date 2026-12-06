@@ -75,6 +75,9 @@ object PermissionModes {
     /** `OPENCODE_PERMISSION_MODES`. */
     val OPENCODE = listOf(PermissionMode.Default, PermissionMode.Plan, PermissionMode.Yolo)
 
+    /** `DSH_PERMISSION_MODES` (matches `shared/src/modes.ts`). */
+    val DSH = listOf(PermissionMode.Default, PermissionMode.Auto, PermissionMode.Plan)
+
     /** `CURSOR_PERMISSION_MODES`. */
     val CURSOR = listOf(
         PermissionMode.Default, PermissionMode.Plan, PermissionMode.Ask,
@@ -93,7 +96,7 @@ object PermissionModes {
         "copilot" -> GEMINI
         "grok" -> GROK
         "opencode" -> OPENCODE
-        "dsh" -> emptyList()
+        "dsh" -> DSH
         "agy" -> AGY
         "cursor" -> CURSOR
         "pi" -> emptyList()

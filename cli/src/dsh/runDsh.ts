@@ -93,7 +93,13 @@ export async function runDsh(opts: {
         try {
             if (!payload || typeof payload !== 'object') throw new Error('Invalid DSH config')
             const config = payload as Record<string, unknown>
-            if (Object.keys(config).some(key => key !== 'model' && key !== 'effort')) throw new Error('Unsupported DSH config field')
+            if (Object.keys(config).some(key => key !== 'model' && key !== 'effort' && key !== 'permissionMode')) throw new Error('Unsupported DSH config field')
+            if (config.permissionMode !== undefined && config.model === undefined && config.effort === undefined) {
+                const nextPerm = typeof config.permissionMode === 'string' ? config.permissionMode : 'default'
+                session.updateMetadata(metadata => ({ ...metadata, permissionMode: nextPerm }))
+                await session.flushMetadata()
+                return { status: 'applied', applied: { permissionMode: nextPerm } }
+            }
             const desired = dshModeForPreference(currentModel, currentEffort)
             if (config.model !== undefined) desired.model = resolveNullableSessionModel(config.model)
             if (config.effort !== undefined) desired.effort = resolveNullableSessionModel(config.effort)

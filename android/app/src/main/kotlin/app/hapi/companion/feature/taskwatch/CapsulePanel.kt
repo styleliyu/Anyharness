@@ -810,10 +810,6 @@ internal fun CapsulePanel(
                                         if (allowedSlash.isEmpty()) slashSuggestions
                                         else slashSuggestions.filter { it.name in allowedSlash }
                                     }
-                                    val islandAppContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-                                    val islandQuickPrompts = remember(islandAppContext) {
-                                        (islandAppContext as? app.hapi.companion.HapiApp)?.appGraph?.quickPrompts
-                                    }?.collectAsState()?.value ?: app.hapi.companion.feature.settings.QuickPromptPrefs.DEFAULT_PROMPTS
                                     ChatComposer(
                                         state = composer.copy(isSending = composer.isSending || !ready),
                                         supportsSteer = config.supportsSteer,
@@ -829,12 +825,6 @@ internal fun CapsulePanel(
                                         referencesPresent = quotes.isNotEmpty(),
                                         slashSuggestions = effectiveSlashSuggestions,
                                         onSlashCommandSelected = model::selectSlashCommand,
-                                        quickPrompts = islandQuickPrompts,
-                                        onSendQuickPrompt = { phrase ->
-                                            popoverMenuOpen = false
-                                            model.setComposerText(phrase)
-                                            model.sendMessage()
-                                        },
                                     )
                                 }
 

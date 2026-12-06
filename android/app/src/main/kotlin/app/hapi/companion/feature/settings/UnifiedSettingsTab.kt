@@ -182,7 +182,12 @@ internal fun UnifiedSettingsTab(
         hubDiagnosticsSummary = hubGraph?.let { graphRef ->
             runCatching {
                 val diag = graphRef.session.api.getDiagnostics()
-                val hostMode = diag["hostMode"]?.toString()?.trim('"') ?: "standalone"
+                val hostModeRaw = diag["hostMode"]?.toString()?.trim('"') ?: "standalone"
+                val hostMode = when (hostModeRaw) {
+                    "unified-host" -> "单进程宿主"
+                    "standalone-hub" -> "独立服务"
+                    else -> "单进程宿主"
+                }
                 val storageMode = when (diag["storageMode"]?.toString()?.trim('"')) {
                     "native-first", null, "" -> "原生直读"
                     else -> "本地存储"
@@ -414,7 +419,7 @@ internal fun UnifiedSettingsTab(
             )
             SettingsCardDivider()
             EditorialActionRow(
-                title = "外观、排版与短语",
+                title = "外观与排版",
                 subtitle = "$themeLabel · 代码${if (codeWrap) "折行" else "横滑"}",
                 trailingText = "设置",
                 onClick = { activeDetailSheet = SettingsDetailSheet.APPEARANCE },
@@ -722,7 +727,7 @@ internal fun UnifiedSettingsTab(
 
                     SettingsDetailSheet.APPEARANCE -> {
                         Text(
-                            text = "外观、排版与短语",
+                            text = "外观与排版",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

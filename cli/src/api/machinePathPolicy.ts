@@ -85,12 +85,15 @@ export class MachinePathPolicy {
     constructor(options: {
         workspaceRoots?: readonly string[]
         denyUnscoped?: boolean
+        allowHostBrowse?: boolean
     } = {}) {
         this.workspaceRoots = normalizeRoots(options.workspaceRoots ?? [])
         this.denyUnscoped = options.denyUnscoped ?? process.env.HAPI_WORKSPACE_ACCESS === 'scoped'
+        this.allowHostBrowse = options.allowHostBrowse ?? (process.env.HAPI_HOST_MODE === 'unified')
     }
 
     private readonly denyUnscoped: boolean
+    private readonly allowHostBrowse: boolean
 
     hasWorkspaceRoots(): boolean {
         return this.workspaceRoots.length > 0
@@ -107,7 +110,7 @@ export class MachinePathPolicy {
         if (this.hasWorkspaceRoots() && isPathWithinRoots(path, this.workspaceRoots)) {
             return true
         }
-        return !this.denyUnscoped
+        return this.allowHostBrowse || !this.denyUnscoped
     }
 
     async resolveForCheck(path: string): Promise<string> {

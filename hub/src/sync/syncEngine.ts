@@ -1328,37 +1328,39 @@ export class SyncEngine {
         }
     ): Promise<void> {
         const session = this.sessionCache.getSession(sessionId)
-        if (!session?.active) {
-            // For inactive sessions, validate explicit string models against the machine catalog
-            // when reachable so bogus IDs (e.g. fake-model-999) are rejected instead of silently saved (#38).
-            if (typeof config.model === 'string' && config.model.trim()) {
-                const flavor = session?.metadata?.flavor
-                const machineId = session?.metadata?.machineId
-                if (machineId && (flavor === 'agy' || flavor === 'codex' || flavor === 'dsh')) {
-                    try {
-                        const catalog = flavor === 'codex'
-                            ? await this.listCodexModelsForMachine(machineId)
-                            : flavor === 'agy'
-                                ? await this.listAgyModelsForMachine(machineId)
-                                : await this.listDshModelsForMachine(machineId)
-                        const rawModels: Array<{ id?: string; modelId?: string }> =
-                            (catalog as { models?: Array<{ id?: string; modelId?: string }> })?.models
-                            ?? (catalog as { availableModels?: Array<{ id?: string; modelId?: string }> })?.availableModels
-                            ?? []
-                        if (rawModels.length > 0) {
-                            const allowed = new Set(rawModels.map((m) => (m.id ?? m.modelId ?? '').trim()).filter(Boolean))
-                            if (!allowed.has(config.model.trim())) {
-                                throw new Error(`Invalid model '${config.model}' for ${flavor}`)
-                            }
+        // Validate explicit string models against the machine catalog for BOTH active and inactive
+        // sessions so bogus IDs (e.g. fake-model-999) always return 400 invalid_model (#38).
+        if (typeof config.model === 'string' && config.model.trim()) {
+            const flavor = session?.metadata?.flavor
+            const machineId = session?.metadata?.machineId
+            if (machineId && (flavor === 'agy' || flavor === 'codex' || flavor === 'dsh')) {
+                try {
+                    const catalog = flavor === 'codex'
+                        ? await this.listCodexModelsForMachine(machineId)
+                        : flavor === 'agy'
+                            ? await this.listAgyModelsForMachine(machineId)
+                            : await this.listDshModelsForMachine(machineId)
+                    const rawModels: Array<{ id?: string; modelId?: string }> =
+                        (catalog as { models?: Array<{ id?: string; modelId?: string }> })?.models
+                        ?? (catalog as { availableModels?: Array<{ id?: string; modelId?: string }> })?.availableModels
+                        ?? []
+                    const metaDshModels = (session?.metadata as { dshAvailableModels?: Array<{ modelId?: string; id?: string }> } | undefined)?.dshAvailableModels ?? []
+                    const combined = [...rawModels, ...metaDshModels]
+                    if (combined.length > 0) {
+                        const allowed = new Set(combined.map((m) => (m.id ?? m.modelId ?? '').trim()).filter(Boolean))
+                        if (!allowed.has(config.model.trim())) {
+                            throw new Error(`Invalid model '${config.model}' for ${flavor}`)
                         }
-                    } catch (err) {
-                        if (err instanceof Error && err.message.startsWith('Invalid model ')) {
-                            throw err
-                        }
-                        // Ignore transient catalog lookup errors when machine is offline
                     }
+                } catch (err) {
+                    if (err instanceof Error && err.message.startsWith('Invalid model ')) {
+                        throw err
+                    }
+                    // Ignore transient catalog lookup errors when machine is offline
                 }
             }
+        }
+        if (!session?.active) {
             this.sessionCache.applySessionConfig(sessionId, config)
             return
         }
