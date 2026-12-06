@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -128,9 +129,21 @@ class OkHttpSseTransport(
         .build()
 
     override fun open(url: String, lastEventId: String?): Flow<TransportEvent> = callbackFlow {
+        // Move JWT from URL query param into Authorization Bearer header so proxies/tunnels
+        // (e.g. cloudflared.log) never log plaintext tokens (#54).
+        val parsedUrl = url.toHttpUrlOrNull()
+        val bearerToken = parsedUrl?.queryParameter("token")?.takeIf { it.isNotBlank() }
+        val sanitizedUrl = if (parsedUrl != null && bearerToken != null) {
+            parsedUrl.newBuilder().removeAllQueryParameters("token").build().toString()
+        } else {
+            url
+        }
         val request = Request.Builder()
-            .url(url)
+            .url(sanitizedUrl)
             .apply {
+                if (bearerToken != null) {
+                    header("Authorization", "Bearer $bearerToken")
+                }
                 if (lastEventId != null) {
                     header("Last-Event-ID", lastEventId)
                 }
@@ -156,7 +169,9 @@ class OkHttpSseTransport(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                trySendBlocking(TransportEvent.Failure(response?.code))
+                // Do not report 200 OK from an already-opened stream that later dropped offline (#46).
+                val failureCode = response?.code?.takeIf { it !in 200..299 }
+                trySendBlocking(TransportEvent.Failure(failureCode))
                 channel.close()
             }
         }

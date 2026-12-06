@@ -34,8 +34,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -177,6 +184,7 @@ internal fun ChatScreen(
     var projectTasksOpen by remember { mutableStateOf(false) }
     var resultsOpen by remember { mutableStateOf(false) }
     var cooldownDialogOpen by remember { mutableStateOf(false) }
+    var projectFilePickerOpen by remember { mutableStateOf(false) }
     var dismissedCooldownHintBlockId by rememberSaveable(viewModel.sessionId) { mutableStateOf<String?>(null) }
     var showChangesTab by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
     var gitChanges by remember(viewModel.sessionId) { mutableStateOf<GitStatusFiles?>(null) }
@@ -530,14 +538,12 @@ internal fun ChatScreen(
                             onDismiss = viewModel::dismissBridgeMismatch,
                         )
                     }
-                    if (!state.header.active && !state.isInitialLoading && !state.loadFailed) {
+                    if (!state.header.active && !state.isInitialLoading && !state.loadFailed && agyBridgeOffline == null) {
                         if (state.header.bridgeChannel == "desktop-bridge") {
                             BridgeDisconnectedBar(
                                 target = state.header.bridgeTarget,
                                 onFallbackCli = viewModel::reopenSession,
                             )
-                        } else {
-                            InactiveSessionBar(onReopen = viewModel::reopenSession)
                         }
                     }
                     val scheduledCooldownRows = remember(queuedRows) { queuedRows.filter { it.scheduledAt != null } }
@@ -611,11 +617,15 @@ internal fun ChatScreen(
                         },
                         onTakePhoto = onTakePhoto,
                         onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
-                        onInsertMention = {
-                            val current = composerState.text
-                            val prefix = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
-                            val next = "$current$prefix@"
-                            viewModel.onComposerChange(next, next.length, next.length)
+                        onInsertMention = if (effectiveHub != null) {
+                            { projectFilePickerOpen = true }
+                        } else {
+                            {
+                                val current = composerState.text
+                                val prefix = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
+                                val next = "$current$prefix@"
+                                viewModel.onComposerChange(next, next.length, next.length)
+                            }
                         },
                         onOpenCooldownResume = { cooldownDialogOpen = true },
                         quickPrompts = quickPrompts,
@@ -878,7 +888,7 @@ internal fun ChatScreen(
             title = { Text("在电脑上重挂调试端口（${offline.port}）？") },
             text = {
                 Text(
-                    "将尝试优雅关闭电脑端 Antigravity（不强制杀进程），并仅在 127.0.0.1:${offline.port} 挂载调试端口重启，随后即可继续在原桌面会话中对话。其它应用不受影响。",
+                    "将尝试先正常关闭电脑端 Antigravity（不强制杀进程），并仅在 127.0.0.1:${offline.port} 挂载调试端口重启，随后即可继续在原桌面会话中对话。其它应用不受影响。",
                 )
             },
             confirmButton = {
@@ -935,6 +945,20 @@ internal fun ChatScreen(
             onConfirm = { delayMs, prompt ->
                 cooldownDialogOpen = false
                 viewModel.scheduleCooldownResume(delayMs, prompt)
+            },
+        )
+    }
+    if (projectFilePickerOpen && effectiveHub != null) {
+        ProjectFileReferenceDialog(
+            hub = effectiveHub,
+            sessionId = viewModel.sessionId,
+            onDismiss = { projectFilePickerOpen = false },
+            onSelectFile = { relativePath ->
+                projectFilePickerOpen = false
+                val current = composerState.text
+                val prefix = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
+                val next = "$current$prefix@$relativePath "
+                viewModel.onComposerChange(next, next.length, next.length)
             },
         )
     }
@@ -1195,40 +1219,48 @@ private fun WindowStatusPopover(
         )
         DropdownMenuItem(
             text = { Text("对话内搜索") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = onOpenChatSearch,
         )
         DropdownMenuItem(
             text = { Text("跳回顶部") },
+            leadingIcon = { Icon(Icons.Default.KeyboardArrowUp, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = onJumpToTop,
         )
         if (onJumpToPendingApproval != null) {
             DropdownMenuItem(
                 text = { Text("直达待审批", color = MaterialTheme.colorScheme.tertiary) },
+                leadingIcon = { Icon(Icons.Default.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp)) },
                 onClick = onJumpToPendingApproval,
             )
         }
         DropdownMenuItem(
             text = { Text("导出对话 (.md)") },
+            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = onExportMarkdown,
         )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.sessions_action_rename)) },
+            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = onRename,
         )
         if (onArchive != null) {
             DropdownMenuItem(
                 text = { Text("归档窗口") },
+                leadingIcon = { Icon(Icons.Default.Done, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = onArchive,
             )
         }
         if (!header.active) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.sessions_action_reopen)) },
+                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onClick = onReopen,
             )
         }
         DropdownMenuItem(
             text = { Text(stringResource(R.string.sessions_action_delete), color = MaterialTheme.colorScheme.error) },
+            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) },
             onClick = onDelete,
         )
     }
@@ -1250,17 +1282,21 @@ private fun buildModelPillLabel(config: SessionConfigUi): String? {
     return if (effortSuffix != null) "$base · ${effortSuffix.take(6)}" else base
 }
 
-private fun resolveActivePermissionMode(config: SessionConfigUi): PermissionMode? =
-    config.permissionModes.firstOrNull { it.wireId == (config.permissionMode ?: "default") }
+private fun resolveActivePermissionMode(config: SessionConfigUi): PermissionMode? {
+    val defaultWire = if (config.flavor == "agy") "request-review" else "default"
+    return config.permissionModes.firstOrNull { it.wireId == (config.permissionMode ?: defaultWire) }
         ?: PermissionMode.fromWireId(config.permissionMode)
+}
 
 private fun compactPermissionLabel(mode: PermissionMode): String = when (mode.wireId) {
-    "default" -> "默认审批"
+    "default" -> "按需审批"
+    "request-review" -> "请求审查"
+    "always-proceed" -> "无限制"
     "acceptEdits" -> "自动编辑"
-    "plan" -> "规划模式"
+    "plan" -> "仅规划"
     "bypassPermissions", "yolo" -> "全放行"
     "read-only" -> "只读"
-    "auto", "safe-yolo" -> "自动审批"
+    "auto", "autoReview", "safe-yolo" -> "自动审批"
     "full-access" -> "全权限"
     else -> mode.label
 }
@@ -1458,46 +1494,28 @@ private fun ChatModePill(label: String, selected: Boolean, onClick: () -> Unit) 
 
 @Composable
 private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boolean, retry: () -> Unit) {
-    Column(
-        Modifier
+    // Slim P-1 header: brand icon + spacious single-line title + minimal project/status subtitle (#22).
+    Row(
+        modifier = Modifier
             .heightIn(min = 44.dp)
             .then(if (reconnecting) Modifier.clickable(onClick = retry) else Modifier),
-        verticalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = header.title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!flavor.isNullOrBlank() && !reconnecting) {
-                AgentFlavorBadge(flavor)
-            }
-            if (!reconnecting && header.active) {
-                val syncTag = if (header.bridgeChannel == "desktop-bridge") "已同步至桌面" else "后台运行"
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (header.bridgeChannel == "desktop-bridge") {
-                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f)
-                    },
-                ) {
-                    Text(
-                        text = syncTag,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (header.bridgeChannel == "desktop-bridge") {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                    )
-                }
-            }
+        if (!flavor.isNullOrBlank()) {
+            app.hapi.companion.ui.components.AgentFlavorIcon(
+                flavor = flavor,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(verticalArrangement = Arrangement.Center) {
+            Text(
+                text = header.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             val metaText = when {
                 reconnecting -> stringResource(R.string.chat_reconnecting_retry)
                 !header.projectName.isNullOrBlank() -> header.projectName
@@ -1623,4 +1641,103 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     is ChatNotice.BridgeUiMismatch -> notice.detail ?: "桌面窗口界面不匹配，已阻止发送以防误触，可一键转后台 CLI 继续聊"
     is ChatNotice.AgyBridgeRelaunched -> notice.detail
     is ChatNotice.AgyBridgeRelaunchFailed -> notice.detail ?: "远程重挂 Antigravity 调试端口失败，请在电脑端手动重启"
+}
+
+/**
+ * Project file picker opened from `+ → 引用项目文件 (@)` (#42).
+ * Queries actual workspace files via `GET /api/sessions/:id/files` instead of popping chat sessions.
+ */
+@Composable
+private fun ProjectFileReferenceDialog(
+    hub: app.hapi.companion.di.HubGraph,
+    sessionId: String,
+    onDismiss: () -> Unit,
+    onSelectFile: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var items by remember { mutableStateOf<List<app.hapi.protocol.wire.FileSearchItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(sessionId, query) {
+        loading = true
+        error = null
+        try {
+            if (query.isNotEmpty()) kotlinx.coroutines.delay(150)
+            val res = hub.session.api.searchSessionFiles(sessionId, query.trim(), limit = 40)
+            if (res.success) {
+                items = res.files.orEmpty()
+            } else {
+                items = emptyList()
+                error = res.error ?: "暂无法读取该项目文件列表"
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            items = emptyList()
+            error = err.message ?: "读取项目文件失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("引用项目文件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索文件名或路径…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("正在加载项目文件…", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (error != null) {
+                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                } else if (items.isEmpty()) {
+                    Text("没有匹配的项目文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(items, key = { it.fullPath }) { file ->
+                            Surface(
+                                onClick = { onSelectFile(file.fullPath) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                    Text(
+                                        text = file.fileName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = file.fullPath,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

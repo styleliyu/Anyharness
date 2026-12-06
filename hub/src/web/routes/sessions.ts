@@ -168,7 +168,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         return c.json({ sessions })
     })
 
-    const respondToSessionContentSearch = (
+    const respondToSessionContentSearch = async (
         c: Context<WebAppEnv>,
         engine: SyncEngine,
         query: string,
@@ -181,8 +181,9 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
 
         const namespace = c.get('namespace')
+        const sessionsList = engine.getSessionsByNamespace(namespace)
         const sessionsById = new Map(
-            engine.getSessionsByNamespace(namespace).map((session) => [session.id, session])
+            sessionsList.map((session) => [session.id, session])
         )
         const normalizedSessionIds = sessionIds === undefined
             ? undefined
@@ -197,11 +198,20 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             query,
             scopedSessionIds
         )
-        const matchedSessionIds = matches.map((match) => match.sessionId)
+        const seenSessionIds = new Set(matches.map((m) => m.sessionId))
+        // Also search recent native transcripts (agy/codex/dsh) so native-first content is searchable (#40).
+        const nativeCandidates = scopedSessionIds
+            ? scopedSessionIds.map((id) => sessionsById.get(id)).filter((s): s is NonNullable<typeof s> => Boolean(s))
+            : sessionsList
+        const nativeSearch = typeof engine.searchRecentNativeTranscripts === 'function'
+            ? await engine.searchRecentNativeTranscripts(nativeCandidates, query, { maxHits: limit })
+            : null
+        const nativeEntries = (nativeSearch?.hits ?? []).filter((hit) => !seenSessionIds.has(hit.sessionId))
+        const matchedSessionIds = [...seenSessionIds, ...nativeEntries.map((hit) => hit.sessionId)]
         const scheduledCounts = engine.getFutureScheduledMessageCounts(matchedSessionIds)
         const nextScheduledAt = engine.getNextScheduledAtBySessionIds(matchedSessionIds)
-        const results = matches
-            .flatMap((match) => {
+        const results = [
+            ...matches.flatMap((match) => {
                 const session = sessionsById.get(match.sessionId)
                 if (!session) return []
                 const summary = toSessionSummary(session)
@@ -220,9 +230,30 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
                         truncated: match.truncated
                     }
                 }]
+            }),
+            ...nativeEntries.flatMap((hit) => {
+                const session = sessionsById.get(hit.sessionId)
+                if (!session) return []
+                const summary = toSessionSummary(session)
+                return [{
+                    session: {
+                        ...summary,
+                        futureScheduledMessageCount: scheduledCounts.get(session.id) ?? 0,
+                        nextScheduledAt: nextScheduledAt.get(session.id) ?? null
+                    },
+                    match: {
+                        messageId: hit.localId,
+                        role: hit.role,
+                        seq: 0,
+                        createdAt: hit.createdAt,
+                        snippet: hit.snippet,
+                        truncated: false
+                    }
+                }]
             })
+        ].slice(0, limit)
 
-        return c.json({ results, hasPotentiallyIncompleteResults })
+        return c.json({ results, hasPotentiallyIncompleteResults: hasPotentiallyIncompleteResults || Boolean(nativeSearch?.timedOut) })
     }
 
     app.get('/capabilities/catalog', async (c) => {
@@ -414,13 +445,13 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         })
     })
 
-    app.get('/sessions/content-search', (c) => {
+    app.get('/sessions/content-search', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
             return engine
         }
 
-        const query = c.req.query('query')?.trim() ?? ''
+        const query = (c.req.query('query') ?? c.req.query('q'))?.trim() ?? ''
         const limitRaw = Number(c.req.query('limit'))
         const limit = Number.isFinite(limitRaw)
             ? Math.min(100, Math.max(1, Math.floor(limitRaw)))
@@ -432,7 +463,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const sessionIds = searchUrl.searchParams.has('sessionId')
             ? [...new Set(requestedSessionIds)]
             : undefined
-        return respondToSessionContentSearch(c, engine, query, limit, sessionIds)
+        return await respondToSessionContentSearch(c, engine, query, limit, sessionIds)
     })
 
     app.post(
@@ -489,7 +520,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
                         .map((sessionId) => sessionId.trim())
                         .filter(Boolean)
                 )]
-            return respondToSessionContentSearch(c, engine, query, limit, sessionIds)
+            return await respondToSessionContentSearch(c, engine, query, limit, sessionIds)
         }
     )
 
@@ -703,7 +734,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -718,6 +749,9 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             const filePart = form?.get('file')
             if (!(filePart instanceof File)) {
                 return c.json({ error: 'Invalid multipart upload: missing file part' }, 400)
+            }
+            if (filePart.size <= 0) {
+                return c.json({ success: false, code: 'empty_file', error: 'Cannot upload an empty file (0 bytes)' }, 400)
             }
             if (filePart.size > MAX_UPLOAD_BYTES) {
                 return c.json({ success: false, error: 'File too large (max 50MB)' }, 413)
@@ -740,6 +774,9 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             }
 
             const estimatedBytes = estimateBase64Bytes(parsed.data.content)
+            if (estimatedBytes <= 0) {
+                return c.json({ success: false, code: 'empty_file', error: 'Cannot upload an empty file (0 bytes)' }, 400)
+            }
             if (estimatedBytes > MAX_UPLOAD_BYTES) {
                 return c.json({ success: false, error: 'File too large (max 50MB)' }, 413)
             }
@@ -748,9 +785,25 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             mimeType = parsed.data.mimeType
         }
 
+        // Auto-resume dormant sessions before file upload so mobile image upload works seamlessly (#3).
+        let targetSessionId = sessionResult.sessionId
+        if (!sessionResult.session.active && typeof engine.resumeSession === 'function') {
+            const resumed = await engine.resumeSession(sessionResult.sessionId, c.get('namespace'))
+            if (resumed.type === 'error') {
+                return c.json({
+                    success: false,
+                    code: resumed.code,
+                    error: resumed.message || '会话唤醒失败，暂时无法上传附件'
+                }, resumed.code === 'no_machine_online' ? 503 : 409)
+            }
+            if (resumed.sessionId) {
+                targetSessionId = resumed.sessionId
+            }
+        }
+
         try {
             const result = await engine.uploadFile(
-                sessionResult.sessionId,
+                targetSessionId,
                 filename,
                 contentBase64,
                 mimeType
@@ -1172,6 +1225,9 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ ok: true })
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to apply model'
+            if (message.startsWith('Invalid model ')) {
+                return c.json({ error: message, code: 'invalid_model' }, 400)
+            }
             if (error instanceof SessionConfigurationError) return c.json({ error: message, code: error.code, status: 'partial', applied: error.applied }, 409)
             return c.json({ error: message }, 409)
         }
@@ -1407,7 +1463,8 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const body = await c.req.json().catch(() => null)
         const parsed = RenameSessionRequestSchema.safeParse(body)
         if (!parsed.success) {
-            return c.json({ error: 'Invalid body: name or titleLocked is required' }, 400)
+            const issue = parsed.error.issues[0]?.message || 'Invalid body: name or titleLocked is required'
+            return c.json({ error: issue }, 400)
         }
 
         try {
@@ -1777,34 +1834,8 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
     })
 
-    app.get('/sessions/:id/cursor-models', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'cursor') {
-            return c.json({
-                success: false,
-                error: 'Cursor models are only available for Cursor sessions'
-            }, 400)
-        }
-
-        try {
-            const result = await engine.listCursorModelsForSession(sessionResult.sessionId)
-            return c.json(result)
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Cursor models'
-            }, 500)
-        }
+    app.get('/sessions/:id/cursor-models', (c) => {
+        return c.json({ success: false, error: 'Cursor is no longer supported' }, 404)
     })
 
     // Helper: guard + flavor check + error handling for Pi session endpoints

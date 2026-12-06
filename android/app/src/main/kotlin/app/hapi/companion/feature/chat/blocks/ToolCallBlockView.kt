@@ -10,7 +10,19 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -143,7 +155,10 @@ internal fun ToolSummaryRow(
             .then(Modifier.heightIn(min = 48.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(presentation.icon, modifier = Modifier.padding(end = 8.dp))
+            ToolPresentationIcon(
+                icon = presentation.icon,
+                modifier = Modifier.padding(end = 8.dp),
+            )
             Column(Modifier.weight(1f)) {
                 Text(presentation.title, style = MaterialTheme.typography.bodyMedium, maxLines = if (stacked) 2 else 1, overflow = TextOverflow.Ellipsis)
                 presentation.subtitle?.let {
@@ -155,6 +170,31 @@ internal fun ToolSummaryRow(
         }
         if (stacked) SummaryStatus(state, expanded)
     }
+}
+
+@Composable
+private fun ToolPresentationIcon(
+    icon: String,
+    modifier: Modifier = Modifier,
+) {
+    val vector = when (icon) {
+        "🔍" -> Icons.Outlined.Search
+        "✏️" -> Icons.Outlined.Edit
+        "📖", "📋" -> Icons.AutoMirrored.Outlined.List
+        "🚀" -> Icons.Outlined.PlayArrow
+        "🌐" -> Icons.Outlined.Share
+        "👥" -> Icons.Outlined.Person
+        "⚠️" -> Icons.Outlined.Warning
+        "🧩" -> Icons.Outlined.Settings
+        "❓", "💡", "💬" -> Icons.Outlined.Info
+        else -> Icons.Outlined.Build
+    }
+    Icon(
+        imageVector = vector,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.size(16.dp),
+    )
 }
 
 @Composable

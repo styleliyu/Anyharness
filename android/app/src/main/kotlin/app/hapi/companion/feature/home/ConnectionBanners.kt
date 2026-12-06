@@ -70,12 +70,12 @@ private fun ReconnectingBanner(
             notice.failure?.let { failure ->
                 val reason = stringResource(reasonLabel(failure.reason))
                 val label =
-                    when (val code = failure.httpCode) {
+                    when (val code = failure.httpCode?.takeIf { it !in 200..299 }) {
                         null -> reason
-                        else -> "$reason (${stringResource(R.string.connection_reason_http_code, code)})"
+                        else -> "$reason · HTTP $code"
                     }
                 Text(
-                    text = "($label)",
+                    text = "· $label",
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White.copy(alpha = 0.9f),
                     modifier = Modifier.padding(start = 6.dp),

@@ -214,6 +214,7 @@ export const MetadataSchema = z.object({
     agyExecutionMode: AgyExecutionModeSchema.optional(),
     agySandbox: z.boolean().optional(),
     agySelectedModel: z.string().optional(),
+    agyDesktopPermissionLabel: z.string().optional(),
     runtimeConfiguration: z.object({
         status: z.enum(['applying', 'applied', 'partial', 'unknown']),
         observedAt: z.number(),
@@ -236,7 +237,8 @@ export const MetadataSchema = z.object({
         file: z.string().optional(),
         modifiedAt: z.number(),
         hydratedModifiedAt: z.number().optional(),
-        resumable: z.boolean().optional()
+        resumable: z.boolean().optional(),
+        messageCount: z.number().int().min(0).optional()
     }).optional()
 })
 

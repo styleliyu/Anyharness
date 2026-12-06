@@ -189,13 +189,53 @@ function buildAntigravityBridgeArgs({ directory, port = DEFAULT_AGY_CDP_PORT, di
     return args;
 }
 
+function readAntigravityDevToolsActivePort(options = {}) {
+    const platform = options.platform ?? process.platform;
+    const env = options.env ?? process.env;
+    const existsSyncFn = options.existsSyncFn ?? fs.existsSync;
+    const readFileSyncFn = options.readFileSyncFn ?? fs.readFileSync;
+    const candidates = [];
+    if (options.devToolsActivePortPath) {
+        candidates.push(options.devToolsActivePortPath);
+    } else if (platform === 'win32' && env.APPDATA) {
+        candidates.push(path.join(env.APPDATA, 'Antigravity', 'DevToolsActivePort'));
+    } else if (platform === 'darwin' && env.HOME) {
+        candidates.push(path.join(env.HOME, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort'));
+    } else if (env.HOME) {
+        candidates.push(path.join(env.HOME, '.config', 'Antigravity', 'DevToolsActivePort'));
+    }
+    for (const filePath of candidates) {
+        try {
+            if (!existsSyncFn(filePath)) continue;
+            const raw = String(readFileSyncFn(filePath, 'utf8') || '');
+            const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() || '';
+            const port = Number.parseInt(firstLine, 10);
+            if (Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== FORBIDDEN_CHROME_PORT) {
+                return port;
+            }
+        } catch { /* ignore unreadable DevToolsActivePort */ }
+    }
+    return null;
+}
+
 async function inspectAntigravityBridgeStatus(options = {}) {
     const portCheck = validateCdpPort(options.port);
-    const port = portCheck.port;
-    const [probe, processRunning] = await Promise.all([
+    let port = portCheck.port;
+    const [primaryProbe, processRunning] = await Promise.all([
         probeAntigravityCdpPort(port, options),
         isAntigravityProcessRunning(options)
     ]);
+    let probe = primaryProbe;
+    if (portCheck.ok && !probe.ready && !probe.nonElectronHost && options.useDevToolsActivePort !== false) {
+        const activePort = readAntigravityDevToolsActivePort(options);
+        if (activePort && activePort !== port) {
+            const altProbe = await probeAntigravityCdpPort(activePort, options);
+            if (altProbe.ready) {
+                port = activePort;
+                probe = altProbe;
+            }
+        }
+    }
 
     let state = 'not_running';
     let message = 'Antigravity Desktop 未以直连模式运行，当前自动使用后台 agy CLI 模式。';
@@ -597,6 +637,7 @@ module.exports = {
     DEFAULT_RELAUNCH_POLL_TIMEOUT_MS,
     validateCdpPort,
     isElectronVersionInfo,
+    readAntigravityDevToolsActivePort,
     probeAntigravityCdpPort,
     isAntigravityProcessRunning,
     resolveAntigravityExecutable,

@@ -430,8 +430,9 @@ fun AppUpdatePanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(
+            androidx.compose.material3.OutlinedButton(
                 enabled = !busy && effectiveHubUrl.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
                 onClick = {
                     execute {
                         update = null
@@ -556,8 +557,9 @@ fun AppUpdatePanel(
             }
         }
 
-        TextButton(
+        androidx.compose.material3.OutlinedButton(
             enabled = effectiveHubUrl.isNotBlank() && !downloading,
+            shape = RoundedCornerShape(10.dp),
             onClick = {
                 execute {
                     val originUrl = AppUpdatePolicy.resolveUpdateOrigin(effectiveHubUrl)

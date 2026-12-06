@@ -513,33 +513,15 @@ internal fun WorkbenchTab(
                     }
                 }
 
-                item(key = "header-active") {
-                    Text(
-                        text = "正在运行 (${activeSessions.size})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = if (pendingSessions.isNotEmpty()) 8.dp else 2.dp),
-                    )
-                }
-                if (activeSessions.isEmpty()) {
-                    item(key = "empty-active") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (filter.hasActiveFilters) "当前筛选条件下暂无活跃窗口，可切换上方筛选芯片查看全部。"
-                                else if (substantiveSessions.isEmpty()) "当前暂无活跃窗口，点击右下角「＋ 新窗口」或在「工作目录」续接电脑本地会话。"
-                                else "当前没有运行中的窗口；可在下方继续近期会话或新建窗口。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
+                if (activeSessions.isNotEmpty()) {
+                    item(key = "header-active") {
+                        Text(
+                            text = "正在运行 (${activeSessions.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = if (pendingSessions.isNotEmpty()) 8.dp else 2.dp),
+                        )
                     }
-                } else {
                     items(activeSessions, key = { "active-${it.id}" }) { row ->
                         SessionWindowRow(
                             session = row,
@@ -556,6 +538,23 @@ internal fun WorkbenchTab(
                             },
                             onArchive = { requestArchive(row) },
                         )
+                    }
+                } else if (recentLocalOrStopped.isEmpty() && pendingSessions.isEmpty()) {
+                    item(key = "empty-active") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (filter.hasActiveFilters) "当前筛选条件下暂无窗口，可调整上方筛选查看全部。"
+                                else "当前暂无会话，点击右下角「＋ 新窗口」或在「工作目录」续接电脑本地会话。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
                     }
                 }
 
@@ -604,6 +603,7 @@ internal fun WorkbenchTab(
                                         .onFailure { actionError = it.message }
                                 }
                             },
+                            onArchive = { requestArchive(row) },
                             onDelete = { confirmDeleteSession = row },
                         )
                     }

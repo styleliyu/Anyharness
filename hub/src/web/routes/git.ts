@@ -212,6 +212,26 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
         }
 
         const result = await runRpc(() => engine.getGitStatus(sessionResult.sessionId, sessionPath))
+        if (
+            result
+            && typeof result === 'object'
+            && 'success' in result
+            && (result as { success?: boolean; error?: string }).success === false
+            && typeof (result as { error?: string }).error === 'string'
+            && /not a git repository|fatal:/i.test((result as { error: string }).error)
+        ) {
+            return c.json({
+                success: true,
+                isGitRepo: false,
+                branch: null,
+                files: [],
+                staged: [],
+                unstaged: [],
+                untracked: [],
+                totalStaged: 0,
+                totalUnstaged: 0,
+            })
+        }
         return c.json(result)
     })
 

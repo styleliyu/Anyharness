@@ -197,7 +197,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const useNativeFirstMemoryOnly = Boolean(
             liveStreamBuffer
             && isNativeFirstFlavor(sessionFlavor)
-            && contentRole === 'agent'
+            && (contentRole === 'agent' || contentRole === 'user')
         )
 
         let msg: {

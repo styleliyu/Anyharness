@@ -71,7 +71,8 @@ export function renderConnectPage(refreshPairing) {
             ? '正在注册本机工作区与 Agent 能力…'
             : (snap.error || '点击左下角「启动服务」上线');
 
-    const openDirCount = snap.config?.workspaceRoots?.length ?? 0;
+    const visibleWsCount = state.workspaces.filter(w => w.visible).length;
+    const openDirCount = visibleWsCount || snap.config?.workspaceRoots?.length || 0;
     const sessionCount = state.sessions.length;
     $('metric-runner-dot').className = `status-dot ${runnerOk ? 'ok' : snap.reloadingRunner ? 'warn' : 'error'}`;
     $('metric-runner-val').textContent = `${openDirCount} 目录 · ${sessionCount} 窗口`;

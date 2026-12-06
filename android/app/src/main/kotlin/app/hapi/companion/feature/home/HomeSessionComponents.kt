@@ -44,26 +44,41 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hapi.companion.ui.components.AgentFlavorIcon
 import app.hapi.protocol.wire.SessionSummary
 
-/** Shared compact Agent identity micro-badge (AGY / Codex / DSH / ...). */
+/** Shared compact Agent brand badge with vector icon (AGY / Codex / DSH / ...). */
 @Composable
-internal fun AgentFlavorBadge(flavor: String?, modifier: Modifier = Modifier) {
+internal fun AgentFlavorBadge(
+    flavor: String?,
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = true,
+) {
+    if (!showLabel) {
+        AgentFlavorIcon(flavor = flavor, modifier = modifier.size(16.dp))
+        return
+    }
     val tint = agentBadgeColor(flavor)
     Surface(
         modifier = modifier,
-        color = tint.copy(alpha = 0.14f),
+        color = tint.copy(alpha = 0.12f),
         shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(0.75.dp, tint.copy(alpha = 0.32f)),
+        border = BorderStroke(0.6.dp, tint.copy(alpha = 0.28f)),
     ) {
-        Text(
-            text = agentDisplayName(flavor),
-            color = tint,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+        ) {
+            AgentFlavorIcon(flavor = flavor, modifier = Modifier.size(13.dp))
+            Text(
+                text = agentDisplayName(flavor),
+                color = tint,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -262,15 +277,20 @@ internal fun SessionWindowRow(
     onOpen: () -> Unit,
     onWatch: () -> Unit,
     onTogglePin: () -> Unit,
+    onRename: (() -> Unit)? = null,
     onArchive: (() -> Unit)? = null,
     onUnarchive: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    showFlavorBadge: Boolean = true,
     searchSnippet: String? = null,
     matchStart: Int = -1,
     matchEnd: Int = -1,
 ) {
     val status = sessionDisplayStatus(session, offline)
-    val dirName = sessionDirectoryName(session)
+    val shortTitle = sessionShortTitle(session)
+    val rawDirName = sessionDirectoryName(session)
+    // Suppress redundant dir subtitle when title already equals directory name (e.g. DLH · DLH, #17)
+    val dirName = rawDirName?.takeIf { !it.equals(shortTitle, ignoreCase = true) }
     val branch = session.metadata?.worktree?.branch?.takeIf { it.isNotBlank() }
     val relTime = formatRelativeTime(session.updatedAt.takeIf { it > 0 } ?: session.lastUserMessageAt ?: session.createdAt)
     var menuOpen by remember(session.id) { mutableStateOf(false) }
@@ -298,7 +318,7 @@ internal fun SessionWindowRow(
                         Text("★", color = MaterialTheme.colorScheme.tertiary, fontSize = 12.sp)
                     }
                     Text(
-                        text = sessionShortTitle(session),
+                        text = shortTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -306,10 +326,13 @@ internal fun SessionWindowRow(
                     )
                 }
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    AgentFlavorBadge(session.metadata?.flavor)
+                    if (showFlavorBadge) {
+                        AgentFlavorBadge(session.metadata?.flavor)
+                    }
                     SessionOriginBadge(session.metadata?.sessionOrigin)
                     Text(
                         text = status.label,
@@ -317,22 +340,34 @@ internal fun SessionWindowRow(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
+                        softWrap = false,
                     )
-                    if (showDirectory && dirName != null) {
-                        Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    val contextTail = buildString {
+                        if (showDirectory && dirName != null) {
+                            append(dirName)
+                            if (branch != null) append(" · $branch")
+                        } else if (branch != null) {
+                            append(branch)
+                        }
+                    }
+                    if (contextTail.isNotEmpty()) {
                         Text(
-                            text = if (branch != null) "$dirName · $branch" else dirName,
+                            text = "· $contextTail",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                    } else if (branch != null) {
-                        Text("· $branch", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 1)
                     }
                     if (relTime.isNotEmpty()) {
-                        Text("· $relTime", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
+                        Text(
+                            text = "· $relTime",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
                 if (!searchSnippet.isNullOrBlank()) {
@@ -370,6 +405,9 @@ internal fun SessionWindowRow(
                             text = { Text(if (session.pinned == true) "取消置顶" else "置顶") },
                             onClick = { menuOpen = false; onTogglePin() },
                         )
+                        if (onRename != null) {
+                            DropdownMenuItem(text = { Text("重命名") }, onClick = { menuOpen = false; onRename() })
+                        }
                     }
                     if (onArchive != null && session.metadata?.lifecycleState != "archived") {
                         DropdownMenuItem(text = { Text("归档窗口") }, onClick = { menuOpen = false; onArchive() })

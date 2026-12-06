@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
@@ -300,6 +303,7 @@ function startProbe(): Promise<AgyCatalogFetch> {
             const fetched = await fetchAgyCatalog()
             if (fetched.kind === 'live') {
                 cachedCatalog = { models: fetched.models, fetchedAt: Date.now() }
+                persistDiskCatalog(cachedCatalog)
                 // agy answered, so whatever went wrong before is over.
                 lastFailedProbe = null
             } else {
@@ -356,7 +360,35 @@ function isCachedCatalogFresh(): boolean {
     return age >= 0 && age < FRESH_TTL_MS
 }
 
+function diskCachePath(): string | null {
+    if (process.env.VITEST || process.env.NODE_ENV === 'test') return null
+    const base = process.env.HAPI_HOME?.trim() || join(homedir(), '.hapi')
+    return join(base, 'cache', 'agy-models.json')
+}
+
+function hydrateDiskCatalog(): void {
+    if (cachedCatalog) return
+    const p = diskCachePath()
+    if (!p || !existsSync(p)) return
+    try {
+        const parsed = JSON.parse(readFileSync(p, 'utf8')) as { models?: CachedCatalog['models']; fetchedAt?: number }
+        if (Array.isArray(parsed.models) && parsed.models.length > 0 && typeof parsed.fetchedAt === 'number') {
+            cachedCatalog = { models: parsed.models, fetchedAt: parsed.fetchedAt }
+        }
+    } catch { /* ignore corrupt disk cache */ }
+}
+
+function persistDiskCatalog(entry: CachedCatalog): void {
+    const p = diskCachePath()
+    if (!p) return
+    try {
+        mkdirSync(dirname(p), { recursive: true })
+        writeFileSync(p, JSON.stringify(entry), 'utf8')
+    } catch { /* best-effort disk cache */ }
+}
+
 function servableCatalog(): ListAgyModelsResponse | null {
+    hydrateDiskCatalog()
     if (!cachedCatalog || cachedCatalogAge() >= STALE_TTL_MS) {
         return null
     }

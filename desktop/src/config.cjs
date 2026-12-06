@@ -182,6 +182,17 @@ function loadConfig(home, pruned = null) {
     };
     const removed = Array.isArray(pruned) ? pruned : [];
     const config = validateConfig(value, { pruneMissing: true, pruned: removed });
+    // Sync external hub/settings.json publicUrl so desktop never spawns redundant tunwg.exe
+    // alongside an existing cloudflared fixed domain (#27, #52).
+    if (!config.publicUrl) {
+        const hubSettings = readJson(path.join(home, 'hub', 'settings.json'), null);
+        const hubPublicUrl = String(hubSettings?.publicUrl || '').trim().replace(/\/$/, '');
+        if (/^https:\/\//i.test(hubPublicUrl)) {
+            config.publicUrl = hubPublicUrl;
+            config.ingressMode = 'custom';
+            config.relay = false;
+        }
+    }
     if (removed.length) {
         try { writeJson(file, config); } catch { /* non-fatal if home is read-only */ }
     }

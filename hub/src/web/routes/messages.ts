@@ -286,6 +286,8 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         return c.json({
             ok: true,
             sessionId: resolvedSessionId,
+            ...(sendResult?.messageId ? { messageId: sendResult.messageId } : {}),
+            ...(sendResult?.localId ? { localId: sendResult.localId } : {}),
             ...(sendResult?.deduplicated ? { deduplicated: true } : {})
         })
     })

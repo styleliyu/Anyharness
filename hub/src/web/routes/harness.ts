@@ -155,7 +155,14 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
     app.get('/projects/:id', c => c.json(project(c, c.req.param('id'))))
 
     app.post('/projects/import', async c => {
-        const body = HarnessProjectImportSchema.parse(await c.req.json())
+        const rawBody = HarnessProjectImportSchema.parse(await c.req.json())
+        const body = 'entries' in rawBody
+            ? rawBody
+            : {
+                operationId: rawBody.operationId ?? crypto.randomUUID(),
+                machineId: rawBody.machineId,
+                entries: [{ clientEntryId: crypto.randomUUID(), path: rawBody.path, displayName: rawBody.displayName }]
+            }
         const namespace = c.get('namespace')
         const runner = engine().getMachineByNamespace(body.machineId, namespace)
         if (!runner) throw new HarnessStoreError('not_found')
@@ -183,8 +190,15 @@ export function createHarnessRoutes(store: Store, getEngine: () => SyncEngine | 
 
     app.patch('/projects/:id', async c => {
         const body = HarnessProjectPatchSchema.parse(await c.req.json())
-        const value = store.harness.patchProject(c.get('namespace'), c.req.param('id'), body.expectedRevision, body)
-        emit(c.get('namespace'), value.machineId, 'project-updated', value.projectId, value.revision)
+        const namespace = c.get('namespace')
+        const projectId = c.req.param('id')
+        const expectedRevision = body.expectedRevision ?? project(c, projectId).revision
+        const visibility = body.visibility ?? (body.hidden === true ? 'removed' : body.hidden === false ? 'visible' : undefined)
+        const value = store.harness.patchProject(namespace, projectId, expectedRevision, {
+            ...(body.displayName !== undefined ? { displayName: body.displayName } : {}),
+            ...(visibility !== undefined ? { visibility } : {})
+        })
+        emit(namespace, value.machineId, 'project-updated', value.projectId, value.revision)
         return c.json({ project: value })
     })
 

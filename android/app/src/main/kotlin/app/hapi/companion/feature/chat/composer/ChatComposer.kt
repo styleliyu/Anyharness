@@ -318,31 +318,6 @@ fun ChatComposer(
                                                 },
                                             )
                                         }
-                                        if (quickPrompts.isNotEmpty() && onSendQuickPrompt != null) {
-                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                            Text(
-                                                text = "快捷短语",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                                            )
-                                            quickPrompts.forEach { phrase ->
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            text = phrase,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        plusMenuOpen = false
-                                                        onSendQuickPrompt(phrase)
-                                                    },
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -446,57 +421,127 @@ private fun ComposerAttachmentChip(
     val failed = attachment.status == ComposerAttachmentStatus.Failed
     var previewOpen by remember { mutableStateOf(false) }
     val canPreview = !failed && attachment.previewBytes != null
-    Surface(
-        color = if (failed) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        contentColor = if (failed) {
-            MaterialTheme.colorScheme.onErrorContainer
-        } else {
-            MaterialTheme.colorScheme.onSurface
-        },
-        shape = RoundedCornerShape(10.dp),
-        onClick = {
-            if (failed) onRetry()
-            else if (canPreview) previewOpen = true
-        },
-        enabled = failed || canPreview,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
+    val isImageThumb = attachment.previewBytes != null
+    if (isImageThumb) {
+        // Compact 60dp rounded square thumbnail with top-right × badge (#24).
+        Box(
+            modifier = Modifier
+                .size(60.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(enabled = failed || canPreview) {
+                    if (failed) onRetry()
+                    else if (canPreview) previewOpen = true
+                },
         ) {
-            ChipThumb(attachment)
-            Column(modifier = Modifier.padding(start = 8.dp).widthIn(max = 132.dp)) {
-                Text(
-                    text = attachment.filename,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = when (attachment.status) {
-                        ComposerAttachmentStatus.Uploading -> stringResource(R.string.chat_attachment_uploading)
-                        ComposerAttachmentStatus.Failed -> stringResource(R.string.chat_attachment_failed_retry)
-                        ComposerAttachmentStatus.Ready -> formatChipSize(attachment.sizeBytes)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.hapi.hint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            val thumbnail = rememberChipThumbnail(attachment.previewBytes)
+            if (thumbnail != null) {
+                Image(
+                    bitmap = thumbnail,
+                    contentDescription = attachment.filename,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(60.dp)
+                        .graphicsLayer {
+                            alpha = when (attachment.status) {
+                                ComposerAttachmentStatus.Uploading -> 0.45f
+                                ComposerAttachmentStatus.Failed -> 0.35f
+                                ComposerAttachmentStatus.Ready -> 1f
+                            }
+                        },
                 )
             }
-            Text(
-                text = "✕",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.hapi.hint,
+            if (attachment.status == ComposerAttachmentStatus.Uploading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp).align(Alignment.Center),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else if (failed) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 4.dp),
+                ) {
+                    Text(
+                        text = "重试",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Surface(
+                onClick = onRemove,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.68f),
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onRemove)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .size(18.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "×",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            color = if (failed) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            contentColor = if (failed) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            shape = RoundedCornerShape(10.dp),
+            onClick = {
+                if (failed) onRetry()
+                else if (canPreview) previewOpen = true
+            },
+            enabled = failed || canPreview,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
+            ) {
+                ChipThumb(attachment)
+                Column(modifier = Modifier.padding(start = 8.dp).widthIn(max = 132.dp)) {
+                    Text(
+                        text = attachment.filename,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = when (attachment.status) {
+                            ComposerAttachmentStatus.Uploading -> stringResource(R.string.chat_attachment_uploading)
+                            ComposerAttachmentStatus.Failed -> stringResource(R.string.chat_attachment_failed_retry)
+                            ComposerAttachmentStatus.Ready -> formatChipSize(attachment.sizeBytes)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.hapi.hint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "✕",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.hapi.hint,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onRemove)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
         }
     }
     if (previewOpen && attachment.previewBytes != null) {

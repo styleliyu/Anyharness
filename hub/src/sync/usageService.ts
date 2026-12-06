@@ -80,13 +80,14 @@ function firstInt(rec: Record<string, unknown>, ...keys: string[]): number {
 
 function parseTimestamp(value: unknown, fallback: number): number {
     if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-        return value < 1_000_000_000_000 ? value * 1000 : value
+        const ms = value < 1_000_000_000_000 ? value * 1000 : value
+        return Math.round(ms)
     }
     if (typeof value === 'string' && value.trim()) {
         const parsed = Date.parse(value.trim())
-        if (Number.isFinite(parsed) && parsed > 0) return parsed
+        if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed)
     }
-    return fallback
+    return Math.round(fallback)
 }
 
 function normalizeRange(raw?: string | null): NativeUsageRange {

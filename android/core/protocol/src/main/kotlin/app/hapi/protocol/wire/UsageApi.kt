@@ -1,6 +1,36 @@
 package app.hapi.protocol.wire
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlin.math.roundToLong
+
+/**
+ * Tolerates both integer epoch ms and Windows `stat.mtimeMs` floating-point numbers
+ * (e.g. `1796555447842.7815`) without crashing Token Usage decoding (#7).
+ */
+internal object FlexibleEpochMsSerializer : KSerializer<Long> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("FlexibleEpochMs", PrimitiveKind.LONG)
+    override fun serialize(encoder: Encoder, value: Long) = encoder.encodeLong(value)
+    override fun deserialize(decoder: Decoder): Long {
+        if (decoder is JsonDecoder) {
+            val primitive = decoder.decodeJsonElement() as? JsonPrimitive
+            if (primitive != null) {
+                primitive.longOrNull?.let { return it }
+                primitive.doubleOrNull?.takeIf { it.isFinite() }?.let { return it.roundToLong() }
+            }
+        }
+        return decoder.decodeLong()
+    }
+}
 
 /**
  * Wire types of the owner-only usage/storage dashboards
@@ -55,6 +85,7 @@ data class DshBillingSnapshot(
     val totalInputTokens: Long = 0L,
     val totalOutputTokens: Long = 0L,
     val currency: String = "CNY",
+    @Serializable(with = FlexibleEpochMsSerializer::class)
     val updatedAt: Long? = null,
 )
 

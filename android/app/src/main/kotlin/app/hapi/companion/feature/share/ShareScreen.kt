@@ -153,7 +153,8 @@ fun ShareScreen(
                 if (list.isRefreshing && !list.hasLoaded) CircularProgressIndicator(Modifier.padding(16.dp))
                 else if (list.rows.isEmpty()) Text(stringResource(R.string.share_no_sessions), modifier = Modifier.padding(16.dp))
             }
-            items(list.rows, key = { "session:${it.id}" }) { row ->
+            val nonEmptyRows = list.rows.filter { it.summary.active || it.summary.hasConversationContent }
+            items(nonEmptyRows, key = { "session:${it.id}" }) { row ->
                 ListItem(
                     headlineContent = { Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Column {

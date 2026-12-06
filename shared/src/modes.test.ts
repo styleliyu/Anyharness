@@ -40,8 +40,8 @@ describe('getPermissionModesForFlavor', () => {
         ])
     })
 
-    test("returns no HAPI mode selector for DSH's server-owned permission policy", () => {
-        expect(getPermissionModesForFlavor('dsh')).toEqual([])
+    test("returns DSH supported permission/execution modes", () => {
+        expect(getPermissionModesForFlavor('dsh')).toEqual(['default', 'auto', 'plan'])
     })
 
     test("returns [] for flavor 'pi' (RPC mode has no runtime permission switching)", () => {
@@ -77,7 +77,8 @@ describe('isPermissionModeAllowedForFlavor', () => {
         expect(isPermissionModeAllowedForFlavor('auto', 'grok')).toBe(true)
         expect(isPermissionModeAllowedForFlavor('yolo', 'grok')).toBe(false)
         expect(isPermissionModeAllowedForFlavor('read-only', 'dsh')).toBe(false)
-        expect(isPermissionModeAllowedForFlavor('plan', 'dsh')).toBe(false)
+        expect(isPermissionModeAllowedForFlavor('plan', 'dsh')).toBe(true)
+        expect(isPermissionModeAllowedForFlavor('auto', 'dsh')).toBe(true)
     })
 
     test("no mode is allowed for pi", () => {

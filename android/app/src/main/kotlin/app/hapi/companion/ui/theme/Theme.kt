@@ -15,8 +15,8 @@ import androidx.compose.ui.platform.LocalContext
 
 /** Claude Editorial — Parchment Light ("宣纸暖白", v0.5.0 default). */
 private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF1F2E28),
-    onPrimary = Color(0xFFF5EFE6),
+    primary = Color(0xFFC4623E),
+    onPrimary = Color(0xFFFBF8F3),
     primaryContainer = Color(0xFFF4E4DC),
     onPrimaryContainer = Color(0xFFB85C3D),
     secondary = Color(0xFF5E7763),

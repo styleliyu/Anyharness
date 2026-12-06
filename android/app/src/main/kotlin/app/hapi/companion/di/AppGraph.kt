@@ -280,12 +280,14 @@ class AppGraph(context: Context) {
     /** Idempotent-enough for the single Application.onCreate call site. */
     fun start() {
         scope.launch {
-            try {
-                shareInbox.load()
-            } catch (_: Exception) {
-                shareIntakeFailed.value = true
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    shareInbox.load()
+                } catch (_: Exception) {
+                    shareIntakeFailed.value = true
+                }
+                hubRegistry.load()
             }
-            hubRegistry.load()
             mutableReady.value = true
             if (!app.hapi.companion.feature.settings.AppDiagnosticsLog.safeModeActive.value) {
                 startKeepAliveAndLocalAlerts()

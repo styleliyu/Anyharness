@@ -85,6 +85,7 @@ private val COLOR_FLAVOR_ICONS: Map<String, Int> = mapOf(
     "agy" to R.drawable.ic_agent_agy,
     "claude" to R.drawable.ic_agent_claude,
     "codex" to R.drawable.ic_agent_codex,
+    "dsh" to R.drawable.ic_agent_dsh,
     "gemini" to R.drawable.ic_agent_gemini,
 )
 

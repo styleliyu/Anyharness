@@ -117,6 +117,7 @@ data class BindLink(
         }
 
         fun isPrivateIpv4(host: String): Boolean {
+            if (host.equals("localhost", ignoreCase = true) || host == "127.0.0.1") return true
             val parts = host.split('.')
             if (parts.size != 4) return false
             val octets = parts.map { part ->
@@ -125,6 +126,7 @@ data class BindLink(
             }
             return when (octets[0]) {
                 10 -> true
+                127 -> true
                 172 -> octets[1] in 16..31
                 192 -> octets[1] == 168
                 else -> false

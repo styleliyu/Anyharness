@@ -266,6 +266,7 @@ export class ApiSessionClient extends EventEmitter {
     private backfillInFlight: Promise<void> | null = null
     private needsBackfill = false
     private hasConnectedOnce = false
+    private firstConnectErrorAt: number | null = null
     // Replayed on (re)connect: a volatile heartbeat sent while disconnected is dropped (#2053).
     private latestKeepAlive: Omit<Parameters<ClientToServerEvents['session-alive']>[0], 'sid' | 'time'> | null = null
     readonly rpcHandlerManager: RpcHandlerManager
@@ -348,6 +349,7 @@ export class ApiSessionClient extends EventEmitter {
 
         this.socket.on('connect', () => {
             logger.debug('Socket connected successfully')
+            this.firstConnectErrorAt = null
             this.awaitingMaterializedConnection = false
             this.rpcHandlerManager.onSocketConnect(this.socket)
             const isReconnect = this.hasConnectedOnce
@@ -398,6 +400,26 @@ export class ApiSessionClient extends EventEmitter {
         this.socket.on('connect_error', (error) => {
             logger.debug('[API] Socket connection error:', error)
             this.rpcHandlerManager.onSocketDisconnect()
+            // Guard against orphan runner processes looping forever after Desktop/Hub exits (#26).
+            if (this.hasConnectedOnce && this.allowReconnect) {
+                const now = Date.now()
+                if (this.firstConnectErrorAt === null) {
+                    this.firstConnectErrorAt = now
+                } else if (now - this.firstConnectErrorAt >= 90_000) {
+                    logger.debug('[API] Hub unreachable for >90s; terminating orphan session client cleanly.')
+                    this.allowReconnect = false
+                    try {
+                        this.socket.io.opts.reconnection = false
+                        this.socket.disconnect()
+                    } catch { /* ignore */ }
+                    this.emit('hub-unreachable')
+                    if (this.metadata?.startedBy === 'runner') {
+                        setTimeout(() => {
+                            try { process.kill(process.pid, 'SIGTERM') } catch { process.exit(0) }
+                        }, 50).unref?.()
+                    }
+                }
+            }
         })
 
         this.socket.on('error', (payload) => {

@@ -268,17 +268,32 @@ export class LiveStreamBuffer {
 
     /** Merge live buffer messages on top of disk/SQLite transcript messages without duplicates. */
     mergeWithBase(sessionId: string, base: TranscriptMessage[]): TranscriptMessage[] {
-        const live = this.sessions.get(sessionId)?.items
+        const state = this.sessions.get(sessionId)
+        const live = state?.items
         if (!live || live.length === 0) return base
         const seenLocalIds = new Set<string>()
+        const seenFingerprints = new Set<string>()
         let maxSeq = 0
+        let latestDiskTimestamp = 0
         for (const msg of base) {
             if (msg.localId) seenLocalIds.add(msg.localId)
+            const fp = extractMessageDedupeFingerprint(msg.content)
+            if (fp) seenFingerprints.add(fp)
             if (msg.seq > maxSeq) maxSeq = msg.seq
+            if (msg.createdAt > latestDiskTimestamp) latestDiskTimestamp = msg.createdAt
         }
         const merged = base.slice()
+        const retainedLive: LiveBufferMessage[] = []
         for (const item of live) {
             if (item.localId && seenLocalIds.has(item.localId)) continue
+            const fp = extractMessageDedupeFingerprint(item.content)
+            if (fp && seenFingerprints.has(fp)) continue
+            // If disk transcript has already advanced past this live entry with confirmed messages,
+            // prune stale unkeyed live fragments (e.g. DSH random UUID live rows superseded by local:dsh:*).
+            if (base.length > 0 && state?.diskConfirmedAt && item.createdAt <= latestDiskTimestamp - 500) {
+                continue
+            }
+            retainedLive.push(item)
             maxSeq = Math.max(maxSeq + 1, item.seq)
             merged.push({
                 id: item.id,
@@ -289,6 +304,10 @@ export class LiveStreamBuffer {
                 invokedAt: item.invokedAt
             })
             if (item.localId) seenLocalIds.add(item.localId)
+            if (fp) seenFingerprints.add(fp)
+        }
+        if (state && retainedLive.length !== live.length) {
+            state.items = retainedLive
         }
         return merged
     }
@@ -328,4 +347,35 @@ function extractLiveReasoningId(content: unknown): string | null {
 
 export function isNativeFirstFlavor(flavor: string | null | undefined): flavor is 'agy' | 'codex' | 'dsh' {
     return flavor === 'agy' || flavor === 'codex' || flavor === 'dsh'
+}
+
+function extractMessageDedupeFingerprint(content: unknown): string | null {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return null
+    const envelope = content as Record<string, unknown>
+    const role = envelope.role
+    const body = envelope.content as Record<string, unknown> | undefined
+    if (!body || typeof body !== 'object') return null
+    if (role === 'user' && typeof body.text === 'string') {
+        const norm = body.text.replace(/\s+/g, ' ').trim()
+        return norm ? `u:${norm.slice(0, 240)}` : null
+    }
+    if (role === 'agent') {
+        const data = body.data as Record<string, unknown> | undefined
+        if (!data || typeof data !== 'object') return null
+        const type = typeof data.type === 'string' ? data.type : ''
+        if (type === 'tool-call' || type === 'tool-call-result') {
+            const callId = typeof data.callId === 'string' ? data.callId.trim() : ''
+            if (callId) return `a:${type}:${callId}`
+        }
+        const text = typeof data.message === 'string'
+            ? data.message
+            : typeof data.content === 'string'
+                ? data.content
+                : typeof data.text === 'string'
+                    ? data.text
+                    : ''
+        const norm = text.replace(/\s+/g, ' ').trim()
+        if (norm) return `a:${type}:${norm.slice(0, 240)}`
+    }
+    return null
 }

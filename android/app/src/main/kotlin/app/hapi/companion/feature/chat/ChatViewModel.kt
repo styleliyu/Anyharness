@@ -1063,7 +1063,7 @@ class ChatViewModel(
             isSyncingTail = window.isSyncingTail,
             isInitialLoading = isEmpty && !syncSettled && window.warning == null,
             loadFailed = isEmpty && syncSettled &&
-                (window.warning != null || inputs.detailLoadFailed),
+                (window.warning != null || (inputs.detailLoadFailed && inputs.summary == null)),
             warning = window.warning,
             tailRevision = window.tailRevision,
             historyVersion = window.historyVersion,

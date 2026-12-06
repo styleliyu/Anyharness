@@ -2,6 +2,7 @@ import { dirname } from 'node:path'
 import {
     sanitizeAgyUserText,
     sanitizeDshUserText,
+    sanitizeSessionTitle,
     type ListLocalAgentSessionsRpcResponse,
     type LoadLocalAgentSessionMessagesRpcResponse,
     type LocalAgentSessionFlavor,
@@ -70,13 +71,14 @@ function buildMirrorMetadata(
     existing: Metadata | null
 ): Metadata {
     const field = nativeIdFieldByFlavor[local.flavor]
-    const cleanTitle = sanitizeLocalSummaryText(local.flavor, local.title) || local.title
+    const cleanTitle = sanitizeSessionTitle(sanitizeLocalSummaryText(local.flavor, local.title))
+        ?? sanitizeSessionTitle(local.title)
     const cleanLastUser = sanitizeLocalSummaryText(local.flavor, local.lastUserMessage)
-    const summaryText = cleanLastUser || cleanTitle
+    const summaryText = cleanLastUser || cleanTitle || ''
     const existingMirror = existing?.localSessionMirror
     const resolvedName = existing?.titleLocked && existing.name
         ? existing.name
-        : (cleanTitle || existing?.name)
+        : (cleanTitle || sanitizeSessionTitle(existing?.name) || undefined)
     const trimmedCwd = local.cwd?.trim() || ''
     const isScratch = local.workspaceKind === 'scratch' || !trimmedCwd
     const resolvedPath = isScratch

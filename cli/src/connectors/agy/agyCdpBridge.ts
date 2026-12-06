@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
     AGY_CDP_CAPABILITY_FLAGS,
     BUILTIN_CONNECTOR_MANIFESTS,
@@ -78,6 +80,34 @@ export function resolveConfiguredAgyCdpPort(explicitPort?: number): number {
 }
 
 /**
+ * Read Antigravity Desktop's dynamic CDP port from `DevToolsActivePort`
+ * (written when Antigravity is launched with `--remote-debugging-port=0`).
+ * Strictly rejects Chrome's default port 9222.
+ */
+export function readAntigravityDevToolsActivePort(): number | null {
+    const candidates: string[] = []
+    if (process.platform === 'win32' && process.env.APPDATA) {
+        candidates.push(join(process.env.APPDATA, 'Antigravity', 'DevToolsActivePort'))
+    } else if (process.platform === 'darwin' && process.env.HOME) {
+        candidates.push(join(process.env.HOME, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort'))
+    } else if (process.env.HOME) {
+        candidates.push(join(process.env.HOME, '.config', 'Antigravity', 'DevToolsActivePort'))
+    }
+    for (const filePath of candidates) {
+        try {
+            if (!existsSync(filePath)) continue
+            const raw = readFileSync(filePath, 'utf8')
+            const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() ?? ''
+            const port = Number.parseInt(firstLine, 10)
+            if (Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== 9222) {
+                return port
+            }
+        } catch { /* ignore unreadable DevToolsActivePort */ }
+    }
+    return null
+}
+
+/**
  * Antigravity Desktop 2.0 live-sync bridge built directly on generic `ElectronCdpTransport`.
  * Mounts into `agy` connector slot #1 (`electron-cdp`, priority 1) and transparently falls back
  * to slot #2 (`stream-json-cli`) whenever loopback CDP port (default 9333) is not open.
@@ -88,7 +118,8 @@ export function resolveConfiguredAgyCdpPort(explicitPort?: number): number {
 export class AgyCdpBridge {
     readonly transport: ElectronCdpTransport
     readonly antiEcho: ConnectorAntiEchoCache
-    readonly port: number
+    private _port: number
+    private readonly hasExplicitPort: boolean
     private readonly listeners = new Set<(event: ConnectorRealtimeEvent) => void>()
     private readonly onLiveStreamEvent?: (event: ConnectorRealtimeEvent) => void
     private boundSessionId: string | null = null
@@ -96,15 +127,20 @@ export class AgyCdpBridge {
     private observerMounted = false
     private observedConversationId: string | null = null
 
+    get port(): number {
+        return this._port
+    }
+
     constructor(options: AgyCdpBridgeOptions = {}) {
-        this.port = resolveConfiguredAgyCdpPort(options.port)
+        this.hasExplicitPort = typeof options.port === 'number' || Boolean(process.env.ANYHARNESS_AGY_CDP_PORT?.trim())
+        this._port = resolveConfiguredAgyCdpPort(options.port)
         this.antiEcho = new ConnectorAntiEchoCache(options.antiEchoTtlMs)
         this.onLiveStreamEvent = options.onLiveStreamEvent
         this.transport = new ElectronCdpTransport({
             vendor: ANTIGRAVITY_CDP_VENDOR,
             defaultSelectors: ANTIGRAVITY_DEFAULT_SELECTORS,
             host: options.host ?? '127.0.0.1',
-            port: this.port,
+            port: this._port,
             timeoutMs: options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS,
             urlPattern: ANTIGRAVITY_TARGET_URL_PATTERN,
             titlePattern: ANTIGRAVITY_TARGET_TITLE_PATTERN,
@@ -137,7 +173,22 @@ export class AgyCdpBridge {
             priority: 1,
             probe: async (timeoutMs: number): Promise<TransportProbeResult> => {
                 const start = Date.now()
-                const discovery = await this.transport.probe(Math.min(timeoutMs, DEFAULT_CDP_TIMEOUT_MS))
+                const probeBudget = Math.min(timeoutMs, DEFAULT_CDP_TIMEOUT_MS)
+                let discovery = await this.transport.probe(probeBudget)
+                if (!discovery.ok && !this.hasExplicitPort) {
+                    const activePort = readAntigravityDevToolsActivePort()
+                    if (activePort && activePort !== this._port) {
+                        const prevPort = this._port
+                        this.transport.setPort(activePort)
+                        const alt = await this.transport.probe(probeBudget)
+                        if (alt.ok) {
+                            this._port = activePort
+                            discovery = alt
+                        } else {
+                            this.transport.setPort(prevPort)
+                        }
+                    }
+                }
                 return {
                     available: discovery.ok,
                     installed: discovery.ok || discovery.errorCode !== 'CDP_UNREACHABLE',
@@ -163,7 +214,22 @@ export class AgyCdpBridge {
         startObserver?: boolean
         allowDeferredObserver?: boolean
     }): Promise<AgyBridgeConnectResult> {
-        const discovery = await this.transport.connect(options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS)
+        const timeoutMs = options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS
+        let discovery = await this.transport.connect(timeoutMs)
+        if (!discovery.ok && !this.hasExplicitPort) {
+            const activePort = readAntigravityDevToolsActivePort()
+            if (activePort && activePort !== this._port) {
+                const prevPort = this._port
+                this.transport.setPort(activePort)
+                const alt = await this.transport.connect(timeoutMs)
+                if (alt.ok) {
+                    this._port = activePort
+                    discovery = alt
+                } else {
+                    this.transport.setPort(prevPort)
+                }
+            }
+        }
         if (!discovery.ok) {
             return {
                 mode: 'stream-json-cli',
@@ -254,6 +320,7 @@ export class AgyCdpBridge {
     async sendPromptFromMobile(params: {
         sessionId: string
         text: string
+        filePaths?: readonly string[]
         localId?: string
         expectedConversation: ExpectedConversationTarget
         allowSafeSwitch?: boolean
@@ -293,6 +360,7 @@ export class AgyCdpBridge {
 
             await this.transport.injectPrompt({
                 text: params.text,
+                filePaths: params.filePaths,
                 expectedConversation: params.expectedConversation,
                 allowSafeSwitch: false,
                 submitMode: params.submitMode,
@@ -325,6 +393,7 @@ export class AgyCdpBridge {
         sessionId: string
         projectId?: string | null
         prompt?: string
+        filePaths?: readonly string[]
         localId?: string
         submitMode?: 'button' | 'enter'
         waitTimeoutMs?: number
@@ -353,6 +422,7 @@ export class AgyCdpBridge {
             const res = await this.transport.createConversation({
                 projectId: params.projectId,
                 prompt: params.prompt,
+                filePaths: params.filePaths,
                 submitMode: params.submitMode,
                 waitTimeoutMs: params.waitTimeoutMs,
             })

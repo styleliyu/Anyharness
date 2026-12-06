@@ -13,7 +13,10 @@ import app.hapi.companion.fcm.NotificationChannels
 import app.hapi.companion.feature.settings.AppDiagnosticsLog
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
-import app.hapi.companion.feature.taskwatch.TaskWatchService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Owns the process-singleton [AppGraph]. Compose reads it through
@@ -40,14 +43,18 @@ class HapiApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         AppDiagnosticsLog.installCrashHandler(this)
-        val safeMode = AppDiagnosticsLog.evaluateSafeModeOnLaunch(this)
-        if (safeMode) {
-            runCatching { TaskWatchService.stop(this) }
-        }
-        HarnessPrefsRuntime.syncFrom(this)
         appGraph = AppGraph(this)
         appGraph.start()
-        NotificationChannels.ensureCreated(this)
+        // Offload SharedPreferences, safe-mode disk checks, and notification channel registration
+        // off the main thread so cold start never stalls Choreographer (#9).
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val safeMode = AppDiagnosticsLog.evaluateSafeModeOnLaunch(this@HapiApp)
+            if (safeMode) {
+                runCatching { app.hapi.companion.feature.taskwatch.TaskWatchService.stop(this@HapiApp) }
+            }
+            HarnessPrefsRuntime.syncFrom(this@HapiApp)
+            NotificationChannels.ensureCreated(this@HapiApp)
+        }
         var startedActivities = 0
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {

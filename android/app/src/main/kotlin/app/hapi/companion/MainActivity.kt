@@ -12,8 +12,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import app.hapi.companion.di.AppGraph
 import app.hapi.companion.di.LocalAppGraph
@@ -89,12 +92,19 @@ class MainActivity : AppCompatActivity() {
             val theme by appGraph.themePrefs.settings.collectAsState(initial = ThemeSettings())
             val codeWrapEnabled by HarnessPrefsRuntime.codeWrapEnabled.collectAsState()
             val diffSoftWrapEnabled by HarnessPrefsRuntime.diffSoftWrapEnabled.collectAsState()
+            val darkTheme = when (theme.mode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK, ThemeMode.OLED -> true
+            }
+            val view = LocalView.current
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
             HapiTheme(
-                darkTheme = when (theme.mode) {
-                    ThemeMode.SYSTEM -> isSystemInDarkTheme()
-                    ThemeMode.LIGHT -> false
-                    ThemeMode.DARK, ThemeMode.OLED -> true
-                },
+                darkTheme = darkTheme,
                 dynamicColor = theme.dynamicColor,
                 oled = theme.mode == ThemeMode.OLED,
                 preset = theme.preset,

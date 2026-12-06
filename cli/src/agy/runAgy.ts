@@ -201,17 +201,19 @@ export async function runAgy(opts: {
         await initialized;
 
         session.onUserMessage((message, localId) => {
-            const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
-            // Snapshot config when buffered/new messages enter the queue, so a
-            // later model or effort switch cannot change an already queued turn.
+            // Preserve raw text + structured attachments separately so desktop CDP bridge
+            // mounts files via native DOM.setFileInputFiles instead of injecting @path text.
+            const rawText = message.content.text ?? '';
+            const attachments = message.content.attachments;
             const mode: AgyMode = {
                 permissionMode: currentPermissionMode,
                 model: sessionModel,
                 effort: sessionEffort,
                 executionMode: currentExecutionMode,
                 sandbox: sandboxEnabled,
+                attachments: attachments && attachments.length > 0 ? attachments : undefined,
             };
-            messageQueue.push(formattedText, mode, localId);
+            messageQueue.push(rawText, mode, localId);
         });
 
         await agyLoop({

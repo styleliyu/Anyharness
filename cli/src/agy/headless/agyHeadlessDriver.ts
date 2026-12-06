@@ -22,6 +22,7 @@ import { resolveAgyTurnModels } from '../utils/agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
 import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel, type AgyExecutionMode } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { startIdleSleepMonitor, type IdleSleepMonitor } from '@/agent/runnerLifecycle';
 import { AGY_CDP_BRIDGE_TARGET, AgyCdpBridge } from '@/connectors/agy/agyCdpBridge';
 import { AgyTranscriptWatcher, type AgyTranscriptWatchEvent } from '@/connectors/agy/agyTranscriptWatcher';
@@ -776,6 +777,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
     private async runDesktopBridgeTurn(
         prompt: string,
         localIds: string[],
+        mode: AgyMode,
         signal: AbortSignal,
     ): Promise<'handled' | 'fallback_cli'> {
         if (!this.cdpBridge) {
@@ -838,14 +840,18 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         };
         signal.addEventListener('abort', onAbort, { once: true });
 
+        const filePaths = (mode.attachments ?? [])
+            .map((item) => item.path)
+            .filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
         try {
             let sendResult: Awaited<ReturnType<AgyCdpBridge['sendPromptFromMobile']>>;
             if (!this.conversationId) {
                 const created = await this.cdpBridge.createConversationFromMobile({
                     sessionId: this.session.client.sessionId ?? 'agy',
                     prompt,
+                    filePaths,
                     localId: localIds[0],
-                    submitMode: 'enter',
+                    submitMode: 'button',
                 });
                 if (created.ok && created.conversationId) {
                     this.conversationId = created.conversationId;
@@ -865,13 +871,14 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 sendResult = await this.cdpBridge.sendPromptFromMobile({
                     sessionId: this.session.client.sessionId ?? this.conversationId ?? 'agy',
                     text: prompt,
+                    filePaths,
                     localId: localIds[0],
                     expectedConversation: {
                         conversationId: this.conversationId,
                         title: expectedTitle,
                     },
                     allowSafeSwitch: true,
-                    submitMode: 'enter',
+                    submitMode: 'button',
                 });
             }
 
@@ -975,12 +982,15 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         allowFreshCliFallback = true,
     ): Promise<boolean> {
         if ((this.shouldPreferDesktopBridge() || this.isPinnedDesktopConversation()) && !signal.aborted) {
-            const desktopOutcome = await this.runDesktopBridgeTurn(prompt, localIds, signal);
+            const desktopOutcome = await this.runDesktopBridgeTurn(prompt, localIds, mode, signal);
             if (desktopOutcome === 'handled') {
                 return true;
             }
         }
-        return await this.runCliTurn(prompt, localIds, mode, signal, allowFreshCliFallback);
+        const cliPrompt = mode.attachments && mode.attachments.length > 0
+            ? formatMessageWithAttachments(prompt, [...mode.attachments])
+            : prompt;
+        return await this.runCliTurn(cliPrompt, localIds, mode, signal, allowFreshCliFallback);
     }
 
     /** Serve one queued delivery over headless agy CLI; only native activity/result proves acceptance. */

@@ -2,6 +2,7 @@ const { checkDshEnvironment } = require('./dsh-env-check.cjs');
 const { probeEndpoint, classifyLatency } = require('./endpoint-probe.cjs');
 const {
     DEFAULT_AGY_CDP_PORT,
+    readAntigravityDevToolsActivePort,
     probeAntigravityCdpPort,
     isAntigravityProcessRunning
 } = require('../services/antigravityBridge.cjs');
@@ -112,10 +113,18 @@ class HealthMonitor {
         const port = options.port ?? DEFAULT_AGY_CDP_PORT;
         const prevLost = Boolean(this.agyBridgeProbe?.portLost);
         try {
-            const [probe, processRunning] = await Promise.all([
+            const [primaryProbe, processRunning] = await Promise.all([
                 probeAntigravityCdpPort(port, { timeoutMs: 400, fetchImpl: options.fetchImpl ?? fetch }),
                 isAntigravityProcessRunning({ execFileFn: options.execFileFn })
             ]);
+            let probe = primaryProbe;
+            if (!probe.ready && !probe.nonElectronHost) {
+                const activePort = readAntigravityDevToolsActivePort();
+                if (activePort && activePort !== port) {
+                    const altProbe = await probeAntigravityCdpPort(activePort, { timeoutMs: 400, fetchImpl: options.fetchImpl ?? fetch });
+                    if (altProbe.ready) probe = altProbe;
+                }
+            }
             const portLost = Boolean(processRunning && !probe.ready && !probe.nonElectronHost);
             const snapshot = {
                 ready: Boolean(probe.ready),

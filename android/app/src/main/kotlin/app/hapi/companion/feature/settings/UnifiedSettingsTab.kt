@@ -127,7 +127,6 @@ internal fun UnifiedSettingsTab(
     val theme by graph.themePrefs.settings.collectAsState(initial = ThemeSettings())
     val language by graph.languagePrefs.language.collectAsState(initial = AppLanguage.SYSTEM)
     val notifSettings by graph.notificationSettings.collectAsState()
-    val quickPrompts by graph.quickPrompts.collectAsState()
     val keepAliveDecision by graph.keepAliveDecision.collectAsState()
     val endpointRouter = hubGraph?.session?.endpointRouter
     val routeState = endpointRouter?.state?.collectAsState()?.value
@@ -148,7 +147,6 @@ internal fun UnifiedSettingsTab(
         )
     }
     var editingAlertCategory by remember { mutableStateOf<AlertCategory?>(null) }
-    var showQuickPromptsEditor by remember { mutableStateOf(false) }
     var activeDetailSheet by remember { mutableStateOf<SettingsDetailSheet?>(null) }
     var cacheSummary by remember { mutableStateOf(AppCacheInventory.Summary(emptyList())) }
     var cacheClearedHint by remember { mutableStateOf(false) }
@@ -185,7 +183,10 @@ internal fun UnifiedSettingsTab(
             runCatching {
                 val diag = graphRef.session.api.getDiagnostics()
                 val hostMode = diag["hostMode"]?.toString()?.trim('"') ?: "standalone"
-                val storageMode = diag["storageMode"]?.toString()?.trim('"') ?: "native-first"
+                val storageMode = when (diag["storageMode"]?.toString()?.trim('"')) {
+                    "native-first", null, "" -> "原生直读"
+                    else -> "本地存储"
+                }
                 val liveBuf = diag["liveStreamBuffer"] as? kotlinx.serialization.json.JsonObject
                 val activeStreams = liveBuf?.get("activeSessions")?.toString() ?: "0"
                 "宿主模式：$hostMode · 存储：$storageMode · 活跃缓冲：$activeStreams"
@@ -414,7 +415,7 @@ internal fun UnifiedSettingsTab(
             SettingsCardDivider()
             EditorialActionRow(
                 title = "外观、排版与短语",
-                subtitle = "$themeLabel · 代码${if (codeWrap) "折行" else "横滑"} · ${quickPrompts.size} 条快捷短语",
+                subtitle = "$themeLabel · 代码${if (codeWrap) "折行" else "横滑"}",
                 trailingText = "设置",
                 onClick = { activeDetailSheet = SettingsDetailSheet.APPEARANCE },
             )
@@ -481,7 +482,7 @@ internal fun UnifiedSettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column {
-                        Text("电脑宿主实时诊断（/api/diagnostics）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("电脑宿主实时运行状态", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Text(
                             text = summary,
                             style = MaterialTheme.typography.bodySmall,
@@ -784,13 +785,6 @@ internal fun UnifiedSettingsTab(
                             },
                         )
                         SettingsCardDivider()
-                        EditorialActionRow(
-                            title = "单手快捷短语（${quickPrompts.size} 条）",
-                            subtitle = quickPrompts.joinToString(" · "),
-                            trailingText = "编辑",
-                            onClick = { showQuickPromptsEditor = true },
-                        )
-                        SettingsCardDivider()
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("界面语言", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -849,68 +843,6 @@ internal fun UnifiedSettingsTab(
             onDismiss = { editingAlertCategory = null },
         )
     }
-
-    if (showQuickPromptsEditor) {
-        QuickPromptsEditorDialog(
-            initial = quickPrompts,
-            onSave = { updated ->
-                scope.launch { graph.quickPromptPrefs.savePrompts(updated) }
-                showQuickPromptsEditor = false
-            },
-            onReset = {
-                scope.launch { graph.quickPromptPrefs.resetDefaults() }
-                showQuickPromptsEditor = false
-            },
-            onDismiss = { showQuickPromptsEditor = false },
-        )
-    }
-}
-
-@Composable
-private fun QuickPromptsEditorDialog(
-    initial: List<String>,
-    onSave: (List<String>) -> Unit,
-    onReset: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var draftText by remember(initial) { mutableStateOf(initial.joinToString("\n")) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("编辑单手快捷短语", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "每行一条（最多 ${QuickPromptPrefs.MAX_PROMPTS} 条），将在聊天输入框「＋」菜单与灵动岛展开态中一键发送。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = { draftText = it },
-                    minLines = 4,
-                    maxLines = 7,
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text(QuickPromptPrefs.DEFAULT_PROMPTS.joinToString("\n")) },
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val lines = draftText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                    onSave(lines)
-                },
-            ) {
-                Text("保存")
-            }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onReset) { Text("恢复默认") }
-                TextButton(onClick = onDismiss) { Text("取消") }
-            }
-        },
-    )
 }
 
 @Composable
@@ -1001,11 +933,19 @@ private fun NetworkDiagnosticsDialog(
             val (lan, pub) = router.probeBoth()
             lanResult = lan
             publicResult = pub
+            // Keep active route state synchronized with live probe truth so top channel label
+            // never contradicts an unreachable LAN card (#45).
+            val activeChan = router.state.value.channel
+            if (activeChan == EndpointChannel.LAN && lan?.ok != true && pub.ok) {
+                router.selectBestEndpoint(isWifi = false)
+            } else if (activeChan != EndpointChannel.LAN && lan?.ok == true) {
+                router.selectBestEndpoint(isWifi = true)
+            }
             probing = false
             AppDiagnosticsLog.record(
                 "INFO",
                 "NetDiag",
-                "probe lan=${lan?.ok}/${lan?.rttMs}ms pub=${pub.ok}/${pub.rttMs}ms active=${currentRoute.channel}",
+                "probe lan=${lan?.ok}/${lan?.rttMs}ms pub=${pub.ok}/${pub.rttMs}ms active=${router.state.value.channel}",
             )
         }
     }
@@ -1218,12 +1158,15 @@ private fun EditorialActionRow(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
+        Spacer(Modifier.width(12.dp))
         if (trailingText != null) {
             Text(
                 trailingText,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.tertiary,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.padding(end = 4.dp),
             )
         }

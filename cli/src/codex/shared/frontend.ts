@@ -7,6 +7,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { CodexAppServerClient } from '../codexAppServerClient';
 import { findRuntime, runtimeAlive, type CodexRuntimeRecord } from './registry';
 import { initializeSharedClient, sharedLaunchConfig, SharedLaunchSchema, type SharedLaunchOptions } from './launch';
+import { listCodexModels } from '@/modules/common/codexModels';
 import { runSharedRuntime, type RuntimeReady } from './runtime';
 
 export async function runtimeControl(runtime: CodexRuntimeRecord, method: string, sessionId: string): Promise<unknown> {
@@ -66,6 +67,15 @@ export async function runSharedCodex(raw: SharedLaunchOptions): Promise<void> {
     const runner = await readRunnerState();
     if (runner && isProcessAlive(runner.pid) && !runner.sharedCodexRuntime) {
         throw new Error('Running HAPI runner predates shared Codex sessions. Upgrade/restart the runner first; existing sessions are not migrated or stopped automatically.');
+    }
+    if (!options.resumeSessionId && !options.model) {
+        try {
+            const models = await listCodexModels(false);
+            const preferred = models.find((m) => m.isDefault) ?? models[0];
+            if (preferred?.id) {
+                options.model = preferred.id;
+            }
+        } catch { /* best-effort default model alignment */ }
     }
     const launch = sharedLaunchConfig(options, options.workingDirectory!);
     if (options.startedBy === 'runner') return runSharedRuntime(options);

@@ -441,26 +441,37 @@ internal class SessionCapabilityController(
             }
         }
 
-        val executionModes = loadedCatalog?.executionModes
-            ?.map { CatalogOption(it.id, localizeExecutionModeLabel(it.id, it.label)) }
-            ?: when (flavor) {
-                "agy" -> listOf(
-                    CatalogOption("accept-edits", "自动应用编辑"),
-                    CatalogOption("auto", "全自动"),
-                    CatalogOption("plan", "规划模式"),
-                )
-                "codex" -> listOf(
-                    CatalogOption("default", "默认模式"),
-                    CatalogOption("plan", "规划模式"),
-                )
-                else -> emptyList()
-            }
+        val isAgyDesktopBridged = flavor == "agy" && (
+            detail?.metadata?.bridgeChannel == "desktop-bridge" ||
+                summary?.metadata?.bridgeChannel == "desktop-bridge" ||
+                detail?.metadata?.sessionOrigin == "local-gui" ||
+                summary?.metadata?.sessionOrigin == "local-gui"
+            )
+        // AGY desktop-bridged sessions do not expose CLI-only executionModes or sandbox (#16).
+        val executionModes = if (isAgyDesktopBridged) {
+            emptyList()
+        } else {
+            loadedCatalog?.executionModes
+                ?.map { CatalogOption(it.id, localizeExecutionModeLabel(it.id, it.label)) }
+                ?: when (flavor) {
+                    "agy" -> listOf(
+                        CatalogOption("accept-edits", "自动应用编辑"),
+                        CatalogOption("auto", "全自动"),
+                        CatalogOption("plan", "规划模式"),
+                    )
+                    "codex" -> listOf(
+                        CatalogOption("default", "默认模式"),
+                        CatalogOption("plan", "规划模式"),
+                    )
+                    else -> emptyList()
+                }
+        }
         val executionMode = when (flavor) {
             "agy" -> detail?.metadata?.agyExecutionMode ?: loadedCatalog?.currentExecutionMode ?: "accept-edits"
             "codex" -> detail?.collaborationMode ?: loadedCatalog?.currentExecutionMode ?: "default"
             else -> loadedCatalog?.currentExecutionMode
         }
-        val sandboxSupported = loadedCatalog?.sandboxSupported ?: (flavor == "agy")
+        val sandboxSupported = if (isAgyDesktopBridged) false else (loadedCatalog?.sandboxSupported ?: (flavor == "agy"))
         val sandboxEnabled = detail?.metadata?.agySandbox ?: loadedCatalog?.sandboxEnabled ?: false
         val supportsSteer = loadedCatalog?.supportsSteer ?: SteeringSupport.isSupported(detail?.metadata)
 

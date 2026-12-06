@@ -531,18 +531,27 @@ async function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: 
         if (subagentVal && (subagentVal.mode || subagentVal.parentSessionId || subagentVal.descriptor)) continue
 
         let titleVal = asNonEmptyString(asRecord(rows?.title)?.val)
+        if (titleVal && (titleVal.toLowerCase() === 'undefined' || titleVal.toLowerCase() === 'null')) {
+            titleVal = null
+        }
         let lastUserMessage: string | null = null
-        if (!entry || !titleVal) {
+        let fileSize = 0
+        let fileMtime = 0
+        try {
+            const st = await stat(cand.file)
+            fileSize = st.size
+            fileMtime = st.mtimeMs
+        } catch { /* ignore */ }
+        // Always peek small/untitled DSH zstd files so 0-message empty shells (e.g. 320B header) are never synced (#4, #17)
+        if (!entry || !titleVal || fileSize < 1024) {
             const peek = await peekDshSessionMeta(cand.file)
-            if (peek.isSubagent || (!entry && !peek.hasUserMessage)) continue
-            if (!titleVal && peek.title) titleVal = peek.title
+            if (peek.isSubagent || !peek.hasUserMessage) continue
+            if (!titleVal && peek.title && peek.title.toLowerCase() !== 'undefined') titleVal = peek.title
             if (peek.lastUserMessage) lastUserMessage = truncateText(peek.lastUserMessage, 140)
         }
 
         const createdAt = parseIsoOrEpochMs(identity?.createdAt, 0)
         const lastPromptAt = parseIsoOrEpochMs(listMeta?.lastPromptAt, 0)
-        let fileMtime = 0
-        try { fileMtime = (await stat(cand.file)).mtimeMs } catch { /* ignore */ }
         const modifiedAt = Math.max(lastPromptAt, fileMtime, createdAt) || Date.now()
 
         summaries.push({

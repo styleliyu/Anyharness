@@ -109,20 +109,31 @@ export const HarnessProjectSchema = z.object({
 })
 export type HarnessProject = z.infer<typeof HarnessProjectSchema>
 
-export const HarnessProjectImportSchema = z.object({
-    operationId: Identity,
-    machineId: Identity,
-    entries: z.array(z.object({
-        clientEntryId: Identity,
+export const HarnessProjectImportSchema = z.union([
+    z.object({
+        operationId: Identity,
+        machineId: Identity,
+        entries: z.array(z.object({
+            clientEntryId: Identity,
+            path: z.string().trim().min(1).max(32768),
+            displayName: z.string().trim().min(1).max(200).optional()
+        }).strict()).min(1).max(100)
+    }).strict(),
+    z.object({
+        machineId: Identity,
         path: z.string().trim().min(1).max(32768),
-        displayName: z.string().trim().min(1).max(200).optional()
-    }).strict()).min(1).max(100)
-}).strict()
+        displayName: z.string().trim().min(1).max(200).optional(),
+        operationId: Identity.optional()
+    }).strict()
+])
 export const HarnessProjectPatchSchema = z.object({
-    expectedRevision: Revision,
+    expectedRevision: Revision.optional(),
     displayName: z.string().trim().min(1).max(200).optional(),
-    visibility: z.enum(['visible', 'removed']).optional()
-}).strict().refine(value => value.displayName !== undefined || value.visibility !== undefined)
+    visibility: z.enum(['visible', 'removed']).optional(),
+    hidden: z.boolean().optional()
+}).strict().refine(
+    value => value.displayName !== undefined || value.visibility !== undefined || value.hidden !== undefined
+)
 
 export const HarnessTaskControlRequestSchema = z.object({
     operationId: z.string().uuid(), action: z.enum(['stop', 'resume']), expectedRevision: Revision,

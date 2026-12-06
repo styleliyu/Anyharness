@@ -35,6 +35,7 @@ sealed interface PairingUiState {
  */
 sealed interface PairingError {
     data object InvalidUrl : PairingError
+    data object InvalidLanUrl : PairingError
     data object EmptyToken : PairingError
     data object TokenRejected : PairingError
 
@@ -130,7 +131,7 @@ class PairingViewModel(
         }
         val normalizedLan = lanUrl?.let(HubUrls::normalizeLanUrl)?.takeIf { it != normalized }
         if (lanUrl != null && lanUrl.isNotBlank() && normalizedLan == null && HubUrls.normalizeLanUrl(lanUrl) == null) {
-            mutableState.value = PairingUiState.Error(PairingError.InvalidUrl)
+            mutableState.value = PairingUiState.Error(PairingError.InvalidLanUrl)
             return
         }
         // Trim whitespace only; the token stays opaque otherwise (never split

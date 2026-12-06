@@ -1,4 +1,4 @@
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -61,6 +61,21 @@ function spawnManagedProcess({
 async function stopProcessGracefully(proc, timeoutMs = 5000) {
     if (!proc || proc.exitCode !== null) return;
     const exited = new Promise(resolve => proc.once('exit', resolve));
+    if (process.platform === 'win32' && proc.pid) {
+        // Ask the process tree to exit gracefully first, then force-clean any orphaned child
+        // runners (e.g. `hapi.exe agy --resume` or `tunwg.exe`) if still alive (#26).
+        await new Promise(resolve => {
+            execFile('taskkill.exe', ['/PID', String(proc.pid), '/T'], { windowsHide: true }, () => resolve());
+        });
+        await Promise.race([exited, sleep(Math.min(timeoutMs, 2500))]);
+        if (proc.exitCode === null) {
+            await new Promise(resolve => {
+                execFile('taskkill.exe', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+            });
+            await Promise.race([exited, sleep(1500)]);
+        }
+        return;
+    }
     try { proc.kill(); } catch { /* ignore */ }
     await Promise.race([exited, sleep(timeoutMs)]);
 }

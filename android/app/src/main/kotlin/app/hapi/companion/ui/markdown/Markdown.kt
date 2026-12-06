@@ -140,10 +140,13 @@ val LocalMarkdownLinkHandler = staticCompositionLocalOf<MarkdownLinkHandler> { N
 fun Markdown(text: String, modifier: Modifier = Modifier) {
     val cache = LocalMarkdownRenderCache.current
     val parsed = if (cache == null) {
-        remember(text) { prepareDocument(text) }
+        val prepared by produceState<ParsedMarkdown?>(initialValue = null, key1 = text) {
+            value = withContext(Dispatchers.Default) { prepareDocument(text) }
+        }
+        prepared
     } else {
         // Ready hits have no placeholder frame when a LazyColumn cell returns.
-        // A miss retains the previous revision until background parsing settles.
+        // A miss retains lightweight plain text until background parsing settles.
         val prepared by produceState(cache.cached(text), text, cache) {
             value = withContext(Dispatchers.Default) { cache.document(text) }
         }

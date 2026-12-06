@@ -30,6 +30,7 @@ export const ANTIGRAVITY_DEFAULT_SELECTORS: ElectronChatSelectorInput = {
         '.antigravity-composer [contenteditable="true"]',
     ],
     sendButton: [
+        '[data-testid="send-button"]',
         '[data-testid="input-send-button"]',
         '[data-testid="agent-input-box"] button[type="submit"]',
         '[data-testid="antigravity-send-button"]',

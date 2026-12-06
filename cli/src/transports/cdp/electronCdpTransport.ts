@@ -102,6 +102,8 @@ export interface CreateDesktopConversationOptions {
     projectId?: string | null
     /** Optional first message to inject so Antigravity navigates to `/c/<uuid>`. */
     prompt?: string
+    /** Optional local file paths to attach via CDP DOM.setFileInputFiles. */
+    filePaths?: readonly string[]
     submitMode?: 'button' | 'enter'
     waitTimeoutMs?: number
     pollIntervalMs?: number
@@ -135,6 +137,8 @@ export interface ElectronCdpTransportOptions {
 
 export interface InjectPromptOptions {
     text: string
+    /** Optional local file paths to attach via native <input type="file"> using CDP DOM.setFileInputFiles. */
+    filePaths?: readonly string[]
     expectedConversation: ExpectedConversationTarget
     allowSafeSwitch?: boolean
     switchWaitMs?: number
@@ -358,10 +362,21 @@ function buildDomSnapshotScript(selectors: ElectronChatSelectorMap): string {
             const clone = node.cloneNode(true);
             if (clone instanceof Element) {
                 const noiseSelectors = [
+                    'style',
+                    'script',
+                    'noscript',
+                    'template',
+                    'svg',
+                    'button',
+                    '[role="button"]',
+                    '[role="toolbar"]',
                     '.sr-only',
                     '[data-testid="worked-for-collapsible"]',
                     '[data-testid="tool-group-collapsible"]',
                     '[data-testid*="thinking-timer"]',
+                    '[data-testid*="diff-summary"]',
+                    '[data-testid*="file-changes"]',
+                    '[data-testid*="review-changes"]',
                     '[aria-hidden="true"]'
                 ];
                 for (const nSel of noiseSelectors) {
@@ -370,7 +385,74 @@ function buildDomSnapshotScript(selectors: ElectronChatSelectorMap): string {
                     } catch { /* ignore */ }
                 }
             }
-            const raw = (clone.textContent || '').replace(/\\r\\n/g, '\\n');
+            // Semantic DOM-to-Markdown conversion so live preview preserves structure without CSS/UI leaks
+            const toMarkdown = (el) => {
+                if (!el) return '';
+                if (el.nodeType === 3) {
+                    return el.nodeValue || '';
+                }
+                if (el.nodeType !== 1) return '';
+                const tag = el.tagName.toLowerCase();
+                if (tag === 'style' || tag === 'script' || tag === 'noscript' || tag === 'template' || tag === 'svg' || tag === 'button') {
+                    return '';
+                }
+                if (tag === 'br') return '\\n';
+                if (tag === 'hr') return '\\n\\n---\\n\\n';
+                if (tag === 'pre') {
+                    const codeEl = el.querySelector('code');
+                    const langMatch = (codeEl?.className || el.className || '').match(/language-([a-z0-9_+-]+)/i);
+                    const lang = langMatch ? langMatch[1] : '';
+                    const codeText = (codeEl ? codeEl.textContent : el.textContent || '').replace(/\\r\\n/g, '\\n').replace(/^\\n+|\\n+$/g, '');
+                    const fence = String.fromCharCode(96, 96, 96);
+                    return codeText ? '\\n\\n' + fence + lang + '\\n' + codeText + '\\n' + fence + '\\n\\n' : '';
+                }
+                if (tag === 'code') {
+                    const inline = (el.textContent || '').replace(/\\r?\\n/g, ' ').trim();
+                    const tick = String.fromCharCode(96);
+                    return inline ? tick + inline + tick : '';
+                }
+                const children = Array.from(el.childNodes).map(toMarkdown).join('');
+                if (/^h[1-6]$/.test(tag)) {
+                    const level = Number(tag.slice(1));
+                    const content = children.trim();
+                    return content ? '\\n\\n' + '#'.repeat(level) + ' ' + content + '\\n\\n' : '';
+                }
+                if (tag === 'strong' || tag === 'b') {
+                    const content = children.trim();
+                    return content ? '**' + content + '**' : '';
+                }
+                if (tag === 'em' || tag === 'i') {
+                    const content = children.trim();
+                    return content ? '*' + content + '*' : '';
+                }
+                if (tag === 'a') {
+                    const content = children.trim();
+                    const href = el.getAttribute('href') || '';
+                    if (!content) return '';
+                    return href && /^https?:\\/\\//i.test(href) ? '[' + content + '](' + href + ')' : content;
+                }
+                if (tag === 'blockquote') {
+                    const content = children.trim();
+                    if (!content) return '';
+                    return '\\n\\n' + content.split('\\n').map(l => '> ' + l).join('\\n') + '\\n\\n';
+                }
+                if (tag === 'li') {
+                    const content = children.trim().replace(/\\n+/g, '\\n  ');
+                    return content ? '- ' + content + '\\n' : '';
+                }
+                if (tag === 'ul' || tag === 'ol') {
+                    return children.trim() ? '\\n\\n' + children.trim() + '\\n\\n' : '';
+                }
+                if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article' || tag === 'tr') {
+                    const content = children.trim();
+                    return content ? '\\n\\n' + content + '\\n\\n' : '';
+                }
+                if (tag === 'td' || tag === 'th') {
+                    return children.trim() + ' | ';
+                }
+                return children;
+            };
+            const raw = toMarkdown(clone).replace(/\\r\\n/g, '\\n');
             const lines = raw
                 .split('\\n')
                 .map(line => line.replace(/[ \\t]+$/g, ''))
@@ -379,6 +461,8 @@ function buildDomSnapshotScript(selectors: ElectronChatSelectorMap): string {
                     if (!t) return true;
                     if (/^正在思考\\s*\\d+\\s*s$/i.test(t)) return false;
                     if (/^Thought for\\s+\\d+\\s*(?:s|sec|seconds?|m)?$/i.test(t)) return false;
+                    if (/^\\d+\\s*个文件已更改/.test(t)) return false;
+                    if (/^\\d+\\s+files?\\s+changed/i.test(t)) return false;
                     return true;
                 });
             return lines.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
@@ -485,7 +569,7 @@ function buildInstallMutationObserverScript(
 export class ElectronCdpTransport {
     readonly vendor: string
     readonly host: string
-    readonly port: number
+    port: number
     private readonly timeoutMs: number
     private readonly urlPattern?: RegExp | string
     private readonly titlePattern?: RegExp | string
@@ -553,6 +637,16 @@ export class ElectronCdpTransport {
 
     get target(): CdpTargetInfo | null {
         return this.connectedTarget
+    }
+
+    get currentPort(): number {
+        return this.port
+    }
+
+    setPort(port: number): void {
+        if (Number.isInteger(port) && port >= 1024 && port <= 65535 && port !== 9222) {
+            this.port = port
+        }
     }
 
     get version(): CdpVersionInfo | null {
@@ -877,13 +971,86 @@ export class ElectronCdpTransport {
      * 3. Inject text strictly via CDP `Input.insertText` — zero clipboard touch (RL-7).
      * 4. Assert unique visible & clickable sendButton and click it (or send Enter key).
      */
+    /**
+     * Attach local files directly into Antigravity Desktop's native `<input type="file">`
+     * using CDP `DOM.setFileInputFiles` so images are sent as true attachments rather than `@path` text.
+     */
+    async attachFiles(filePaths: readonly string[]): Promise<{ ok: boolean; attachedCount: number; selector?: string; reason?: string }> {
+        const cleaned = filePaths.map((p) => p.trim()).filter(Boolean)
+        if (cleaned.length === 0) return { ok: true, attachedCount: 0 }
+        const client = this.requireClient()
+        try {
+            const doc = await client.send<{ root?: { nodeId?: number } }>('DOM.getDocument', { depth: -1, pierce: true })
+            const rootNodeId = doc?.root?.nodeId
+            if (!rootNodeId) {
+                return { ok: false, attachedCount: 0, reason: 'CDP DOM root unavailable' }
+            }
+            const candidateSelectors = [
+                '[data-testid="agent-input-box"] input[type="file"]',
+                'input[type="file"][multiple]',
+                'input[type="file"]',
+            ]
+            for (const selector of candidateSelectors) {
+                const queried = await client.send<{ nodeId?: number }>('DOM.querySelector', {
+                    nodeId: rootNodeId,
+                    selector,
+                })
+                if (queried?.nodeId && queried.nodeId > 0) {
+                    await client.send('DOM.setFileInputFiles', {
+                        nodeId: queried.nodeId,
+                        files: cleaned,
+                    })
+                    // Trigger React/Lexical change listener if needed
+                    await this.sleepImpl(120)
+                    return { ok: true, attachedCount: cleaned.length, selector }
+                }
+            }
+            return { ok: false, attachedCount: 0, reason: '未在桌面输入框中找到文件上传控件' }
+        } catch (error) {
+            return {
+                ok: false,
+                attachedCount: 0,
+                reason: error instanceof Error ? error.message : String(error),
+            }
+        }
+    }
+
+    private async readAndClearComposerDraft(composerSelector: string | null): Promise<string> {
+        if (!composerSelector) return ''
+        const client = this.requireClient()
+        try {
+            const draft = await client.evaluate<string>(`(() => {
+                const el = document.querySelector(${JSON.stringify(composerSelector)});
+                if (!el) return '';
+                const text = (el.innerText || el.textContent || '').replace(/\\u200B/g, '').trim();
+                if (!text) return '';
+                if (el instanceof HTMLElement) el.focus();
+                try {
+                    const sel = window.getSelection();
+                    if (sel) {
+                        const range = document.createRange();
+                        range.selectNodeContents(el);
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                    }
+                    document.execCommand('delete', false);
+                } catch { /* fallback below */ }
+                return text;
+            })()`)
+            return typeof draft === 'string' ? draft : ''
+        } catch {
+            return ''
+        }
+    }
+
     async injectPrompt(options: InjectPromptOptions): Promise<{
         activeConversation: ActiveConversationSnapshot
         composerSelector: string | null
         submitSelector: string | null
     }> {
         const text = options.text
-        if (!text.trim()) {
+        const filePaths = (options.filePaths ?? []).map((p) => p.trim()).filter(Boolean)
+        if (!text.trim() && filePaths.length === 0) {
             throw new Error('消息内容为空，拒绝注入')
         }
 
@@ -898,10 +1065,27 @@ export class ElectronCdpTransport {
         })
 
         const client = this.requireClient()
-        await client.insertText(text)
+        // Isolate any unsent desktop draft so mobile prompts never merge with desktop typing.
+        const savedDesktopDraft = await this.readAndClearComposerDraft(composer.matchedSelector)
+
+        if (filePaths.length > 0) {
+            const attached = await this.attachFiles(filePaths)
+            if (!attached.ok) {
+                throw new Error(attached.reason || '桌面端挂载图片附件失败')
+            }
+            // Re-focus composer after file attachment updates React state.
+            await this.assertUniqueVisible('composerInput', {
+                requireEditable: true,
+                action: 'focus',
+            })
+        }
+
+        if (text.trim()) {
+            await client.insertText(text)
+        }
 
         let submitSelector: string | null = null
-        if (options.submitMode === 'enter') {
+        const sendViaEnter = async () => {
             await client.send('Input.dispatchKeyEvent', {
                 type: 'keyDown',
                 key: 'Enter',
@@ -918,12 +1102,34 @@ export class ElectronCdpTransport {
                 windowsVirtualKeyCode: 13,
                 nativeVirtualKeyCode: 13,
             })
+        }
+
+        if (options.submitMode === 'enter') {
+            await sendViaEnter()
         } else {
-            const sendBtn = await this.assertUniqueVisible('sendButton', {
-                requireClickable: true,
-                action: 'click',
-            })
-            submitSelector = sendBtn.matchedSelector
+            try {
+                const sendBtn = await this.assertUniqueVisible('sendButton', {
+                    requireClickable: true,
+                    action: 'click',
+                })
+                submitSelector = sendBtn.matchedSelector
+            } catch (err) {
+                // If button wasn't found after text/attachment insert, fall back to Enter only when
+                // the failure was not an ambiguity safety refusal.
+                if (isBridgeUiMismatchError(err) && err.details.mismatchKind === 'selector_ambiguous') {
+                    throw err
+                }
+                await sendViaEnter()
+            }
+        }
+
+        // Restore any desktop draft that existed prior to mobile prompt injection.
+        if (savedDesktopDraft) {
+            try {
+                await this.sleepImpl(120)
+                await this.assertUniqueVisible('composerInput', { requireEditable: true, action: 'focus' })
+                await client.insertText(savedDesktopDraft)
+            } catch { /* best-effort draft restore */ }
         }
 
         return {

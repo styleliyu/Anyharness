@@ -40,6 +40,9 @@ export type CodexPermissionMode = typeof CODEX_PERMISSION_MODES[number]
 export const CODEX_COLLABORATION_MODES = ['default', 'plan'] as const
 export type CodexCollaborationMode = typeof CODEX_COLLABORATION_MODES[number]
 
+export const DSH_PERMISSION_MODES = ['default', 'auto', 'plan'] as const
+export type DshPermissionMode = typeof DSH_PERMISSION_MODES[number]
+
 export const GEMINI_PERMISSION_MODES = ['default', 'read-only', 'safe-yolo', 'yolo'] as const
 export type GeminiPermissionMode = typeof GEMINI_PERMISSION_MODES[number]
 
@@ -149,7 +152,7 @@ export function getPermissionModesForFlavor(flavor?: string | null): readonly Pe
         return KIMI_PERMISSION_MODES
     }
     if (flavor === 'dsh') {
-        return []
+        return DSH_PERMISSION_MODES
     }
     if (flavor === 'copilot') {
         return COPILOT_PERMISSION_MODES

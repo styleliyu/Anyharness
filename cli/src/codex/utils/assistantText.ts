@@ -1,10 +1,11 @@
-import { stripNotifySummaryFooter } from '@hapi/protocol/messages';
+import { sanitizeCodexAssistantText, stripNotifySummaryFooter } from '@hapi/protocol';
 
-/** Keep turn summaries out of explicitly intermediate Codex output. */
+/** Strip internal citation XML tags and keep turn summaries out of intermediate Codex output. */
 export function codexAssistantText(text: string, phase: unknown): string {
+    const cleaned = sanitizeCodexAssistantText(text);
     if (phase === 'commentary' || phase === 'partial_answer') {
-        return stripNotifySummaryFooter(text);
+        return stripNotifySummaryFooter(cleaned);
     }
     // Missing/unknown phases provide no evidence that a message is interim.
-    return text;
+    return cleaned;
 }

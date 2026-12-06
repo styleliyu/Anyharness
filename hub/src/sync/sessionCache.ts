@@ -241,7 +241,8 @@ export class SessionCache {
 
         const session: Session = {
             ...(stored.queueControl ? { queueControl: stored.queueControl } : {}),
-            hasConversationContent: Boolean(metadata?.localSessionMirror) || this.store.messages.hasConversationContent(sessionId),
+            hasConversationContent: (Boolean(metadata?.localSessionMirror) && metadata?.localSessionMirror?.messageCount !== 0)
+                || this.store.messages.hasConversationContent(sessionId),
             id: stored.id,
             namespace: stored.namespace,
             seq: stored.seq,
@@ -289,7 +290,8 @@ export class SessionCache {
 
     refreshConversationContent(sessionId: string): void {
         const session = this.sessions.get(sessionId)
-        const hasContent = Boolean(session?.metadata?.localSessionMirror) || this.store.messages.hasConversationContent(sessionId)
+        const hasContent = (Boolean(session?.metadata?.localSessionMirror) && session?.metadata?.localSessionMirror?.messageCount !== 0)
+            || this.store.messages.hasConversationContent(sessionId)
         if (session && session.hasConversationContent !== hasContent) {
             session.hasConversationContent = hasContent
             this.publisher.emit({ type: 'session-updated', sessionId, data: { ...session } })

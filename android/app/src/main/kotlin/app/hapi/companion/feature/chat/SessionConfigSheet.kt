@@ -198,9 +198,15 @@ internal fun SessionConfigSheetContent(
                 )
             } else {
                 val currentModel = normalizedCurrentModel(config)
-                OutlinedTextField(modelQuery, { modelQuery = it }, label = { Text("搜索模型或服务商") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                onRefreshModels?.let { refresh -> TextButton(enabled = !config.changeDisabled, onClick = refresh) { Text("刷新模型列表") } }
-                val visible = modelOptions.filter { it.label.contains(modelQuery, true) || it.value?.contains(modelQuery, true) == true }
+                // Only show search field when there are >5 models so Codex's 2 models never push Effort off-screen (#16).
+                if (modelOptions.size > 5) {
+                    OutlinedTextField(modelQuery, { modelQuery = it }, label = { Text("搜索模型") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                val visible = if (modelOptions.size > 5 && modelQuery.isNotBlank()) {
+                    modelOptions.filter { it.label.contains(modelQuery, true) || it.value?.contains(modelQuery, true) == true }
+                } else {
+                    modelOptions
+                }
                 val groups = visible.sortedByDescending { it.value in favorites }.groupBy { option ->
                     if (option.value in favorites) "常用模型" else if (config.flavor == "pi") option.value?.substringBefore('/') ?: "" else ""
                 }

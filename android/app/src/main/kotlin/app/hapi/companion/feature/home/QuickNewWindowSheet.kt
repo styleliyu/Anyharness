@@ -155,7 +155,26 @@ internal fun QuickNewWindowSheet(
         }.distinctBy { directoryKey(it.machineId, it.path) }
     }
 
-    var selectedCandidate by remember(candidates) { mutableStateOf(candidates.firstOrNull()) }
+    val lastDirPrefs = remember(context) { context.getSharedPreferences("anyharness_new_window", android.content.Context.MODE_PRIVATE) }
+    var customCandidate by remember { mutableStateOf<DirectoryCandidate?>(null) }
+    var browsingMachineFolder by remember { mutableStateOf(false) }
+    val allCandidates = remember(candidates, customCandidate) {
+        val extra = customCandidate
+        if (extra != null && candidates.none { directoryKey(it.machineId, it.path) == directoryKey(extra.machineId, extra.path) }) {
+            listOf(extra) + candidates
+        } else {
+            candidates
+        }
+    }
+    var selectedCandidate by remember(allCandidates, initialDirectory) {
+        val savedPath = lastDirPrefs.getString("last_dir_path", null)
+        val initialPick = when {
+            initialDirectory != null -> allCandidates.firstOrNull { it.path.equals(initialDirectory, ignoreCase = true) }
+            savedPath != null -> allCandidates.firstOrNull { it.path.equals(savedPath, ignoreCase = true) }
+            else -> null
+        } ?: allCandidates.firstOrNull()
+        mutableStateOf(initialPick)
+    }
     var availableAgents by remember { mutableStateOf<List<String>>(emptyList()) }
     var loadingAgents by remember { mutableStateOf(false) }
     var selectedAgent by remember { mutableStateOf<String?>(null) }
@@ -238,18 +257,37 @@ internal fun QuickNewWindowSheet(
                     color = MaterialTheme.colorScheme.error,
                 )
             } else {
-                Text("工作目录", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("工作目录", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (targetMachineId != null) {
+                        TextButton(
+                            enabled = !creating,
+                            onClick = { browsingMachineFolder = true },
+                        ) {
+                            Text("浏览电脑目录…", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    candidates.forEach { item ->
+                    allCandidates.forEach { item ->
                         val picked = selectedCandidate == item
                         FilterChip(
                             selected = picked,
-                            onClick = { if (!creating) selectedCandidate = item },
+                            onClick = {
+                                if (!creating) {
+                                    selectedCandidate = item
+                                    lastDirPrefs.edit().putString("last_dir_path", item.path).apply()
+                                }
+                            },
                             label = {
                                 Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
@@ -269,7 +307,7 @@ internal fun QuickNewWindowSheet(
 
             // Native CLI agent selector
             Text(
-                if (initialAgent != null && selectedAgent == initialAgent) "选择电脑 Agent（已按当前筛选预选）" else "选择电脑 Agent（默认沿用当前批次）",
+                if (initialAgent != null && selectedAgent == initialAgent) "选择电脑工具（已按当前筛选预选）" else "选择电脑工具",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -362,6 +400,7 @@ internal fun QuickNewWindowSheet(
                         scope.launch {
                             try {
                                 prefs.saveLastAgent(agent, directoryKey)
+                                lastDirPrefs.edit().putString("last_dir_path", target.path).apply()
                                 val choice = NewTaskChoice(target.machineId, target.path, availableAgents)
                                 val sessionId = createdSessionId ?: createDirectoryTask(context, hub, prefs, choice, agent).also {
                                     createdSessionId = it
@@ -413,4 +452,154 @@ internal fun QuickNewWindowSheet(
             Spacer(Modifier.height(8.dp))
         }
     }
+
+    if (browsingMachineFolder && targetMachineId != null) {
+        val startPath = selectedCandidate?.path?.takeIf { !selectedCandidate!!.isScratch }
+            ?: machines.find { it.id == targetMachineId }?.metadata?.workspaceRoots?.firstOrNull()
+            ?: "D:\\"
+        val machineLabel = selectedCandidate?.machineLabel
+            ?: machines.find { it.id == targetMachineId }?.metadata?.displayName
+            ?: targetMachineId
+        MachineFolderBrowserDialog(
+            hub = hub,
+            machineId = targetMachineId,
+            initialPath = startPath,
+            onDismiss = { browsingMachineFolder = false },
+            onSelect = { chosenPath ->
+                val picked = DirectoryCandidate(
+                    machineId = targetMachineId,
+                    path = chosenPath,
+                    displayName = displayNameForPath(chosenPath),
+                    machineLabel = machineLabel,
+                )
+                customCandidate = picked
+                selectedCandidate = picked
+                lastDirPrefs.edit().putString("last_dir_path", chosenPath).apply()
+                browsingMachineFolder = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun MachineFolderBrowserDialog(
+    hub: HubGraph,
+    machineId: String,
+    initialPath: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    var currentPath by remember(initialPath) { mutableStateOf(initialPath) }
+    var entries by remember { mutableStateOf<List<app.hapi.protocol.wire.MachineDirectoryEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(machineId, currentPath) {
+        loading = true
+        loadError = null
+        try {
+            val res = hub.session.api.listMachineDirectory(machineId, currentPath, includeHidden = false)
+            if (!res.success) {
+                loadError = res.error ?: "无法读取该目录"
+                entries = emptyList()
+            } else {
+                entries = res.entries.orEmpty().filter { it.type == "directory" }.sortedBy { it.name.lowercase() }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            loadError = err.message ?: "无法读取电脑目录"
+            entries = emptyList()
+        } finally {
+            loading = false
+        }
+    }
+
+    val parentPath = remember(currentPath) {
+        val norm = currentPath.trimEnd('\\', '/')
+        val idx = maxOf(norm.lastIndexOf('\\'), norm.lastIndexOf('/'))
+        when {
+            idx < 0 -> null
+            idx == 2 && norm.length >= 2 && norm[1] == ':' -> norm.substring(0, 3)
+            idx > 0 -> norm.substring(0, idx).let { if (it.length == 2 && it[1] == ':') "$it\\" else it }
+            else -> null
+        }?.takeIf { !it.equals(currentPath, ignoreCase = true) }
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择电脑目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = currentPath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (parentPath != null) {
+                    TextButton(onClick = { currentPath = parentPath }) {
+                        Text("↑ 返回上级目录")
+                    }
+                }
+                if (loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("正在读取电脑文件夹…", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (loadError != null) {
+                    Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                } else if (entries.isEmpty()) {
+                    Text("此目录下暂无子文件夹", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(entries.size) { index ->
+                            val item = entries[index]
+                            val nextPath = if (currentPath.endsWith("\\") || currentPath.endsWith("/")) {
+                                "$currentPath${item.name}"
+                            } else {
+                                val sep = if (currentPath.contains('\\')) '\\' else '/'
+                                "$currentPath$sep${item.name}"
+                            }
+                            Surface(
+                                onClick = { currentPath = nextPath },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (item.isGitRepo == true) {
+                                        Text("Git", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSelect(currentPath) }) {
+                Text("选择此目录")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }

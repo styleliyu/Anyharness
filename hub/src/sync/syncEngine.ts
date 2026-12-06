@@ -616,6 +616,14 @@ export class SyncEngine {
         }
     }
 
+    async searchRecentNativeTranscripts(
+        sessions: Session[],
+        query: string,
+        options?: { budgetMs?: number; maxFiles?: number; maxHits?: number }
+    ) {
+        return await this.nativeTranscriptReader.searchRecentNativeTranscripts(sessions, query, options)
+    }
+
     async readMessageFullOutput(
         sessionId: string,
         target: { stepIndex?: number; localId?: string }
@@ -1046,17 +1054,34 @@ export class SyncEngine {
             deliveryMode?: MessageDeliveryMode
         },
         onAccepted?: (sessionId: string) => void
-    ): Promise<{ sessionId: string; deduplicated: boolean }> {
+    ): Promise<{ sessionId: string; messageId: string; localId: string | null; deduplicated: boolean }> {
         if (this.conversationHistoryService.isActionInFlight(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
-        const { actualSessionId, createdAt: activeTurnStartedAt, deduplicated } = await this.messageService.sendMessage(sessionId, payload, onAccepted)
+        const { actualSessionId, messageId, localId, createdAt: activeTurnStartedAt, deduplicated } = await this.messageService.sendMessage(sessionId, payload, onAccepted)
+        // Mirror immediate user messages for native-first sessions into liveStreamBuffer so
+        // GET /messages never loses user turns after CLI stamps invokedAt (#35).
+        const activeSession = this.sessionCache.getSession(actualSessionId)
+        if (!deduplicated && !payload.scheduledAt && isNativeFirstFlavor(activeSession?.metadata?.flavor)) {
+            this.liveStreamBuffer.append(actualSessionId, {
+                role: 'user',
+                content: {
+                    type: 'text',
+                    text: payload.text,
+                    ...(payload.attachments?.length ? { attachments: payload.attachments } : {})
+                },
+                meta: { sentFrom: payload.sentFrom ?? 'webapp' }
+            }, {
+                localId: localId ?? messageId,
+                createdAt: activeTurnStartedAt
+            })
+        }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
-        return { sessionId: actualSessionId, deduplicated }
+        return { sessionId: actualSessionId, messageId, localId, deduplicated }
     }
 
     async cancelQueuedMessage(
@@ -1304,9 +1329,36 @@ export class SyncEngine {
     ): Promise<void> {
         const session = this.sessionCache.getSession(sessionId)
         if (!session?.active) {
-            // For inactive sessions, update the in-memory cache directly without
-            // an RPC call — the CLI is not running yet. The updated value will be
-            // passed to the spawned process when the session is resumed.
+            // For inactive sessions, validate explicit string models against the machine catalog
+            // when reachable so bogus IDs (e.g. fake-model-999) are rejected instead of silently saved (#38).
+            if (typeof config.model === 'string' && config.model.trim()) {
+                const flavor = session?.metadata?.flavor
+                const machineId = session?.metadata?.machineId
+                if (machineId && (flavor === 'agy' || flavor === 'codex' || flavor === 'dsh')) {
+                    try {
+                        const catalog = flavor === 'codex'
+                            ? await this.listCodexModelsForMachine(machineId)
+                            : flavor === 'agy'
+                                ? await this.listAgyModelsForMachine(machineId)
+                                : await this.listDshModelsForMachine(machineId)
+                        const rawModels: Array<{ id?: string; modelId?: string }> =
+                            (catalog as { models?: Array<{ id?: string; modelId?: string }> })?.models
+                            ?? (catalog as { availableModels?: Array<{ id?: string; modelId?: string }> })?.availableModels
+                            ?? []
+                        if (rawModels.length > 0) {
+                            const allowed = new Set(rawModels.map((m) => (m.id ?? m.modelId ?? '').trim()).filter(Boolean))
+                            if (!allowed.has(config.model.trim())) {
+                                throw new Error(`Invalid model '${config.model}' for ${flavor}`)
+                            }
+                        }
+                    } catch (err) {
+                        if (err instanceof Error && err.message.startsWith('Invalid model ')) {
+                            throw err
+                        }
+                        // Ignore transient catalog lookup errors when machine is offline
+                    }
+                }
+            }
             this.sessionCache.applySessionConfig(sessionId, config)
             return
         }

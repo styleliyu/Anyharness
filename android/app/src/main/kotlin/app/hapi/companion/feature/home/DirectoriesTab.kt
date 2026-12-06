@@ -239,8 +239,11 @@ internal fun DirectoriesTab(
                 directoryItems.filter { dir ->
                     val matchesQuery = q.isEmpty() || dir.displayName.contains(q, true) || dir.path.contains(q, true)
                     if (!matchesQuery) return@filter false
+                    val dirSessions = sessionsByDir[dir.key].orEmpty()
+                    // Hide 0-window empty directories from the main directory list (#17).
+                    if (q.isEmpty() && dirSessions.isEmpty()) return@filter false
                     if (selectedFlavors.isEmpty()) return@filter true
-                    sessionsByDir[dir.key].orEmpty().any { row ->
+                    dirSessions.any { row ->
                         row.metadata?.flavor?.lowercase() in selectedFlavors
                     }
                 }
@@ -543,6 +546,7 @@ internal fun DirectoriesTab(
                             unread = LastSeenStore.isUnread(row, readState),
                             offline = offline,
                             showDirectory = false,
+                            showFlavorBadge = false,
                             onOpen = { onOpenSession(row.id) },
                             onWatch = { onWatchSession(row.id) },
                             onTogglePin = {
@@ -596,6 +600,7 @@ internal fun DirectoriesTab(
                                 unread = LastSeenStore.isUnread(row, readState),
                                 offline = offline,
                                 showDirectory = false,
+                            showFlavorBadge = false,
                                 onOpen = { onOpenSession(row.id) },
                                 onWatch = { onWatchSession(row.id) },
                                 onTogglePin = {

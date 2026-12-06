@@ -4,6 +4,8 @@ import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { configuration } from '@/configuration'
 import { clearExecutableResolutionCache } from '@/agent/agentLaunchCommand'
+import { listAgyModels } from '@/modules/common/agyModels'
+import { listCodexModels } from '@/modules/common/codexModels'
 import { startEmbeddedRunner, type EmbeddedRunnerHandle } from '@/runner/run'
 import { logger } from '@/ui/logger'
 import { isWindows } from '@/utils/process'
@@ -176,6 +178,11 @@ export const hostCommand: CommandDefinition = {
             })
 
             console.log(`[Host] Unified AnyHarness Host ready on :${hub.listenPort} (single-process mode)`)
+            // Background model catalog warmup so mobile model pickers respond in <50ms (#13, #37).
+            setTimeout(() => {
+                void listAgyModels().catch(() => {})
+                void listCodexModels(false).catch(() => {})
+            }, 400).unref?.()
             await new Promise(() => {})
         } catch (error) {
             console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')

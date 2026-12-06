@@ -1,5 +1,7 @@
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { CodexModelsResponse, CodexModelSummary } from '@hapi/protocol/apiTypes';
@@ -130,11 +132,57 @@ async function catalogFingerprint(): Promise<string> {
     return hash.digest('hex');
 }
 
+function codexDiskCachePath(): string | null {
+    if (process.env.VITEST || process.env.NODE_ENV === 'test') return null;
+    const base = process.env.HAPI_HOME?.trim() || join(homedir(), '.hapi');
+    return join(base, 'cache', 'codex-models.json');
+}
+
+function loadCodexDiskCache(includeHidden: boolean, fingerprint: string): CodexModelSummary[] | null {
+    const p = codexDiskCachePath();
+    if (!p || !existsSync(p)) return null;
+    try {
+        const parsed = JSON.parse(readFileSync(p, 'utf8')) as {
+            includeHidden?: boolean;
+            fingerprint?: string;
+            expiresAt?: number;
+            models?: CodexModelSummary[];
+        };
+        if (
+            parsed.includeHidden === includeHidden
+            && parsed.fingerprint === fingerprint
+            && typeof parsed.expiresAt === 'number'
+            && parsed.expiresAt > Date.now()
+            && Array.isArray(parsed.models)
+            && parsed.models.length > 0
+        ) {
+            return parsed.models;
+        }
+    } catch { /* ignore */ }
+    return null;
+}
+
+function saveCodexDiskCache(includeHidden: boolean, entry: CacheEntry): void {
+    if (includeHidden) return;
+    const p = codexDiskCachePath();
+    if (!p) return;
+    try {
+        mkdirSync(dirname(p), { recursive: true });
+        writeFileSync(p, JSON.stringify({ includeHidden, ...entry }), 'utf8');
+    } catch { /* best-effort */ }
+}
+
 export async function listCodexModels(includeHidden: boolean = false): Promise<CodexModelSummary[]> {
     const fingerprint = await catalogFingerprint();
     const cached = cache.get(includeHidden);
     if (cached && cached.fingerprint === fingerprint && cached.expiresAt > Date.now()) {
         return cached.models;
+    }
+
+    const diskModels = loadCodexDiskCache(includeHidden, fingerprint);
+    if (diskModels) {
+        cache.set(includeHidden, { expiresAt: Date.now() + CACHE_TTL_MS, fingerprint, models: diskModels });
+        return diskModels;
     }
 
     const existing = inflight.get(includeHidden);
@@ -145,11 +193,13 @@ export async function listCodexModels(includeHidden: boolean = false): Promise<C
     const promise = fetchCodexModelsFromAppServer(includeHidden)
         .then((models) => {
             if (models.length > 0 && inflight.get(includeHidden)?.promise === promise) {
-                cache.set(includeHidden, {
+                const entry: CacheEntry = {
                     expiresAt: Date.now() + CACHE_TTL_MS,
                     fingerprint,
                     models
-                });
+                };
+                cache.set(includeHidden, entry);
+                saveCodexDiskCache(includeHidden, entry);
             }
             return models;
         })

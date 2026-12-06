@@ -228,6 +228,7 @@ private fun PrefillConfirmCard(
 @Composable
 internal fun pairingErrorText(error: PairingError): String = when (error) {
     PairingError.InvalidUrl -> stringResource(R.string.pairing_error_invalid_url)
+    PairingError.InvalidLanUrl -> "请输入有效的局域网直连地址，例如 http://192.168.1.10:62546 或 http://127.0.0.1:62546。"
     PairingError.EmptyToken -> stringResource(R.string.pairing_error_empty_token)
     PairingError.TokenRejected -> stringResource(R.string.pairing_error_token_rejected)
     PairingError.HubGone -> stringResource(R.string.pairing_error_hub_gone)

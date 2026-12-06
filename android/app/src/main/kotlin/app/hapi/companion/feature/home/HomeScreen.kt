@@ -311,44 +311,51 @@ fun HomeScreen(
                 )
             }
             if (unifiedMode && hubGraph != null) {
-                when (currentTab) {
-                    HomeTab.Workbench -> WorkbenchTab(
-                        hub = hubGraph,
-                        searchQuery = homeSearchQuery,
-                        onOpenSession = onOpenSession,
-                        onWatchSession = { id -> watchSessionId = id },
-                        onShowSnackbar = ::showUndoSnackbar,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    HomeTab.Directories -> DirectoriesTab(
-                        hub = hubGraph,
-                        searchQuery = homeSearchQuery,
-                        selectedDirectoryKey = selectedDirectoryKey,
-                        onSelectDirectoryKey = { selectedDirectoryKey = it },
-                        onOpenSession = onOpenSession,
-                        onWatchSession = { id -> watchSessionId = id },
-                        onNewWindowInDirectory = { machineId, path, displayName ->
-                            newWindowRequest = DirectoryCandidate(machineId, path, displayName, hostLabel)
-                            showQuickNewWindow = true
-                        },
-                        onShowSnackbar = ::showUndoSnackbar,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    HomeTab.Settings -> UnifiedSettingsTab(
-                        activeHubUrl = activeHubUrl,
-                        pairedHubs = pairedHubs,
-                        hostLabel = hostLabel,
-                        hostOnline = hostOnline,
-                        deviceId = deviceId,
-                        onSwitchHub = onSwitchHub,
-                        onPairAnotherHub = onPairAnotherHub,
-                        onSignOut = { showSignOutConfirm = true },
-                        onOpenUsage = { onOpenUsage?.invoke() },
-                        onOpenStorage = { onOpenStorage?.invoke() },
-                        hubGraph = hubGraph,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                KeepAliveHomeTabs(
+                    currentTab = currentTab,
+                    workbench = {
+                        WorkbenchTab(
+                            hub = hubGraph,
+                            searchQuery = homeSearchQuery,
+                            onOpenSession = onOpenSession,
+                            onWatchSession = { id -> watchSessionId = id },
+                            onShowSnackbar = ::showUndoSnackbar,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    },
+                    directories = {
+                        DirectoriesTab(
+                            hub = hubGraph,
+                            searchQuery = homeSearchQuery,
+                            selectedDirectoryKey = selectedDirectoryKey,
+                            onSelectDirectoryKey = { selectedDirectoryKey = it },
+                            onOpenSession = onOpenSession,
+                            onWatchSession = { id -> watchSessionId = id },
+                            onNewWindowInDirectory = { machineId, path, displayName ->
+                                newWindowRequest = DirectoryCandidate(machineId, path, displayName, hostLabel)
+                                showQuickNewWindow = true
+                            },
+                            onShowSnackbar = ::showUndoSnackbar,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    },
+                    settings = {
+                        UnifiedSettingsTab(
+                            activeHubUrl = activeHubUrl,
+                            pairedHubs = pairedHubs,
+                            hostLabel = hostLabel,
+                            hostOnline = hostOnline,
+                            deviceId = deviceId,
+                            onSwitchHub = onSwitchHub,
+                            onPairAnotherHub = onPairAnotherHub,
+                            onSignOut = { showSignOutConfirm = true },
+                            onOpenUsage = { onOpenUsage?.invoke() },
+                            onOpenStorage = { onOpenStorage?.invoke() },
+                            hubGraph = hubGraph,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    },
+                )
             }
         }
     }
@@ -393,5 +400,53 @@ fun HomeScreen(
                 }
             },
         )
+    }
+}
+
+/**
+ * Lazy-mount keep-alive host for the 3 primary home tabs (#11):
+ * Each tab composes once on first visit and stays alive in composition so switching tabs
+ * never destroys subtrees or re-triggers disk cache / SharedPreferences / diagnostic scans.
+ * Only the active tab is measured and placed on screen, eliminating offscreen draw & touch cost.
+ */
+@Composable
+private fun KeepAliveHomeTabs(
+    currentTab: HomeTab,
+    workbench: @Composable () -> Unit,
+    directories: @Composable () -> Unit,
+    settings: @Composable () -> Unit,
+) {
+    var mountedWorkbench by remember { mutableStateOf(false) }
+    var mountedDirectories by remember { mutableStateOf(false) }
+    var mountedSettings by remember { mutableStateOf(false) }
+    when (currentTab) {
+        HomeTab.Workbench -> mountedWorkbench = true
+        HomeTab.Directories -> mountedDirectories = true
+        HomeTab.Settings -> mountedSettings = true
+    }
+
+    val entries = buildList<Pair<HomeTab, @Composable () -> Unit>> {
+        if (mountedWorkbench) add(HomeTab.Workbench to workbench)
+        if (mountedDirectories) add(HomeTab.Directories to directories)
+        if (mountedSettings) add(HomeTab.Settings to settings)
+    }
+    val activeIndex = entries.indexOfFirst { it.first == currentTab }.coerceAtLeast(0)
+
+    androidx.compose.ui.layout.Layout(
+        modifier = Modifier.fillMaxSize(),
+        content = {
+            entries.forEach { (tab, content) ->
+                androidx.compose.runtime.key(tab) {
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+                        content()
+                    }
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val placeable = measurables.getOrNull(activeIndex)?.measure(constraints)
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeable?.placeRelative(0, 0)
+        }
     }
 }

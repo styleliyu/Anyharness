@@ -668,27 +668,12 @@ export class MessageQueue2<T> {
         let isolate = firstItem.isolate ?? false;
         const targetModeHash = firstItem.modeHash;
 
-        // If the first message requires isolation, only process it alone
-        if (firstItem.isolate) {
-            const item = this.queue.splice(firstIndex, 1)[0];
-            sameModeMessages.push(item.message);
-            items.push({ message: item.message, localId: item.localId, internal: item.internal });
-            if (item.localId) consumedLocalIds.push(item.localId);
-            logger.debug(`[MessageQueue2] Collected isolated message with mode hash: ${targetModeHash}`);
-        } else {
-            // Collect all messages with the same mode until we hit an isolated message
-            let nextIndex = firstIndex;
-            while (nextIndex >= 0 &&
-                this.queue[nextIndex].modeHash === targetModeHash &&
-                !this.queue[nextIndex].isolate) {
-                const item = this.queue.splice(nextIndex, 1)[0];
-                sameModeMessages.push(item.message);
-                items.push({ message: item.message, localId: item.localId, internal: item.internal });
-                if (item.localId) consumedLocalIds.push(item.localId);
-                nextIndex = this.queue.findIndex(candidate => !candidate.held);
-            }
-            logger.debug(`[MessageQueue2] Collected batch of ${sameModeMessages.length} messages with mode hash: ${targetModeHash}`);
-        }
+        // Dequeue strictly ONE message per turn (never join multiple user prompts into a single turn).
+        const item = this.queue.splice(firstIndex, 1)[0];
+        sameModeMessages.push(item.message);
+        items.push({ message: item.message, localId: item.localId, internal: item.internal });
+        if (item.localId) consumedLocalIds.push(item.localId);
+        logger.debug(`[MessageQueue2] Collected single turn message with mode hash: ${targetModeHash}`);
 
         // Join all messages with newlines
         const combinedMessage = sameModeMessages.join('\n');

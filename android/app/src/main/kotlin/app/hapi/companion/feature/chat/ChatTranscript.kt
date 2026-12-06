@@ -322,7 +322,7 @@ internal fun ChatTranscript(
                         )
                     }
                     Text(
-                        text = if (hasPendingApproval) "✳ 直达待审批" else "↓ ${stringResource(R.string.chat_back_to_latest)}",
+                        text = if (hasPendingApproval) "直达待审批" else stringResource(R.string.chat_back_to_latest),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (hasPendingApproval) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     )

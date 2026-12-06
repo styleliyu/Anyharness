@@ -87,32 +87,6 @@ internal fun CompactChatComposer(
     val showAbort = !hasContent && state.canSteer
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        if (quickPrompts.isNotEmpty() && onSendQuickPrompt != null && state.text.isEmpty() && slashSuggestions.isEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                quickPrompts.forEach { phrase ->
-                    Surface(
-                        onClick = { onSendQuickPrompt(phrase) },
-                        shape = RoundedCornerShape(50),
-                        color = Color(0xFF282521),
-                        border = BorderStroke(0.5.dp, IslandInputBorder),
-                    ) {
-                        Text(
-                            text = phrase,
-                            color = IslandInputInk.copy(alpha = 0.9f),
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-        }
         if (slashSuggestions.isNotEmpty()) {
             Row(
                 modifier = Modifier

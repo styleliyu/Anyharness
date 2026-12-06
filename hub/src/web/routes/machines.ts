@@ -588,27 +588,8 @@ export function createMachinesRoutes(
         }
     })
 
-    app.get('/machines/:id/cursor-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) {
-            return machine
-        }
-
-        try {
-            const result = await engine.listCursorModelsForMachine(machineId)
-            return c.json(result)
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Cursor models'
-            }, 500)
-        }
+    app.get('/machines/:id/cursor-models', (c) => {
+        return c.json({ success: false, error: 'Cursor is no longer supported' }, 404)
     })
 
     app.post('/machines/:id/restart-runner', async (c) => {

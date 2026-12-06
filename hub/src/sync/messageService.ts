@@ -984,7 +984,7 @@ export class MessageService {
             deliveryMode?: MessageDeliveryMode
         },
         onAccepted?: (sessionId: string) => void
-    ): Promise<{ actualSessionId: string; createdAt: number; deduplicated: boolean }> {
+    ): Promise<{ actualSessionId: string; messageId: string; localId: string | null; createdAt: number; deduplicated: boolean }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
         // upload directory which `cleanupUploadDir` purges on session end; a
@@ -999,6 +999,18 @@ export class MessageService {
 
         const sentFrom = payload.sentFrom ?? 'webapp'
         const original = payload.localId ? this.store.messages.lookupQueuedMessage(sessionId, payload.localId) : null
+        // Wait briefly for freshly spawned DSH/controlled-queue sessions to finish control reconcile (#31).
+        if (!original || original.status === 'absent') {
+            const settleDeadline = Date.now() + 2_500
+            while (Date.now() < settleDeadline) {
+                const s = this.store.sessions.getSession(sessionId)
+                const m = s?.metadata as Metadata | null
+                const gated = this.queueGated(sessionId)
+                const dshUnconfirmed = m?.flavor === 'dsh' && (m.runtimeConfiguration?.status !== 'applied' || !m.dshDesiredConfiguration)
+                if (!gated && !dshUnconfirmed) break
+                await new Promise((resolve) => setTimeout(resolve, 75))
+            }
+        }
         if (this.queueGated(sessionId) && (!original || original.status === 'absent')) {
             throw new QueueControlError('control_unsettled', this.store.sessions.getSession(sessionId)?.queueControl)
         }
@@ -1057,7 +1069,7 @@ export class MessageService {
         if (!inserted.inserted) {
             // Strict idempotent retry on matching (sessionId, localId): never
             // re-enqueue or re-dispatch the same prompt to the CLI agent twice.
-            return { actualSessionId, createdAt: msg.createdAt, deduplicated: true }
+            return { actualSessionId, messageId: msg.id, localId: msg.localId, createdAt: msg.createdAt, deduplicated: true }
         }
         const cliContent = msg.content
         const shouldEmitToCli = msg.deliveryState !== 'indeterminate' && this.canDeliver(actualSessionId, msg)
@@ -1108,7 +1120,7 @@ export class MessageService {
                 ...(msg.deliveryPending ? { deliveryPending: true as const } : {})
             }
         })
-        return { actualSessionId, createdAt: msg.createdAt, deduplicated: false }
+        return { actualSessionId, messageId: msg.id, localId: msg.localId, createdAt: msg.createdAt, deduplicated: false }
     }
 
     /**

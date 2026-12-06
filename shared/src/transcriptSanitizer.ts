@@ -5,6 +5,9 @@ const HAPI_BLOB_MENTION_RE = /@(?:[a-zA-Z]:[\\/]|\/)[^\s"'<>]*?(?:temp[\\/])?hap
 
 const DSH_RUNTIME_CONTEXT_PREFIX_RE = /^Current runtime context\.\s*This snapshot supersedes\b/i
 const DSH_INJECTED_BLOCK_RE = /<(system-reminder|available_skills|runtime-context|environment_context)>[\s\S]*?<\/\1>/gi
+const CODEX_MEM_CITATION_BLOCK_RE = /<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi
+const CODEX_MEM_CITATION_ORPHAN_RE = /<\/?(?:oai-mem-citation|citation_entries|entry|rollout_ids|id)>/gi
+const TEMP_BLOB_TITLE_RE = /^@(?:[a-zA-Z]:[\\/]|\/)[^\r\n]*?(?:AppData[\\/]Local[\\/]Temp|temp[\\/]hapi-blobs|hapi-blobs)/i
 
 function basenameOfPath(rawPath: string): string {
     const cleaned = rawPath.replace(/^@/, '').replace(/[\\/]+$/, '')
@@ -85,4 +88,32 @@ export function sanitizeDshUserText(raw: string): string {
         .replace(DSH_INJECTED_BLOCK_RE, '')
         .replace(/\n{3,}/g, '\n\n')
         .trim()
+}
+
+/**
+ * Strips Codex internal memory-citation XML blocks (`<oai-mem-citation>...</oai-mem-citation>`)
+ * from assistant prose so raw internal tags never leak into mobile chat bubbles.
+ */
+export function sanitizeCodexAssistantText(raw: string): string {
+    if (!raw || typeof raw !== 'string') return ''
+    return raw
+        .replace(CODEX_MEM_CITATION_BLOCK_RE, '')
+        .replace(CODEX_MEM_CITATION_ORPHAN_RE, '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+}
+
+/**
+ * Normalizes a session title candidate by discarding dirty literal values
+ * (`"undefined"`, `"null"`, raw `@C:\...\Temp\...` upload paths, whitespace-only strings).
+ */
+export function sanitizeSessionTitle(raw: string | null | undefined): string | null {
+    if (typeof raw !== 'string') return null
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    const lower = trimmed.toLowerCase()
+    if (lower === 'undefined' || lower === 'null' || lower === '[object object]') return null
+    if (TEMP_BLOB_TITLE_RE.test(trimmed)) return null
+    return trimmed
 }

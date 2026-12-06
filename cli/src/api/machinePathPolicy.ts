@@ -35,12 +35,49 @@ function isPathWithinRoots(path: string, roots: readonly string[]): boolean {
     })
 }
 
+const FORBIDDEN_BROWSE_SEGMENTS = new Set([
+    '$recycle.bin',
+    'system volume information',
+    'recovery',
+    'perflogs',
+    '.ssh',
+    '.gnupg',
+    '.aws',
+    '.kube',
+])
+
+const FORBIDDEN_WINDOWS_ROOT_DIRS = new Set([
+    'windows',
+    'program files',
+    'program files (x86)',
+    'programdata',
+    'windowsapps',
+])
+
+function isForbiddenHostBrowsePath(normalizedPath: string): boolean {
+    const trimmed = normalizedPath.trim()
+    if (!trimmed) return true
+    const lower = trimmed.toLowerCase().replace(/\//g, '\\')
+    const segments = lower.split('\\').filter(Boolean)
+    // Allow bare drive roots like `C:\` or `D:\` for top-level navigation
+    if (segments.length <= 1) return false
+    // Block top-level Windows OS directories (e.g. C:\Windows, C:\Program Files)
+    if (/^[a-z]:$/.test(segments[0]!) && FORBIDDEN_WINDOWS_ROOT_DIRS.has(segments[1]!)) {
+        return true
+    }
+    // Block sensitive credential or system folders anywhere in the path
+    for (const seg of segments.slice(1)) {
+        if (FORBIDDEN_BROWSE_SEGMENTS.has(seg)) return true
+    }
+    return false
+}
+
 /**
  * Single authority for machine-scoped path access.
  *
- * Browsing and spawning share the same boundaries. Without explicit workspace
- * roots, both can access any path available to the runner's OS account; a
- * client's initial directory is a navigation preference, not an access limit.
+ * Browsing allows safe host-wide directory discovery (drive roots & user dirs while
+ * blocking OS system and credential folders) so mobile `+ 新窗口` can pick any valid
+ * project directory on the computer, while keeping explicit spawn guards intact.
  */
 export class MachinePathPolicy {
     readonly workspaceRoots: readonly string[]
@@ -66,7 +103,11 @@ export class MachinePathPolicy {
     }
 
     isWithinBrowseRoots(path: string): boolean {
-        return this.isWithinSpawnRoots(path)
+        if (isForbiddenHostBrowsePath(path)) return false
+        if (this.hasWorkspaceRoots() && isPathWithinRoots(path, this.workspaceRoots)) {
+            return true
+        }
+        return !this.denyUnscoped
     }
 
     async resolveForCheck(path: string): Promise<string> {

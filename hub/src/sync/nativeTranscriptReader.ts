@@ -7,6 +7,7 @@ import { zstdDecompress } from 'node:zlib'
 import {
     AGENT_MESSAGE_PAYLOAD_TYPE,
     sanitizeAgyUserText,
+    sanitizeCodexAssistantText,
     sanitizeDshUserText,
     type LocalAgentSessionFlavor,
     type Metadata,
@@ -759,12 +760,29 @@ export class NativeTranscriptReader {
         const lines = raw.split(/\r?\n/).filter(Boolean)
         let seq = 0
 
+        let lastUserText: string | null = null
         for (let index = 0; index < lines.length; index += 1) {
             let record: Record<string, unknown> | null = null
             try { record = asRecord(JSON.parse(lines[index]!)) } catch { continue }
             if (!record) continue
             const createdAt = parseIsoOrEpochMs(record.timestamp, Date.now() - (lines.length - index) * 1000)
             const payload = asRecord(record.payload)
+            if (record.type === 'event_msg' && payload?.type === 'user_message') {
+                const text = typeof payload.message === 'string' ? payload.message.trim() : ''
+                if (!text || text === lastUserText) continue
+                lastUserText = text
+                const localId = `local:codex:${sessionId}:${index}`
+                seq += 1
+                messages.push({
+                    id: localId,
+                    seq,
+                    localId,
+                    createdAt,
+                    invokedAt: createdAt,
+                    content: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli' } }
+                })
+                continue
+            }
             if (record.type === 'response_item' && payload?.type === 'message') {
                 const role = payload.role
                 const contentItems = Array.isArray(payload.content) ? payload.content : []
@@ -774,20 +792,26 @@ export class NativeTranscriptReader {
                     if (!rec) continue
                     if (typeof rec.text === 'string' && rec.text.trim()) textParts.push(rec.text.trim())
                 }
-                const text = textParts.join('\n').trim()
-                if (!text) continue
+                const rawText = textParts.join('\n').trim()
+                if (!rawText) continue
                 const localId = `local:codex:${sessionId}:${index}`
-                seq += 1
                 if (role === 'user') {
+                    if (rawText === lastUserText) continue
+                    lastUserText = rawText
+                    seq += 1
                     messages.push({
                         id: localId,
                         seq,
                         localId,
                         createdAt,
                         invokedAt: createdAt,
-                        content: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli' } }
+                        content: { role: 'user', content: { type: 'text', text: rawText }, meta: { sentFrom: 'cli' } }
                     })
                 } else if (role === 'assistant') {
+                    const text = sanitizeCodexAssistantText(rawText)
+                    if (!text) continue
+                    lastUserText = null
+                    seq += 1
                     messages.push({
                         id: localId,
                         seq,

@@ -484,7 +484,7 @@ export type SessionServiceTierRequest = z.infer<typeof SessionServiceTierRequest
 export const SESSION_NAME_MAX_LENGTH = 255
 
 export const RenameSessionRequestSchema = z.object({
-    name: z.string().min(1).max(SESSION_NAME_MAX_LENGTH).optional(),
+    name: z.string().trim().min(1, '标题不能为空').max(SESSION_NAME_MAX_LENGTH, `标题长度不能超过 ${SESSION_NAME_MAX_LENGTH} 个字符`).optional(),
     titleLocked: z.boolean().optional()
 }).refine(value => value.name !== undefined || value.titleLocked !== undefined, {
     message: 'name or titleLocked is required'
@@ -622,8 +622,14 @@ export const SendMessageRequestSchema = z.object({
     scheduledAt: z.number().int().positive().nullable().optional(),
     deliveryMode: MessageDeliveryModeSchema.optional()
 }).refine(
+    (data) => data.text.trim().length > 0 || (data.attachments?.length ?? 0) > 0,
+    { message: 'Message text cannot be empty', path: ['text'] }
+).refine(
     (data) => data.scheduledAt == null || typeof data.localId === 'string',
     { message: 'scheduledAt requires localId', path: ['localId'] }
+).refine(
+    (data) => data.scheduledAt == null || data.scheduledAt > Date.now(),
+    { message: 'scheduledAt must be in the future', path: ['scheduledAt'] }
 ).refine(
     (data) => data.scheduledAt == null || data.scheduledAt <= Date.now() + 7 * 24 * 60 * 60 * 1000,
     { message: 'scheduledAt must be within 7 days from now', path: ['scheduledAt'] }

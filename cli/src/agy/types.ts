@@ -1,14 +1,10 @@
-import type { AgyExecutionMode, AgyPermissionMode } from '@hapi/protocol/types';
+import type { AgyExecutionMode, AgyPermissionMode, AttachmentMetadata } from '@hapi/protocol/types';
 import type { SessionEffort, SessionModel } from '@/api/types';
 
 export type PermissionMode = AgyPermissionMode;
 
 /**
- * Per-batch launch config captured at enqueue time. MessageQueue2 batches
- * messages by mode hash, so a prompt queued while the session runs on model A
- * must keep using A even if the user switches the session to B before
- * dequeue — otherwise the queued prompt silently runs on a different model
- * (and two prompts around the switch could be merged into one B turn).
+ * Per-turn launch config captured at enqueue time.
  */
 export interface AgyMode {
     permissionMode: PermissionMode;
@@ -16,4 +12,6 @@ export interface AgyMode {
     effort?: SessionEffort;
     executionMode?: AgyExecutionMode;
     sandbox?: boolean;
+    /** Raw uploaded attachments preserved for native CDP file-input mounting (not turned into @path text). */
+    attachments?: readonly AttachmentMetadata[];
 }

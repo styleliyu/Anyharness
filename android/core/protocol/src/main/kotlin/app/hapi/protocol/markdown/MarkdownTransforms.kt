@@ -281,7 +281,7 @@ object MarkdownTransforms {
      * 2. bare `name.ext`, optional `:line(:col)` suffix.
      */
     private val PATH_PATTERN = Regex(
-        """(?:[A-Za-z]:[\\/]|\./|[A-Za-z0-9_.-]+/)[^\s`"'<>]*?\.(?:[A-Za-z0-9]{1,12}|lock)(?::\d+(?::\d+)?)?|(?:[A-Za-z0-9_.-]+\.(?:[A-Za-z0-9]{1,12}|lock))(?::\d+(?::\d+)?)?"""
+        """(?:[A-Za-z]:[\\/]|\./|[A-Za-z0-9_.-]+/)[^\s`"'<>\u3000-\u303F\uFF00-\uFFEF]*?\.(?:[A-Za-z0-9]{1,12}|lock)(?::\d+(?::\d+)?)?|(?:[A-Za-z0-9_.-]+\.(?:[A-Za-z0-9]{1,12}|lock))(?::\d+(?::\d+)?)?"""
     )
 
     private val LINE_SUFFIX = Regex(""":(\d+)(?::(\d+))?$""")

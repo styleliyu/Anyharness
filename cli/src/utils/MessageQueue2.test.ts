@@ -9,21 +9,28 @@ describe('MessageQueue2', () => {
         expect(queue.isClosed()).toBe(false);
     });
 
-    it('should push and retrieve messages with same mode', async () => {
+    it('should push and retrieve messages strictly one per turn in FIFO order', async () => {
         const queue = new MessageQueue2<string>(mode => mode);
         
         queue.push('message1', 'local');
         queue.push('message2', 'local');
         queue.push('message3', 'local');
         
-        const result = await queue.waitForMessagesAndGetAsString();
-        expect(result).not.toBeNull();
-        expect(result?.message).toBe('message1\nmessage2\nmessage3');
-        expect(result?.mode).toBe('local');
+        const r1 = await queue.waitForMessagesAndGetAsString();
+        expect(r1?.message).toBe('message1');
+        expect(r1?.mode).toBe('local');
+        expect(queue.size()).toBe(2);
+
+        const r2 = await queue.waitForMessagesAndGetAsString();
+        expect(r2?.message).toBe('message2');
+        expect(queue.size()).toBe(1);
+
+        const r3 = await queue.waitForMessagesAndGetAsString();
+        expect(r3?.message).toBe('message3');
         expect(queue.size()).toBe(0);
     });
 
-    it('should return only messages with same mode and keep others', async () => {
+    it('should dequeue messages one by one preserving mode per message', async () => {
         const queue = new MessageQueue2<string>(mode => mode);
         
         queue.push('local1', 'local');
@@ -31,18 +38,24 @@ describe('MessageQueue2', () => {
         queue.push('remote1', 'remote');
         queue.push('remote2', 'remote');
         
-        // First call should return local messages
         const result1 = await queue.waitForMessagesAndGetAsString();
-        expect(result1).not.toBeNull();
-        expect(result1?.message).toBe('local1\nlocal2');
+        expect(result1?.message).toBe('local1');
         expect(result1?.mode).toBe('local');
-        expect(queue.size()).toBe(2); // remote messages still in queue
-        
-        // Second call should return remote messages
+        expect(queue.size()).toBe(3);
+
         const result2 = await queue.waitForMessagesAndGetAsString();
-        expect(result2).not.toBeNull();
-        expect(result2?.message).toBe('remote1\nremote2');
-        expect(result2?.mode).toBe('remote');
+        expect(result2?.message).toBe('local2');
+        expect(result2?.mode).toBe('local');
+        expect(queue.size()).toBe(2);
+        
+        const result3 = await queue.waitForMessagesAndGetAsString();
+        expect(result3?.message).toBe('remote1');
+        expect(result3?.mode).toBe('remote');
+        expect(queue.size()).toBe(1);
+
+        const result4 = await queue.waitForMessagesAndGetAsString();
+        expect(result4?.message).toBe('remote2');
+        expect(result4?.mode).toBe('remote');
         expect(queue.size()).toBe(0);
     });
 
@@ -60,17 +73,17 @@ describe('MessageQueue2', () => {
         queue.push('message2', { type: 'local' });
         queue.push('message3', { type: 'local', context: 'test' });
         
-        // First batch - same mode hash
         const result1 = await queue.waitForMessagesAndGetAsString();
-        expect(result1).not.toBeNull();
-        expect(result1?.message).toBe('message1\nmessage2');
+        expect(result1?.message).toBe('message1');
         expect(result1?.mode).toEqual({ type: 'local' });
-        
-        // Second batch - different context
+
         const result2 = await queue.waitForMessagesAndGetAsString();
-        expect(result2).not.toBeNull();
-        expect(result2?.message).toBe('message3');
-        expect(result2?.mode).toEqual({ type: 'local', context: 'test' });
+        expect(result2?.message).toBe('message2');
+        expect(result2?.mode).toEqual({ type: 'local' });
+        
+        const result3 = await queue.waitForMessagesAndGetAsString();
+        expect(result3?.message).toBe('message3');
+        expect(result3?.mode).toEqual({ type: 'local', context: 'test' });
     });
 
     it('should wait for messages when queue is empty', async () => {
@@ -87,8 +100,11 @@ describe('MessageQueue2', () => {
         
         const result = await waitPromise;
         expect(result).not.toBeNull();
-        expect(result?.message).toBe('delayed1\ndelayed2');
+        expect(result?.message).toBe('delayed1');
         expect(result?.mode).toBe('local');
+
+        const result2 = await queue.waitForMessagesAndGetAsString();
+        expect(result2?.message).toBe('delayed2');
     });
 
     it('should return null when waiting and queue closes', async () => {
@@ -169,15 +185,18 @@ describe('MessageQueue2', () => {
         expect(result2?.message).toBe('cycle2');
         expect(result2?.mode).toBe('mode2');
         
-        // Third cycle
+        // Third cycle (strict 1 message per turn)
         queue.push('cycle3-1', 'mode3');
         queue.push('cycle3-2', 'mode3');
         const result3 = await queue.waitForMessagesAndGetAsString();
-        expect(result3?.message).toBe('cycle3-1\ncycle3-2');
+        expect(result3?.message).toBe('cycle3-1');
         expect(result3?.mode).toBe('mode3');
+        const result4 = await queue.waitForMessagesAndGetAsString();
+        expect(result4?.message).toBe('cycle3-2');
+        expect(result4?.mode).toBe('mode3');
     });
 
-    it('should batch messages with enhanced mode hashing', async () => {
+    it('should preserve enhanced mode hashing per individual message', async () => {
         
         interface EnhancedMode {
             permissionMode: string;
@@ -193,7 +212,7 @@ describe('MessageQueue2', () => {
         
         // Push messages with different enhanced mode combinations
         queue.push('message1', { permissionMode: 'default', model: 'sonnet' });
-        queue.push('message2', { permissionMode: 'default', model: 'sonnet' }); // Same as message1
+        queue.push('message2', { permissionMode: 'default', model: 'sonnet' }); // Same as message1, still separate turn
         queue.push('message3', { permissionMode: 'default', model: 'haiku' }); // Different model
         queue.push('message4', { permissionMode: 'default', fallbackModel: 'opus' }); // Different fallback model
         queue.push('message5', { permissionMode: 'default', customSystemPrompt: 'You are a helpful assistant' }); // Different system prompt
@@ -201,12 +220,15 @@ describe('MessageQueue2', () => {
         queue.push('message7', { permissionMode: 'default', allowedTools: ['Read', 'Write'] }); // Different allowed tools
         queue.push('message8', { permissionMode: 'default', disallowedTools: ['Bash'] }); // Different disallowed tools
         
-        // First batch - same permission mode and model
         const result1 = await queue.waitForMessagesAndGetAsString();
-        expect(result1).not.toBeNull();
-        expect(result1?.message).toBe('message1\nmessage2');
+        expect(result1?.message).toBe('message1');
         expect(result1?.mode).toEqual({ permissionMode: 'default', model: 'sonnet' });
-        expect(queue.size()).toBe(6); // remaining messages in queue
+        expect(queue.size()).toBe(7);
+
+        const result1b = await queue.waitForMessagesAndGetAsString();
+        expect(result1b?.message).toBe('message2');
+        expect(result1b?.mode).toEqual({ permissionMode: 'default', model: 'sonnet' });
+        expect(queue.size()).toBe(6);
         
         // Second batch - same permission mode, different model
         const result2 = await queue.waitForMessagesAndGetAsString();
@@ -347,24 +369,22 @@ describe('MessageQueue2', () => {
         expect(result?.message).toBe('immediate');
     });
 
-    it('should batch messages pushed with pushImmediate normally', async () => {
+    it('should dequeue messages pushed with pushImmediate one per turn in FIFO order', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
         
-        // Add some regular messages
         queue.push('message1', { type: 'A' });
         queue.push('message2', { type: 'A' });
-        
-        // Add an immediate message (does not clear or isolate)
         queue.pushImmediate('immediate', { type: 'A' });
-        
-        // Add more messages after
         queue.push('message3', { type: 'A' });
         queue.push('message4', { type: 'A' });
         
-        // All messages should be batched together since they have the same mode
-        const batch1 = await queue.waitForMessagesAndGetAsString();
-        expect(batch1?.message).toBe('message1\nmessage2\nimmediate\nmessage3\nmessage4');
-        expect(batch1?.mode.type).toBe('A');
+        const collected: string[] = [];
+        while (queue.size() > 0) {
+            const item = await queue.waitForMessagesAndGetAsString();
+            expect(item?.mode.type).toBe('A');
+            collected.push(item!.message);
+        }
+        expect(collected).toEqual(['message1', 'message2', 'immediate', 'message3', 'message4']);
     });
 
     it('should preserve pending messages when pushIsolated is used', async () => {
@@ -378,8 +398,12 @@ describe('MessageQueue2', () => {
         queue.push('message3', { type: 'A' });
 
         const batch1 = await queue.waitForMessagesAndGetAsString();
-        expect(batch1?.message).toBe('message1\nmessage2');
+        expect(batch1?.message).toBe('message1');
         expect(batch1?.isolate).toBe(false);
+
+        const batch1b = await queue.waitForMessagesAndGetAsString();
+        expect(batch1b?.message).toBe('message2');
+        expect(batch1b?.isolate).toBe(false);
 
         const batch2 = await queue.waitForMessagesAndGetAsString();
         expect(batch2?.message).toBe('isolated');
@@ -392,63 +416,47 @@ describe('MessageQueue2', () => {
     it('should isolate messages pushed with pushIsolateAndClear', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
         
-        // Add some regular messages
         queue.push('message1', { type: 'A' });
         queue.push('message2', { type: 'A' });
-        
-        // Add an isolated message that clears the queue
         queue.pushIsolateAndClear('isolated', { type: 'A' });
-        
-        // Add more messages after
         queue.push('message3', { type: 'A' });
         queue.push('message4', { type: 'A' });
         
-        // First batch should only contain the isolated message
         const batch1 = await queue.waitForMessagesAndGetAsString();
         expect(batch1?.message).toBe('isolated');
         expect(batch1?.mode.type).toBe('A');
         
-        // Second batch should contain the messages added after
         const batch2 = await queue.waitForMessagesAndGetAsString();
-        expect(batch2?.message).toBe('message3\nmessage4');
+        expect(batch2?.message).toBe('message3');
         expect(batch2?.mode.type).toBe('A');
+
+        const batch3 = await queue.waitForMessagesAndGetAsString();
+        expect(batch3?.message).toBe('message4');
+        expect(batch3?.mode.type).toBe('A');
     });
 
-    it('should stop batching when hitting isolated message', async () => {
+    it('should preserve isolate flag on isolated message', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
         
-        // Add regular messages
         queue.push('message1', { type: 'A' });
         queue.push('message2', { type: 'A' });
-        
-        // Manually add an isolated message without clearing (simulating edge case)
         queue.queue.push({
             message: 'isolated',
             mode: { type: 'A' },
             modeHash: 'A',
             isolate: true
         });
-        
-        // Add more regular messages
         queue.push('message3', { type: 'A' });
         
-        // First batch should contain regular messages until the isolated one
-        const batch1 = await queue.waitForMessagesAndGetAsString();
-        expect(batch1?.message).toBe('message1\nmessage2');
-        expect(batch1?.mode.type).toBe('A');
-        
-        // Second batch should only contain the isolated message
-        const batch2 = await queue.waitForMessagesAndGetAsString();
-        expect(batch2?.message).toBe('isolated');
-        expect(batch2?.mode.type).toBe('A');
-        
-        // Third batch should contain messages after the isolated one
-        const batch3 = await queue.waitForMessagesAndGetAsString();
-        expect(batch3?.message).toBe('message3');
-        expect(batch3?.mode.type).toBe('A');
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toBe('message1');
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toBe('message2');
+        const iso = await queue.waitForMessagesAndGetAsString();
+        expect(iso?.message).toBe('isolated');
+        expect(iso?.isolate).toBe(true);
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toBe('message3');
     });
 
-    it('should call onBatchConsumed with collected localIds', async () => {
+    it('should call onBatchConsumed with collected localIds one turn at a time', async () => {
         const queue = new MessageQueue2<string>(mode => mode);
         const received: string[][] = [];
         queue.onBatchConsumed = (localIds) => { received.push(localIds); };
@@ -457,12 +465,15 @@ describe('MessageQueue2', () => {
         queue.push('message2', 'local', 'id2');
 
         await queue.waitForMessagesAndGetAsString();
-        expect(received).toEqual([['id1', 'id2']]);
+        expect(received).toEqual([['id1']]);
+
+        await queue.waitForMessagesAndGetAsString();
+        expect(received).toEqual([['id1'], ['id2']]);
 
         // Push more with a different mode and consume again
         queue.push('message3', 'remote', 'id3');
         await queue.waitForMessagesAndGetAsString();
-        expect(received).toEqual([['id1', 'id2'], ['id3']]);
+        expect(received).toEqual([['id1'], ['id2'], ['id3']]);
     });
 
     it('should report localIds batch-by-batch when modes differ', async () => {
@@ -673,16 +684,16 @@ describe('MessageQueue2', () => {
     it('should differentiate between pushImmediate and pushIsolateAndClear behavior', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
         
-        // Test pushImmediate behavior - does NOT clear queue
+        // Test pushImmediate behavior - does NOT clear queue, dequeues one per turn
         queue.push('before1', { type: 'A' });
         queue.push('before2', { type: 'A' });
         queue.pushImmediate('immediate', { type: 'A' });
         queue.push('after', { type: 'A' });
         
-        // All should be batched together
-        const batch1 = await queue.waitForMessagesAndGetAsString();
-        expect(batch1?.message).toBe('before1\nbefore2\nimmediate\nafter');
-        expect(batch1?.mode.type).toBe('A');
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toBe('before1');
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toBe('before2');
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toBe('immediate');
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toBe('after');
         
         // Test pushIsolateAndClear behavior - DOES clear queue and isolate
         queue.push('will-be-cleared1', { type: 'B' });

@@ -1,6 +1,14 @@
 const http = require('node:http');
 const { isPrivateIpv4 } = require('../network/lan-ingress.cjs');
 
+// Shared keep-alive pool for loopback/LAN requests to eliminate TIME_WAIT storms (#28).
+const sharedDirectAgent = new http.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 15_000,
+    maxSockets: 6,
+    maxFreeSockets: 4
+});
+
 function isLoopbackHost(hostname) {
     const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
     return host === '127.0.0.1' || host === 'localhost' || host === '::1';
@@ -40,7 +48,7 @@ function directHttpFetch(url, options = {}) {
             path: `${parsed.pathname}${parsed.search}`,
             method: options.method || 'GET',
             headers,
-            agent: false
+            agent: sharedDirectAgent
         }, res => {
             const chunks = [];
             res.on('data', chunk => chunks.push(chunk));
