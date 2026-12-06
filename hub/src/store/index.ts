@@ -39,7 +39,7 @@ export { UserStore } from './userStore'
 export { TurnStore } from './turnStore'
 export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 
-const SCHEMA_VERSION: number = 39
+const SCHEMA_VERSION: number = 40
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -54,7 +54,8 @@ const REQUIRED_TABLES = [
     'session_turns',
     'harness_projects',
     'access_devices',
-    'pairing_grants'
+    'pairing_grants',
+    'deleted_local_sessions'
 ] as const
 
 export class Store {
@@ -363,6 +364,7 @@ export class Store {
             36: () => ensureAccessDeviceColumns(this.db),
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
+            39: () => this.migrateFromV39ToV40(),
         })
 
         if (currentVersion === 0) {
@@ -408,6 +410,7 @@ export class Store {
             ensureAccessDeviceColumns(this.db)
             this.migrateFromV37ToV38()
             this.migrateFromV38ToV39()
+            this.migrateFromV39ToV40()
             this.setUserVersion(SCHEMA_VERSION)
             return
         }
@@ -610,6 +613,7 @@ export class Store {
         createMessageContentSearchTable(this.db)
         createHarnessSchema(this.db)
         createAccessDeviceSchema(this.db)
+        this.createDeletedLocalSessionsSchema()
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1210,6 +1214,27 @@ export class Store {
                 DROP TABLE IF EXISTS usage_events;
                 DROP TABLE IF EXISTS usage_scan_state;
             `)
+        })()
+    }
+
+    private createDeletedLocalSessionsSchema(): void {
+        this.db.exec(`
+            CREATE TABLE IF NOT EXISTS deleted_local_sessions (
+                namespace TEXT NOT NULL,
+                flavor TEXT NOT NULL,
+                native_session_id TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL,
+                native_modified_at INTEGER NOT NULL,
+                last_user_message_hash TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (namespace, flavor, native_session_id)
+            );
+        `)
+    }
+
+    /** v39→v40: add namespace-scoped deleted_local_sessions tombstone table (FR-2.3). */
+    private migrateFromV39ToV40(): void {
+        this.db.transaction(() => {
+            this.createDeletedLocalSessionsSchema()
         })()
     }
 

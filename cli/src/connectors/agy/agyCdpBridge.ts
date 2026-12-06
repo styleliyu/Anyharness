@@ -93,6 +93,8 @@ export class AgyCdpBridge {
     private readonly onLiveStreamEvent?: (event: ConnectorRealtimeEvent) => void
     private boundSessionId: string | null = null
     private unsubscribeTransport: (() => void) | null = null
+    private observerMounted = false
+    private observedConversationId: string | null = null
 
     constructor(options: AgyCdpBridgeOptions = {}) {
         this.port = resolveConfiguredAgyCdpPort(options.port)
@@ -159,6 +161,7 @@ export class AgyCdpBridge {
         sessionId: string
         timeoutMs?: number
         startObserver?: boolean
+        allowDeferredObserver?: boolean
     }): Promise<AgyBridgeConnectResult> {
         const discovery = await this.transport.connect(options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS)
         if (!discovery.ok) {
@@ -173,18 +176,34 @@ export class AgyCdpBridge {
         }
 
         this.bindSession(options.sessionId)
+        this.observerMounted = false
+        this.observedConversationId = null
         if (options.startObserver !== false) {
             try {
                 await this.transport.startStreamObserver()
+                this.observerMounted = true
+                try {
+                    const active = await this.transport.readActiveConversation()
+                    this.observedConversationId = active?.conversationId ?? null
+                } catch { /* best-effort snapshot */ }
             } catch (error) {
-                await this.disconnect()
-                return {
-                    mode: 'stream-json-cli',
-                    bridgeChannel: 'cli-headless',
-                    fallbackUsed: true,
-                    capabilities: this.getCapabilities('stream-json-cli'),
-                    discovery,
-                    reason: error instanceof Error ? error.message : String(error),
+                if (
+                    options.allowDeferredObserver
+                    && isBridgeUiMismatchError(error)
+                    && error.details.mismatchKind === 'observer_root_missing'
+                ) {
+                    // Desktop is open on landing/home page; keep CDP connected and mount observer after switching to target conversation.
+                    this.observerMounted = false
+                } else {
+                    await this.disconnect()
+                    return {
+                        mode: 'stream-json-cli',
+                        bridgeChannel: 'cli-headless',
+                        fallbackUsed: true,
+                        capabilities: this.getCapabilities('stream-json-cli'),
+                        discovery,
+                        reason: error instanceof Error ? error.message : String(error),
+                    }
                 }
             }
         }
@@ -219,14 +238,18 @@ export class AgyCdpBridge {
             this.antiEcho.clearSession(this.boundSessionId)
             this.boundSessionId = null
         }
+        this.observerMounted = false
+        this.observedConversationId = null
         await this.transport.disconnect()
     }
 
     /**
      * Mobile -> Antigravity Desktop prompt injection:
-     * 1. Marks AntiEchoCache so MutationObserver seeing the new user bubble does not echo it back to mobile.
-     * 2. Verifies active desktop conversation matches target (RL-5) and injects via `Input.insertText` (RL-7).
-     * 3. Returns structured `BRIDGE_UI_MISMATCH` without blind clicking/typing on any UI/window mismatch.
+     * 1. Ensures active desktop conversation matches target (optionally safe-switching first) and
+     *    re-seeds the MutationObserver if the conversation changed so history is never replayed.
+     * 2. Marks AntiEchoCache so MutationObserver seeing the new user bubble does not echo it back to mobile.
+     * 3. Injects strictly via `Input.insertText` (RL-7) and submits.
+     * 4. Returns structured `BRIDGE_UI_MISMATCH` without blind clicking/typing on any UI/window mismatch.
      */
     async sendPromptFromMobile(params: {
         sessionId: string
@@ -252,10 +275,26 @@ export class AgyCdpBridge {
         this.antiEcho.mark(params.sessionId, fp, now)
 
         try {
+            if (params.allowSafeSwitch) {
+                const verified = await this.transport.assertActiveConversation(params.expectedConversation, {
+                    allowSafeSwitch: true,
+                })
+                const targetId = verified.conversationId ?? null
+                if (!this.observerMounted || (targetId && targetId !== this.observedConversationId)) {
+                    try {
+                        await this.transport.startStreamObserver()
+                        this.observerMounted = true
+                        this.observedConversationId = targetId
+                    } catch {
+                        // Best-effort observer re-mount; prompt injection still verifies composer/active conversation.
+                    }
+                }
+            }
+
             await this.transport.injectPrompt({
                 text: params.text,
                 expectedConversation: params.expectedConversation,
-                allowSafeSwitch: params.allowSafeSwitch ?? false,
+                allowSafeSwitch: false,
                 submitMode: params.submitMode,
             })
             return { delivered: true }
@@ -274,6 +313,78 @@ export class AgyCdpBridge {
                 errorCode: 'CDP_DISCONNECTED',
                 message: error instanceof Error ? error.message : String(error),
                 recoverableViaCliFallback: true,
+            }
+        }
+    }
+
+    /**
+     * Mobile -> Antigravity Desktop: open a new free or project-scoped conversation via CDP,
+     * optionally inject the first message, capture `/c/<uuid>`, and mount the stream observer.
+     */
+    async createConversationFromMobile(params: {
+        sessionId: string
+        projectId?: string | null
+        prompt?: string
+        localId?: string
+        submitMode?: 'button' | 'enter'
+        waitTimeoutMs?: number
+        now?: number
+    }): Promise<{
+        ok: boolean
+        conversationId: string | null
+        errorCode?: typeof BRIDGE_UI_MISMATCH_CODE | 'CDP_DISCONNECTED'
+        mismatchKind?: BridgeUiMismatchKind
+        message?: string
+    }> {
+        if (!this.transport.isConnected) {
+            return {
+                ok: false,
+                conversationId: null,
+                errorCode: 'CDP_DISCONNECTED',
+                message: 'Antigravity 桌面直连已断开，无法在桌面新建对话。',
+            }
+        }
+        const now = params.now ?? Date.now()
+        if (params.prompt?.trim()) {
+            if (params.localId) this.antiEcho.mark(params.sessionId, params.localId, now)
+            this.antiEcho.mark(params.sessionId, this.textFingerprint(params.prompt), now)
+        }
+        try {
+            const res = await this.transport.createConversation({
+                projectId: params.projectId,
+                prompt: params.prompt,
+                submitMode: params.submitMode,
+                waitTimeoutMs: params.waitTimeoutMs,
+            })
+            if (res.conversationId) {
+                try {
+                    await this.transport.startStreamObserver()
+                    this.observerMounted = true
+                    this.observedConversationId = res.conversationId
+                } catch {
+                    // Best-effort observer mount on newly created conversation.
+                }
+            }
+            return {
+                ok: res.ok,
+                conversationId: res.conversationId,
+                message: res.reason,
+            }
+        } catch (error) {
+            if (isBridgeUiMismatchError(error)) {
+                return {
+                    ok: false,
+                    conversationId: null,
+                    errorCode: BRIDGE_UI_MISMATCH_CODE,
+                    mismatchKind: error.details.mismatchKind,
+                    message: error.message,
+                }
+            }
+            return {
+                ok: false,
+                conversationId: null,
+                errorCode: 'CDP_DISCONNECTED',
+                message: error instanceof Error ? error.message : String(error),
             }
         }
     }
@@ -393,7 +504,9 @@ export class AgyCdpBridge {
                 type: 'assistant_delta',
                 sessionId,
                 channel: 'text',
-                delta: event.delta,
+                delta: event.fullText,
+                fullText: event.fullText,
+                mode: 'replace',
                 streamId: `agy-cdp-${event.messageIndex}`,
                 timestamp: event.timestamp,
             })

@@ -5,6 +5,10 @@ import { updateSessionReadState } from './sessionReadState'
 import type { StoredSession, VersionedUpdateResult } from './types'
 import {
     deleteSession,
+    getDeletedLocalSessionTombstones,
+    upsertDeletedLocalSessionTombstone,
+    removeDeletedLocalSessionTombstone,
+    type DeletedLocalSessionTombstone,
     getOrCreateSession,
     adoptPreallocatedSession,
     getSession,
@@ -156,5 +160,17 @@ export class SessionStore {
 
     deleteSession(id: string, namespace: string): boolean {
         return deleteSession(this.db, id, namespace)
+    }
+
+    getDeletedLocalSessionTombstones(namespace: string): Map<string, DeletedLocalSessionTombstone> {
+        return getDeletedLocalSessionTombstones(this.db, namespace)
+    }
+
+    upsertDeletedLocalSessionTombstone(tombstone: DeletedLocalSessionTombstone): void {
+        upsertDeletedLocalSessionTombstone(this.db, tombstone)
+    }
+
+    removeDeletedLocalSessionTombstone(namespace: string, flavor: string, nativeSessionId: string): boolean {
+        return removeDeletedLocalSessionTombstone(this.db, namespace, flavor, nativeSessionId)
     }
 }

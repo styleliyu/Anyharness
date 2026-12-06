@@ -35,10 +35,20 @@ function spawnRemitField(body: unknown): string | null {
     return null
 }
 
+export type AgyBridgeRelaunchRequest = {
+    confirmed: boolean
+    forceHungTray?: boolean
+    port?: number
+    allowInterruptActive?: boolean
+    hasActiveAgyTurn: boolean
+}
+
 export type MachinesRoutesOptions = {
     dataDir?: string
     /** Test seam: override hub peer spawn defaults (resolved or stored partial). */
     getPeerSpawnDefaults?: () => PeerSpawnDefaults | ResolvedPeerSpawnDefaults | null | Promise<PeerSpawnDefaults | ResolvedPeerSpawnDefaults | null>
+    /** Test seam: override loopback forwarding to Desktop Manager control endpoint. */
+    relaunchAgyBridge?: (machineId: string, request: AgyBridgeRelaunchRequest) => Promise<{ status: number; body: Record<string, unknown> }>
 }
 
 async function loadPeerSpawnDefaultsForSpawn(
@@ -637,6 +647,137 @@ export function createMachinesRoutes(
 
         const result = await engine.syncLocalAgentSessionsForMachine(machineId, c.get('namespace'))
         return c.json({ ok: true, ...result })
+    })
+
+    app.post('/machines/:id/agy-bridge/relaunch', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ ok: false, error: 'Not connected', code: 'hub_not_connected' }, 503)
+        }
+
+        const machineId = c.req.param('id')
+        const machine = requireMachine(c, engine, machineId)
+        if (machine instanceof Response) {
+            return machine
+        }
+
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const confirmed = body?.confirmed === true
+        if (!confirmed) {
+            return c.json({
+                ok: false,
+                code: 'confirmation_required',
+                error: '重挂 Antigravity 调试端口需要用户显式二次确认（confirmed: true）。'
+            }, 400)
+        }
+        const forceHungTray = body?.forceHungTray === true
+        const allowInterruptActive = body?.allowInterruptActive === true
+        const rawPort = body?.port
+        let port = 9333
+        if (rawPort !== undefined && rawPort !== null) {
+            const parsedPort = typeof rawPort === 'number' ? rawPort : Number.parseInt(String(rawPort), 10)
+            if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+                return c.json({
+                    ok: false,
+                    code: 'invalid_port',
+                    error: '调试端口必须为 1024–65535 之间的整数（默认 9333）。'
+                }, 400)
+            }
+            if (parsedPort === 9222) {
+                return c.json({
+                    ok: false,
+                    code: 'invalid_port',
+                    error: '严禁使用 9222 端口（会与 Chrome / Browser Control 冲突），请使用 9333。'
+                }, 400)
+            }
+            port = parsedPort
+        }
+
+        const namespace = c.get('namespace')
+        const activeSessions = typeof engine.getSessionsByNamespace === 'function'
+            ? engine.getSessionsByNamespace(namespace)
+            : []
+        const hasActiveAgyTurn = activeSessions.some((s) => {
+            if (!s.active || !s.thinking) return false
+            const meta = s.metadata as { flavor?: string; machineId?: string; sessionOrigin?: string; bridgeTarget?: string } | null | undefined
+            if (meta?.flavor !== 'agy') return false
+            if (meta.machineId && meta.machineId !== machineId) return false
+            return meta.sessionOrigin === 'local-gui'
+                || meta.sessionOrigin === 'desktop'
+                || meta.bridgeTarget === 'antigravity-desktop'
+        })
+        if (hasActiveAgyTurn && !allowInterruptActive) {
+            return c.json({
+                ok: false,
+                code: 'agy_turn_active',
+                port,
+                error: '检测到电脑端有 Antigravity 桌面会话正在生成中，已阻止重启以免打断输出。'
+            }, 409)
+        }
+
+        if (options?.relaunchAgyBridge) {
+            const delegated = await options.relaunchAgyBridge(machineId, {
+                confirmed,
+                forceHungTray,
+                port,
+                allowInterruptActive,
+                hasActiveAgyTurn
+            })
+            return c.json(delegated.body, delegated.status as 200 | 400 | 403 | 409 | 500 | 502 | 503)
+        }
+
+        const bridgeUrl = process.env.HAPI_DESKTOP_BRIDGE_URL?.trim()
+        const managerToken = process.env.HAPI_MANAGER_TOKEN?.trim()
+        if (!bridgeUrl || !managerToken) {
+            return c.json({
+                ok: false,
+                code: 'desktop_manager_offline',
+                error: '未连接到本机 AnyHarness Desktop 控制通道，请在电脑端手动以直连模式重启 Antigravity。'
+            }, 503)
+        }
+
+        let parsedBridgeUrl: URL
+        try {
+            parsedBridgeUrl = new URL(bridgeUrl)
+            if (parsedBridgeUrl.protocol !== 'http:' || (parsedBridgeUrl.hostname !== '127.0.0.1' && parsedBridgeUrl.hostname !== 'localhost')) {
+                throw new Error('non-loopback')
+            }
+        } catch {
+            return c.json({
+                ok: false,
+                code: 'invalid_desktop_bridge_url',
+                error: 'RL-4: 桌面控制地址必须为 127.0.0.1 回环地址。'
+            }, 500)
+        }
+
+        try {
+            const upstream = await fetch(`${parsedBridgeUrl.origin}/internal/agy-bridge/relaunch`, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${managerToken}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    confirmed,
+                    forceHungTray,
+                    port,
+                    allowInterruptActive,
+                    hasActiveAgyTurn
+                }),
+                signal: AbortSignal.timeout(25_000)
+            })
+            const payload = await upstream.json().catch(() => ({
+                ok: upstream.ok,
+                error: `Desktop manager returned HTTP ${upstream.status}`
+            })) as Record<string, unknown>
+            return c.json(payload, upstream.status as 200 | 400 | 403 | 409 | 500 | 502 | 503)
+        } catch (error) {
+            return c.json({
+                ok: false,
+                code: 'desktop_manager_unreachable',
+                error: `调用本机桌面控制服务失败：${error instanceof Error ? error.message : String(error)}`
+            }, 502)
+        }
     })
 
     return app

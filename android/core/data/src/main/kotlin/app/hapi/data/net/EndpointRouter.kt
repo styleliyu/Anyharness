@@ -3,13 +3,20 @@ package app.hapi.data.net
 import app.hapi.data.auth.HubUrls
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -65,6 +72,7 @@ class EndpointRouter(
     lanUrl: String? = null,
     private val probe: suspend (origin: String, timeoutMs: Long) -> EndpointProbeResult = defaultProbe(),
     private val onRouteSwitched: ((EndpointRouteState) -> Unit)? = null,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     val primaryUrl: String = HubUrls.normalizeAllowedHubUrl(primaryUrl)
         ?: throw IllegalArgumentException("Invalid primary hub URL: $primaryUrl")
@@ -79,6 +87,8 @@ class EndpointRouter(
         if (this.primaryUrl.startsWith("http://")) EndpointChannel.LAN else EndpointChannel.PUBLIC
 
     private val activeHttpUrl = AtomicReference(primaryHttpUrl)
+    private val lastRouteChangeAtMs = AtomicLong(nowMs())
+    private val lanUpgradeJob = AtomicReference<Job?>(null)
     private val mutableState = MutableStateFlow(
         EndpointRouteState(
             canonicalHubUrl = this.primaryUrl,
@@ -159,6 +169,93 @@ class EndpointRouter(
         lanDeferred?.await() to pubDeferred.await()
     }
 
+    /**
+     * Background low-frequency backoff loop that silently probes [lanUrl] when
+     * the device is on Wi-Fi but currently stuck on [EndpointChannel.PUBLIC].
+     *
+     * Backoff steps: 30s -> 60s -> 120s. Once LAN recovers, requires [confirmHits]
+     * consecutive successful probes and at least [minDwellMs] since the last route
+     * switch to prevent edge Wi-Fi ping-pong before promoting back to LAN.
+     */
+    fun startLanUpgradeLoop(
+        scope: CoroutineScope,
+        isWifiProvider: () -> Boolean,
+        backoffScheduleMs: List<Long> = LAN_UPGRADE_BACKOFF_MS,
+        confirmHits: Int = LAN_UPGRADE_CONFIRM_HITS,
+        confirmDelayMs: Long = LAN_UPGRADE_CONFIRM_DELAY_MS,
+        minDwellMs: Long = LAN_UPGRADE_MIN_DWELL_MS,
+    ): Job {
+        val candidateLan = lanUrl
+        val candidateLanHttp = lanHttpUrl
+        val schedule = backoffScheduleMs.ifEmpty { LAN_UPGRADE_BACKOFF_MS }
+        val requiredHits = confirmHits.coerceAtLeast(1)
+        val job = scope.launch {
+            if (candidateLan == null || candidateLanHttp == null) return@launch
+            var missCount = 0
+            while (isActive) {
+                if (mutableState.value.channel != EndpointChannel.PUBLIC) {
+                    missCount = 0
+                    mutableState.first { it.channel == EndpointChannel.PUBLIC }
+                    continue
+                }
+                val waitMs = schedule[missCount.coerceAtMost(schedule.lastIndex)]
+                delay(waitMs)
+                if (mutableState.value.channel != EndpointChannel.PUBLIC) {
+                    missCount = 0
+                    continue
+                }
+                if (!isWifiProvider()) {
+                    missCount = 0
+                    continue
+                }
+                val sinceSwitch = nowMs() - lastRouteChangeAtMs.get()
+                if (sinceSwitch < minDwellMs) {
+                    delay(minDwellMs - sinceSwitch)
+                    if (mutableState.value.channel != EndpointChannel.PUBLIC || !isWifiProvider()) {
+                        missCount = 0
+                        continue
+                    }
+                }
+
+                var confirmed: EndpointProbeResult? = null
+                var allOk = true
+                for (attempt in 0 until requiredHits) {
+                    if (attempt > 0 && confirmDelayMs > 0) {
+                        delay(confirmDelayMs)
+                    }
+                    if (mutableState.value.channel != EndpointChannel.PUBLIC || !isWifiProvider()) {
+                        allOk = false
+                        break
+                    }
+                    val result = runCatching { probe(candidateLan, LAN_PROBE_TIMEOUT_MS) }
+                        .getOrElse { EndpointProbeResult(false) }
+                    if (!result.ok) {
+                        allOk = false
+                        break
+                    }
+                    confirmed = result
+                }
+
+                if (
+                    allOk &&
+                    confirmed != null &&
+                    isWifiProvider() &&
+                    mutableState.value.channel == EndpointChannel.PUBLIC &&
+                    nowMs() - lastRouteChangeAtMs.get() >= minDwellMs
+                ) {
+                    missCount = 0
+                    applyRoute(candidateLanHttp, candidateLan, EndpointChannel.LAN, confirmed.rttMs)
+                } else if (mutableState.value.channel == EndpointChannel.PUBLIC && isWifiProvider()) {
+                    missCount = (missCount + 1).coerceAtMost(schedule.lastIndex)
+                } else {
+                    missCount = 0
+                }
+            }
+        }
+        lanUpgradeJob.getAndSet(job)?.cancel()
+        return job
+    }
+
     private fun applyRoute(
         httpUrl: HttpUrl,
         origin: String,
@@ -172,8 +269,12 @@ class EndpointRouter(
             channel = channel,
             rttMs = rttMs,
         )
+        val switched = previous.scheme != httpUrl.scheme || previous.host != httpUrl.host || previous.port != httpUrl.port
+        if (switched) {
+            lastRouteChangeAtMs.set(nowMs())
+        }
         mutableState.value = nextState
-        if (previous.scheme != httpUrl.scheme || previous.host != httpUrl.host || previous.port != httpUrl.port) {
+        if (switched) {
             onRouteSwitched?.invoke(nextState)
         }
         return nextState
@@ -182,15 +283,27 @@ class EndpointRouter(
     companion object {
         const val LAN_PROBE_TIMEOUT_MS: Long = 600L
         const val PUBLIC_PROBE_TIMEOUT_MS: Long = 5_000L
+        const val LAN_UPGRADE_MIN_DWELL_MS: Long = 15_000L
+        const val LAN_UPGRADE_CONFIRM_HITS: Int = 2
+        const val LAN_UPGRADE_CONFIRM_DELAY_MS: Long = 250L
+        val LAN_UPGRADE_BACKOFF_MS: List<Long> = listOf(30_000L, 60_000L, 120_000L)
+
+        internal val sharedProbeClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .addInterceptor(CleartextLanOnlyInterceptor())
+                .build()
+        }
+
+        internal fun probeClientForTimeout(timeoutMs: Long): OkHttpClient =
+            sharedProbeClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
 
         fun defaultProbe(): suspend (String, Long) -> EndpointProbeResult = { origin, timeoutMs ->
             withContext(Dispatchers.IO) {
-                val client = OkHttpClient.Builder()
-                    .addInterceptor(CleartextLanOnlyInterceptor())
-                    .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                    .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                    .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                    .build()
+                val client = probeClientForTimeout(timeoutMs)
                 val started = System.nanoTime()
                 try {
                     val req = Request.Builder()
@@ -205,9 +318,6 @@ class EndpointRouter(
                     }
                 } catch (_: Exception) {
                     EndpointProbeResult(ok = false, rttMs = null)
-                } finally {
-                    client.dispatcher.executorService.shutdown()
-                    client.connectionPool.evictAll()
                 }
             }
         }

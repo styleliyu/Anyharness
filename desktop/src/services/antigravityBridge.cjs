@@ -1,11 +1,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { resolveFetchForUrl } = require('../health/endpoint-probe.cjs');
 
 const DEFAULT_AGY_CDP_PORT = 9333;
 const FORBIDDEN_CHROME_PORT = 9222;
 const DEFAULT_PROBE_TIMEOUT_MS = 400;
 const DEFAULT_LAUNCH_POLL_TIMEOUT_MS = 2000;
+const DEFAULT_RELAUNCH_GRACEFUL_TIMEOUT_MS = 6000;
+const DEFAULT_RELAUNCH_FORCE_TIMEOUT_MS = 3000;
+const DEFAULT_RELAUNCH_POLL_TIMEOUT_MS = 8000;
 const DEFAULT_LAUNCH_POLL_INTERVAL_MS = 250;
 
 function validateCdpPort(rawPort) {
@@ -38,10 +42,11 @@ function isElectronVersionInfo(version) {
 
 async function fetchLoopbackJson(port, endpointPath, timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, fetchImpl = fetch) {
     const url = `http://127.0.0.1:${port}${endpointPath}`;
+    const activeFetch = resolveFetchForUrl(url, fetchImpl);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        const res = await fetchImpl(url, {
+        const res = await activeFetch(url, {
             method: 'GET',
             signal: controller.signal,
             headers: { Accept: 'application/json' }
@@ -374,9 +379,222 @@ async function launchAntigravityWithBridge({
     };
 }
 
+function requestAntigravityClose({ force = false, platform = process.platform, execFileFn = execFile } = {}) {
+    return new Promise(resolve => {
+        if (platform === 'win32') {
+            const args = force
+                ? ['/F', '/T', '/IM', 'Antigravity.exe']
+                : ['/IM', 'Antigravity.exe'];
+            execFileFn(
+                'taskkill.exe',
+                args,
+                { encoding: 'utf8', timeout: 4000, windowsHide: true },
+                (error, stdout, stderr) => {
+                    resolve({ ok: !error, stdout: String(stdout || ''), stderr: String(stderr || '') });
+                }
+            );
+            return;
+        }
+        execFileFn(
+            'pkill',
+            [force ? '-KILL' : '-TERM', '-f', 'Antigravity'],
+            { encoding: 'utf8', timeout: 4000 },
+            (error, stdout, stderr) => {
+                resolve({ ok: !error, stdout: String(stdout || ''), stderr: String(stderr || '') });
+            }
+        );
+    });
+}
+
+async function waitForAntigravityExit({
+    timeoutMs,
+    pollIntervalMs = DEFAULT_LAUNCH_POLL_INTERVAL_MS,
+    platform = process.platform,
+    execFileFn = execFile,
+    sleepFn = defaultSleep
+}) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() <= deadline) {
+        const running = await isAntigravityProcessRunning({ platform, execFileFn });
+        if (!running) return true;
+        if (Date.now() + pollIntervalMs > deadline) break;
+        await sleepFn(pollIntervalMs);
+    }
+    return !(await isAntigravityProcessRunning({ platform, execFileFn }));
+}
+
+/**
+ * RL-4 / FR-1.3: Guarded remote/manual Antigravity 9333 bridge relaunch.
+ * - Requires explicit user confirmation (`confirmed === true`).
+ * - Respects desktop `allowRemoteAgyBridgeRelaunch` toggle (`allowRemote`).
+ * - Strictly forbids port 9222.
+ * - Blocks relaunch when an AGY desktop turn is actively generating unless `allowInterruptActive`.
+ * - Always attempts graceful close (`taskkill /IM Antigravity.exe` without `/F`) first for up to 6s.
+ * - Only runs forced `/F /T` cleanup when the user explicitly confirms `forceHungTray === true`.
+ */
+async function relaunchAntigravityWithBridge({
+    port = DEFAULT_AGY_CDP_PORT,
+    forceHungTray = false,
+    confirmed = false,
+    allowRemote = true,
+    hasActiveAgyTurn = false,
+    allowInterruptActive = false,
+    disableBackgroundThrottle = true,
+    directory = '',
+    controller = null,
+    spawnFn,
+    execFileFn = execFile,
+    fetchImpl = fetch,
+    existsSyncFn = fs.existsSync,
+    sleepFn = defaultSleep,
+    gracefulTimeoutMs = DEFAULT_RELAUNCH_GRACEFUL_TIMEOUT_MS,
+    forceTimeoutMs = DEFAULT_RELAUNCH_FORCE_TIMEOUT_MS,
+    pollTimeoutMs = DEFAULT_RELAUNCH_POLL_TIMEOUT_MS,
+    pollIntervalMs = DEFAULT_LAUNCH_POLL_INTERVAL_MS,
+    platform = process.platform
+} = {}) {
+    if (confirmed !== true) {
+        return {
+            ok: false,
+            httpStatus: 400,
+            code: 'confirmation_required',
+            ready: false,
+            message: '重挂 Antigravity 调试端口需要显式二次确认（confirmed: true）。'
+        };
+    }
+    if (allowRemote === false) {
+        return {
+            ok: false,
+            httpStatus: 403,
+            code: 'remote_relaunch_disabled',
+            ready: false,
+            message: '电脑端已关闭「允许远程重挂调试端口」开关，请在桌面端设置中开启后再试。'
+        };
+    }
+
+    const portCheck = validateCdpPort(port);
+    if (!portCheck.ok) {
+        return {
+            ok: false,
+            httpStatus: 400,
+            code: 'invalid_port',
+            port: portCheck.port,
+            ready: false,
+            message: portCheck.reason
+        };
+    }
+    const validPort = portCheck.port;
+
+    if (hasActiveAgyTurn && !allowInterruptActive) {
+        return {
+            ok: false,
+            httpStatus: 409,
+            code: 'agy_turn_active',
+            port: validPort,
+            ready: false,
+            message: '检测到电脑端有 Antigravity 桌面会话正在生成中，已阻止重启以免打断输出。'
+        };
+    }
+
+    const preProbe = await probeAntigravityCdpPort(validPort, { fetchImpl });
+    if (preProbe.nonElectronHost) {
+        return {
+            ok: false,
+            httpStatus: 409,
+            code: 'port_conflict_chrome',
+            port: validPort,
+            ready: false,
+            message: preProbe.reason
+        };
+    }
+    if (preProbe.ready) {
+        return {
+            ok: true,
+            httpStatus: 200,
+            code: 'already_ready',
+            status: 'already_ready',
+            port: validPort,
+            ready: true,
+            browser: preProbe.browser,
+            pageCount: preProbe.pageCount,
+            message: `Antigravity 直连端口 127.0.0.1:${validPort} 已在线，无需重启。`
+        };
+    }
+
+    let forcedCleanupUsed = false;
+    const running = await isAntigravityProcessRunning({ platform, execFileFn });
+    if (running) {
+        // Step 1: Always attempt graceful close (WM_CLOSE, NO /F) first
+        await requestAntigravityClose({ force: false, platform, execFileFn });
+        const exitedGracefully = await waitForAntigravityExit({
+            timeoutMs: gracefulTimeoutMs,
+            pollIntervalMs,
+            platform,
+            execFileFn,
+            sleepFn
+        });
+        if (!exitedGracefully) {
+            if (forceHungTray !== true) {
+                return {
+                    ok: false,
+                    httpStatus: 409,
+                    code: 'graceful_exit_timeout',
+                    requiresForceConfirm: true,
+                    port: validPort,
+                    ready: false,
+                    processRunning: true,
+                    message: '温和关闭 Antigravity 超时（可能存在卡死托盘残留进程）。如确认无未保存工作，请再次确认以强制清理残留并重启。'
+                };
+            }
+            forcedCleanupUsed = true;
+            await requestAntigravityClose({ force: true, platform, execFileFn });
+            const exitedForced = await waitForAntigravityExit({
+                timeoutMs: forceTimeoutMs,
+                pollIntervalMs,
+                platform,
+                execFileFn,
+                sleepFn
+            });
+            if (!exitedForced) {
+                return {
+                    ok: false,
+                    httpStatus: 500,
+                    code: 'force_exit_failed',
+                    port: validPort,
+                    ready: false,
+                    processRunning: true,
+                    message: '强制清理 Antigravity 残留进程后仍检测到进程存活，请在电脑任务管理器手动结束。'
+                };
+            }
+        }
+    }
+
+    const launchRes = await launchAntigravityWithBridge({
+        directory,
+        port: validPort,
+        disableBackgroundThrottle,
+        controller,
+        spawnFn,
+        execFileFn,
+        fetchImpl,
+        existsSyncFn,
+        sleepFn,
+        pollTimeoutMs,
+        pollIntervalMs
+    });
+    return {
+        ...launchRes,
+        httpStatus: launchRes.ok ? 200 : (launchRes.status === 'port_conflict_chrome' || launchRes.status === 'single_instance_locked' ? 409 : 500),
+        code: launchRes.status,
+        forcedCleanupUsed
+    };
+}
+
 module.exports = {
     DEFAULT_AGY_CDP_PORT,
     FORBIDDEN_CHROME_PORT,
+    DEFAULT_RELAUNCH_GRACEFUL_TIMEOUT_MS,
+    DEFAULT_RELAUNCH_POLL_TIMEOUT_MS,
     validateCdpPort,
     isElectronVersionInfo,
     probeAntigravityCdpPort,
@@ -384,5 +602,6 @@ module.exports = {
     resolveAntigravityExecutable,
     buildAntigravityBridgeArgs,
     inspectAntigravityBridgeStatus,
-    launchAntigravityWithBridge
+    launchAntigravityWithBridge,
+    relaunchAntigravityWithBridge
 };

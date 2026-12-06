@@ -96,7 +96,7 @@ export interface ConnectorNativeUsageResult {
  */
 export type ConnectorRealtimeEvent =
     | { type: 'user_message'; sessionId: string; localId?: string; text: string; origin: 'mobile' | 'desktop' | 'cli'; timestamp: number }
-    | { type: 'assistant_delta'; sessionId: string; channel: 'text' | 'thinking'; delta: string; streamId?: string; timestamp: number }
+    | { type: 'assistant_delta'; sessionId: string; channel: 'text' | 'thinking'; delta: string; fullText?: string; mode?: 'delta' | 'replace'; streamId?: string; timestamp: number }
     | { type: 'tool_state'; sessionId: string; toolCallId: string; toolName: string; status: 'running' | 'completed' | 'error'; args?: unknown; inlineDiff?: string; output?: string; timestamp: number }
     | { type: 'approval_request'; sessionId: string; requestId: string; toolName: string; args?: unknown; timestamp: number }
     | { type: 'approval_resolved'; sessionId: string; requestId: string; decision: ConnectorApprovalDecision['decision']; resolvedBy: 'mobile' | 'desktop'; reason?: string; timestamp: number }

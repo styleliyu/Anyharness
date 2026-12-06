@@ -1,6 +1,8 @@
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
-const { randomBytes } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { readJson, loadConfig, validateConfig, writeJson, ensureToken, buildEnvironment } = require('./config.cjs');
 const { sleep, redactLogLine, spawnManagedProcess } = require('./runtime/process-runner.cjs');
 const { LogRing } = require('./runtime/log-ring.cjs');
@@ -12,6 +14,47 @@ const { HealthMonitor } = require('./health/health-monitor.cjs');
 const { discoverAgents, discoverAgentsAsync } = require('./services/discovery.cjs');
 const { WorkspaceService } = require('./services/workspace-service.cjs');
 const { normalizeWorkspacePath, workspaceKeyFor } = require('./services/projects.cjs');
+const {
+    inspectAntigravityBridgeStatus,
+    relaunchAntigravityWithBridge
+} = require('./services/antigravityBridge.cjs');
+const { hotSwapBackendExecutable } = require('./services/hotSwapBackend.cjs');
+
+function defaultSpawnDetached(command, args, cwd, options = {}) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const done = (fn, value) => {
+            if (settled) return;
+            settled = true;
+            fn(value);
+        };
+        try {
+            const child = spawn(command, args, {
+                cwd,
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: options.windowsHide !== undefined ? Boolean(options.windowsHide) : true
+            });
+            child.once('error', err => done(reject, err));
+            child.once('spawn', () => {
+                child.unref();
+                done(resolve);
+            });
+        } catch (err) {
+            done(reject, err);
+        }
+    });
+}
+
+function bearerTokenMatches(authHeader, expectedToken) {
+    if (!authHeader || !expectedToken || typeof authHeader !== 'string') return false;
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (!match) return false;
+    const actualBuf = Buffer.from(match[1], 'utf8');
+    const expectedBuf = Buffer.from(expectedToken, 'utf8');
+    if (actualBuf.length !== expectedBuf.length) return false;
+    return timingSafeEqual(actualBuf, expectedBuf);
+}
 
 const AGENTS_CACHE_TTL_MS = 60_000;
 const READINESS_CACHE_TTL_MS = 2_500;
@@ -26,6 +69,9 @@ class Controller {
         this.managerToken = randomBytes(32).toString('hex');
         this.managerPort = null;
         this.managerOrigin = '';
+        this.desktopControlServer = null;
+        this.desktopControlUrl = '';
+        this.spawnDetachedFn = defaultSpawnDetached;
         this.origin = '';
         this.publicUrl = '';
         this.token = ensureToken(home);
@@ -183,10 +229,12 @@ class Controller {
         if (role === 'host' || role === 'hub') {
             environment.HAPI_MANAGER_TOKEN = this.managerToken;
             if (this.managerPort) environment.HAPI_MANAGER_PORT = String(this.managerPort);
+            if (this.desktopControlUrl) environment.HAPI_DESKTOP_BRIDGE_URL = this.desktopControlUrl;
             if (role === 'host') environment.HAPI_HOST_MODE = 'unified';
         } else {
             delete environment.HAPI_MANAGER_TOKEN;
             delete environment.HAPI_MANAGER_PORT;
+            delete environment.HAPI_DESKTOP_BRIDGE_URL;
         }
         const proc = spawnManagedProcess({
             command: this.backend,
@@ -251,6 +299,7 @@ class Controller {
             this.origin = `http://127.0.0.1:${port}`;
             this.managerPort = await freePort();
             this.managerOrigin = `http://127.0.0.1:${this.managerPort}`;
+            await this.startDesktopControlServer();
             this.invalidateCaches({ agents: true, workspaces: true, readiness: true });
 
             const discovered = await this.discoverAsync();
@@ -313,11 +362,152 @@ class Controller {
         this.health.reset();
         await this.ingress.stop();
         await this.hostSupervisor.stop();
+        await this.stopDesktopControlServer();
         this.phase = 'stopped';
         this.jwt = '';
         this.managerPort = null;
         this.managerOrigin = '';
         this.invalidateCaches({ readiness: true });
+    }
+
+    async relaunchAntigravityBridge(options = {}) {
+        const result = await relaunchAntigravityWithBridge({
+            port: options.port,
+            forceHungTray: options.forceHungTray === true,
+            confirmed: options.confirmed === true,
+            allowRemote: options.isRemote ? this.config.allowRemoteAgyBridgeRelaunch !== false : true,
+            hasActiveAgyTurn: options.hasActiveAgyTurn === true,
+            allowInterruptActive: options.allowInterruptActive === true,
+            disableBackgroundThrottle: options.disableBackgroundThrottle !== false,
+            directory: options.directory || '',
+            controller: this,
+            spawnFn: options.spawnFn || this.spawnDetachedFn
+        });
+        this.log({
+            source: 'desktop',
+            level: result.ok ? 'info' : 'warn',
+            text: `Antigravity 调试端口重挂结果（${result.code || 'unknown'}）：${result.message}`
+        });
+        if (result.ok) {
+            void this.health.probeAgyBridge({ port: result.port }).catch(() => {});
+        }
+        return result;
+    }
+
+    async startDesktopControlServer() {
+        await this.stopDesktopControlServer();
+        const server = http.createServer(async (req, res) => {
+            const sendJson = (status, payload) => {
+                const body = JSON.stringify(payload);
+                res.writeHead(status, {
+                    'Content-Type': 'application/json; charset=utf-8',
+                    'Content-Length': Buffer.byteLength(body)
+                });
+                res.end(body);
+            };
+            if (!bearerTokenMatches(req.headers.authorization, this.managerToken)) {
+                sendJson(401, { ok: false, code: 'unauthorized', error: 'Unauthorized' });
+                return;
+            }
+            const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+            try {
+                if (req.method === 'GET' && parsedUrl.pathname === '/internal/agy-bridge/status') {
+                    const portParam = parsedUrl.searchParams.get('port');
+                    const status = await inspectAntigravityBridgeStatus({ port: portParam || undefined });
+                    sendJson(200, status);
+                    return;
+                }
+                if (req.method === 'POST' && parsedUrl.pathname === '/internal/agy-bridge/relaunch') {
+                    const chunks = [];
+                    let total = 0;
+                    for await (const chunk of req) {
+                        total += chunk.length;
+                        if (total > 64 * 1024) {
+                            sendJson(413, { ok: false, error: 'Payload too large' });
+                            return;
+                        }
+                        chunks.push(chunk);
+                    }
+                    const raw = Buffer.concat(chunks).toString('utf8').trim();
+                    const body = raw ? JSON.parse(raw) : {};
+                    const result = await this.relaunchAntigravityBridge({
+                        ...body,
+                        isRemote: true
+                    });
+                    sendJson(result.httpStatus || (result.ok ? 200 : 500), result);
+                    return;
+                }
+                if (req.method === 'POST' && parsedUrl.pathname === '/internal/hot-swap-backend') {
+                    const chunks = [];
+                    let total = 0;
+                    for await (const chunk of req) {
+                        total += chunk.length;
+                        if (total > 64 * 1024) {
+                            sendJson(413, { ok: false, error: 'Payload too large' });
+                            return;
+                        }
+                        chunks.push(chunk);
+                    }
+                    const raw = Buffer.concat(chunks).toString('utf8').trim();
+                    const body = raw ? JSON.parse(raw) : {};
+                    const result = await this.hotSwapBackend(body);
+                    sendJson(result.ok ? 200 : 500, result);
+                    return;
+                }
+                sendJson(404, { ok: false, error: 'Not found' });
+            } catch (error) {
+                sendJson(500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+            }
+        });
+        await new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => {
+                server.removeListener('error', reject);
+                const addr = server.address();
+                this.desktopControlServer = server;
+                this.desktopControlUrl = addr && typeof addr === 'object' ? `http://127.0.0.1:${addr.port}` : '';
+                resolve();
+            });
+        });
+        if (typeof server.unref === 'function') server.unref();
+        return this.desktopControlUrl;
+    }
+
+    async stopDesktopControlServer() {
+        const server = this.desktopControlServer;
+        this.desktopControlServer = null;
+        this.desktopControlUrl = '';
+        if (!server) return;
+        await new Promise(resolve => {
+            try { server.close(() => resolve()); } catch { resolve(); }
+        });
+    }
+
+    async hotSwapBackend(options = {}) {
+        const defaultStaged = path.join(path.dirname(this.backend), 'staging', path.basename(this.backend));
+        const stagedExePath = typeof options.stagedExePath === 'string' && options.stagedExePath.trim()
+            ? options.stagedExePath.trim()
+            : defaultStaged;
+        const result = await hotSwapBackendExecutable({
+            targetExePath: this.backend,
+            stagedExePath,
+            expectedSha256: options.expectedSha256 || null,
+            stopHost: () => this.hostSupervisor.stop(),
+            startHost: () => this.hostSupervisor.start({
+                useRelay: this.ingress.shouldUseHubRelay(this.config),
+                workspaceRoots: this.workspaceService.runnerWorkspaceRoots(this.config)
+            }),
+            checkHealth: () => this.hubClient.checkHealth(1500),
+            healthTimeoutMs: options.healthTimeoutMs
+        });
+        this.log({
+            source: 'desktop',
+            level: result.ok ? 'info' : 'error',
+            text: result.ok
+                ? `后端热替换成功并验活（sha256=${String(result.sha256 || '').slice(0, 12)}）`
+                : `后端热替换失败${result.rolledBack ? '，已自动回滚至 .bak' : ''}：${result.error}`
+        });
+        return result;
     }
 
     async stop() {
@@ -495,7 +685,9 @@ class Controller {
             'HAPI_CODEX_ARGS',
             'HAPI_DSH_PATH',
             'HAPI_DSH_ACP_COMMAND',
+            'HAPI_DSH_ACP_ARGS_JSON',
             'HAPI_DSH_ARGS',
+            'DSH_HOME',
             'ANYHARNESS_SCRATCH_DIR'
         ];
         const out = {};

@@ -252,6 +252,22 @@ describe('AcpStdioTransport plain-text stdout', () => {
             'Failed to parse JSON-RPC from ACP agent'
         );
     });
+
+    test('ignores non-JSON startup banners before initialize for DSH, then stays strict post-init', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'dsh', args: ['--profile', 'acp'] });
+        const initReq = transport.sendRequest('initialize');
+
+        emitStdout('Checking for update...\n');
+        emitStdout('DSH ACP Server v0.2.9 ready\n');
+        emitStdout(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: 1 } })}\n`);
+        await expect(initReq).resolves.toEqual({ protocolVersion: 1 });
+        expect(spawnState.stdinEnd).not.toHaveBeenCalled();
+
+        // After initialize completes, invalid non-JSON stdout must fail fast
+        const postInitReq = transport.sendRequest('session/prompt');
+        emitStdout('corrupt-post-init-frame\n');
+        await expect(postInitReq).rejects.toThrow('Failed to parse JSON-RPC from ACP agent');
+    });
 });
 
 describe('AcpStdioTransport closed stdin writes', () => {

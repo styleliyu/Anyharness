@@ -9,7 +9,20 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
     const app = new Hono<WebAppEnv>()
     app.onError((error, c) => {
         if (error instanceof QueueControlError) return c.json({ error: error.message, code: error.code, queueControl: error.queueControl }, 409)
-        const structured = error as { code?: unknown; details?: { mismatchKind?: string } } | null
+        const structured = error as {
+            code?: unknown
+            details?: { mismatchKind?: string; port?: number; processRunning?: boolean; reason?: string }
+        } | null
+        if (structured && structured.code === 'AGY_DESKTOP_BRIDGE_OFFLINE') {
+            return c.json({
+                error: error instanceof Error ? error.message : 'Antigravity 桌面调试端口未连接，已锁定原桌面会话身份',
+                code: 'AGY_DESKTOP_BRIDGE_OFFLINE',
+                port: structured.details?.port ?? 9333,
+                processRunning: Boolean(structured.details?.processRunning),
+                reason: structured.details?.reason,
+                recoverableViaBridgeRelaunch: true,
+            }, 409)
+        }
         if (structured && (structured.code === 'BRIDGE_UI_MISMATCH' || structured.code === 'bridge_conversation_mismatch')) {
             return c.json({
                 error: error instanceof Error ? error.message : '桌面窗口不匹配，已阻止发送',
@@ -200,6 +213,48 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ code: 'invalid_body', error: 'Message requires text or attachments' }, 400)
         }
 
+        const maybePinnedMeta = sessionResult.session.metadata as {
+            flavor?: string
+            sessionOrigin?: string
+            bridgeTarget?: string
+            machineId?: string
+            localSessionMirror?: { file?: string }
+        } | null | undefined
+        const isDesktopPinnedAgy = maybePinnedMeta?.flavor === 'agy' && (
+            maybePinnedMeta.sessionOrigin === 'local-gui'
+            || maybePinnedMeta.sessionOrigin === 'desktop'
+            || maybePinnedMeta.bridgeTarget === 'antigravity-desktop'
+            || (typeof maybePinnedMeta.localSessionMirror?.file === 'string'
+                && maybePinnedMeta.localSessionMirror.file.replaceAll('\\', '/').toLowerCase().includes('/.gemini/antigravity/')
+                && !maybePinnedMeta.localSessionMirror.file.replaceAll('\\', '/').toLowerCase().includes('/.gemini/antigravity-cli/'))
+        )
+        const bridgeChecker = (engine as unknown as {
+            checkAgyDesktopBridge?: (sessionId: string) => Promise<{
+                ready: boolean
+                port: number
+                processRunning: boolean
+                reason?: string
+            } | null>
+        }).checkAgyDesktopBridge
+        if (isDesktopPinnedAgy && typeof bridgeChecker === 'function') {
+            const bridgeStatus = await bridgeChecker.call(engine, sessionId)
+            if (bridgeStatus && !bridgeStatus.ready) {
+                const detail = bridgeStatus.processRunning
+                    ? `Antigravity 正在运行但未开启 ${bridgeStatus.port} 调试端口，已锁定原桌面会话身份，请先在电脑上重挂调试端口。`
+                    : `Antigravity 桌面端未运行（127.0.0.1:${bridgeStatus.port} 不可达），已锁定原桌面会话身份，请先启动或重挂调试端口。`
+                return c.json({
+                    code: 'AGY_DESKTOP_BRIDGE_OFFLINE',
+                    error: detail,
+                    port: bridgeStatus.port,
+                    processRunning: bridgeStatus.processRunning,
+                    machineId: maybePinnedMeta?.machineId ?? null,
+                    reason: bridgeStatus.reason ?? detail,
+                    recoverableViaBridgeRelaunch: true,
+                }, 409)
+            }
+        }
+
+        let targetSessionId = sessionId
         if (!sessionResult.session.active) {
             const resumed = await engine.resumeSession(sessionId, c.get('namespace'))
             if (resumed.type === 'error') {
@@ -209,14 +264,17 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
                         ? 403
                         : resumed.code === 'session_not_found'
                             ? 404
-                            : resumed.code === 'resume_unavailable'
+                            : resumed.code === 'resume_unavailable' || (resumed.code as string) === 'AGY_DESKTOP_BRIDGE_OFFLINE'
                                 ? 409
                                 : 500
                 return c.json({ code: resumed.code, error: resumed.message }, status)
             }
+            if (resumed.sessionId) {
+                targetSessionId = resumed.sessionId
+            }
         }
 
-        await engine.sendMessage(sessionId, {
+        const sendResult = await engine.sendMessage(targetSessionId, {
             text: parsed.data.text,
             localId: parsed.data.localId,
             attachments: parsed.data.attachments,
@@ -224,7 +282,12 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             scheduledAt: parsed.data.scheduledAt,
             deliveryMode: parsed.data.deliveryMode
         })
-        return c.json({ ok: true })
+        const resolvedSessionId = sendResult?.sessionId ?? targetSessionId
+        return c.json({
+            ok: true,
+            sessionId: resolvedSessionId,
+            ...(sendResult?.deduplicated ? { deduplicated: true } : {})
+        })
     })
 
     return app

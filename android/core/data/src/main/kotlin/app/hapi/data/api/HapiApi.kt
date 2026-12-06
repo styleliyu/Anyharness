@@ -6,6 +6,7 @@ import app.hapi.data.auth.HubUrls
 import app.hapi.protocol.wire.AgentAvailabilityResponse
 import app.hapi.protocol.wire.AgentDefaultEntry
 import app.hapi.protocol.wire.AgentDefaultsResponse
+import app.hapi.protocol.wire.AgyBridgeRelaunchResponse
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AuthRequest
 import app.hapi.protocol.wire.AuthResponse
@@ -42,6 +43,7 @@ import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionRequest
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SendMessageResponse
 import app.hapi.protocol.wire.SessionResponse
 import app.hapi.protocol.wire.SessionSearchResponse
 import app.hapi.protocol.wire.SessionsResponse
@@ -294,13 +296,11 @@ class HapiApi internal constructor(
     }
 
     /**
-     * `POST /api/sessions/:id/messages` — responds `{ok: true}` only; the
-     * message itself arrives via SSE (`message-received`), reconciled by
-     * `localId`.
+     * `POST /api/sessions/:id/messages` — responds `{ok: true, sessionId?, deduplicated?}`;
+     * the message itself arrives via SSE (`message-received`), reconciled by `localId`.
      */
-    override suspend fun sendMessage(sessionId: String, message: SendMessageRequest) {
-        request<Unit>("POST", url("api", "sessions", sessionId, "messages").build(), message.toJsonBody())
-    }
+    override suspend fun sendMessage(sessionId: String, message: SendMessageRequest): SendMessageResponse =
+        request("POST", url("api", "sessions", sessionId, "messages").build(), message.toJsonBody())
 
     /** `DELETE /api/sessions/:id/messages/:messageId` — cancel a queued message. */
     override suspend fun cancelMessage(sessionId: String, messageId: String): CancelMessageResponse =
@@ -848,6 +848,37 @@ class HapiApi internal constructor(
             url("api", "agent-defaults").build(),
             AgentDefaultsResponse(defaults = defaults).toJsonBody(),
         )
+
+    /** `POST /api/machines/:id/agy-bridge/relaunch` — guarded remote Antigravity 9333 bridge relaunch. */
+    override suspend fun relaunchAgyBridge(
+        machineId: String,
+        confirmed: Boolean,
+        forceHungTray: Boolean,
+        port: Int,
+    ): AgyBridgeRelaunchResponse {
+        val body = jsonBody(buildJsonObject {
+            put("confirmed", confirmed)
+            put("forceHungTray", forceHungTray)
+            put("port", port)
+        })
+        val req = Request.Builder()
+            .url(url("api", "machines", machineId, "agy-bridge", "relaunch").build())
+            .post(body)
+            .build()
+        return client.newCall(req).await().use { response ->
+            val text = response.body?.string().orEmpty()
+            val decoded = runCatching {
+                HapiJson.decodeFromString(AgyBridgeRelaunchResponse.serializer(), text)
+            }.getOrNull()
+            if (decoded != null) {
+                decoded
+            } else if (!response.isSuccessful) {
+                throw ApiError.from(response.code, text)
+            } else {
+                AgyBridgeRelaunchResponse(ok = true, ready = true, port = port)
+            }
+        }
+    }
 
     /** `GET /api/diagnostics` — unified host/storage/liveStreamBuffer diagnostics snapshot. */
     suspend fun getDiagnostics(): JsonObject =

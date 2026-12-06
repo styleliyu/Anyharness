@@ -64,6 +64,7 @@ const DEFAULT_RPC_TIMEOUT_MS = 30_000
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
 const CODEX_SPAWN_RPC_TIMEOUT_MS = 60_000
+const STALE_SESSION_PING_TIMEOUT_MS = 1_500
 
 export class RunnerStopRpcError extends Error {
     constructor(readonly timedOut: boolean, cause: unknown) {
@@ -168,11 +169,53 @@ export class RpcGateway {
         if (!this.queueConnection(sessionId, namespace)) throw new Error('Queue runtime unavailable in this namespace')
         return QueueControlRpcResponseSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.QueueControl, request))
     }
+    private readonly stalePingFailures = new Map<string, number>()
+
     constructor(
         private readonly io: Server,
         private readonly rpcRegistry: RpcRegistry,
-        private readonly diagnostics: DiagnosticsRegistry = defaultDiagnosticsRegistry
+        private readonly diagnostics: DiagnosticsRegistry = defaultDiagnosticsRegistry,
+        private readonly onStaleSessionSocket?: (sessionId: string, socketId: string, reason: string) => void
     ) {
+    }
+
+    /**
+     * FR-1.6: Lightweight 1500ms session socket liveness probe.
+     * Unregisters zombie handlers and invokes `onStaleSessionSocket` when a session socket is dead/hung.
+     */
+    async probeSessionSocketAlive(sessionId: string, socketId: string, timeoutMs = STALE_SESSION_PING_TIMEOUT_MS): Promise<boolean> {
+        const socket = this.io.of('/cli').sockets.get(socketId)
+        if (!socket || socket.connected === false) {
+            this.stalePingFailures.delete(sessionId)
+            this.onStaleSessionSocket?.(sessionId, socketId, 'socket-disconnected')
+            return false
+        }
+        try {
+            await socket.timeout(timeoutMs).emitWithAck('rpc-request', {
+                method: `${sessionId}:__hapi_ping__`,
+                params: '{}'
+            })
+            this.stalePingFailures.delete(sessionId)
+            return true
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            if (!/timed out|timeout|disconnect/i.test(msg)) {
+                // Any fast JSON-RPC/method-not-found ACK proves the socket event loop is alive.
+                this.stalePingFailures.delete(sessionId)
+                return true
+            }
+            const failures = (this.stalePingFailures.get(sessionId) ?? 0) + 1
+            this.stalePingFailures.set(sessionId, failures)
+            const stillConnected = this.io.of('/cli').sockets.get(socketId)?.connected === true
+            if (failures >= 2 || !stillConnected) {
+                this.stalePingFailures.delete(sessionId)
+                try {
+                    this.rpcRegistry.unregisterAll(socket)
+                } catch { /* ignore cleanup failure */ }
+                this.onStaleSessionSocket?.(sessionId, socketId, 'ping-timeout')
+            }
+            return false
+        }
     }
 
     async approvePermission(
@@ -802,7 +845,23 @@ export class RpcGateway {
         params: unknown,
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
     ): Promise<unknown> {
-        return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs)
+        const fullMethod = `${sessionId}:${method}`
+        const socketId = this.rpcRegistry.getSocketIdForMethod(fullMethod)
+        try {
+            const result = await this.rpcCall(fullMethod, params, timeoutMs)
+            this.stalePingFailures.delete(sessionId)
+            return result
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError && error.code === 'socket-disconnected' && socketId) {
+                this.onStaleSessionSocket?.(sessionId, socketId, 'socket-disconnected')
+            } else {
+                const msg = error instanceof Error ? error.message : String(error)
+                if (/timed out|timeout/i.test(msg) && socketId) {
+                    void this.probeSessionSocketAlive(sessionId, socketId)
+                }
+            }
+            throw error
+        }
     }
 
     private async machineRpc(

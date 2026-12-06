@@ -75,6 +75,7 @@ internal fun QuickNewWindowSheet(
     initialMachineId: String? = null,
     initialDirectory: String? = null,
     initialDisplayName: String? = null,
+    initialAgent: String? = null,
     onDismiss: () -> Unit,
     onCreated: (sessionId: String) -> Unit,
     onOpenAdvancedForm: (() -> Unit)? = null,
@@ -170,7 +171,7 @@ internal fun QuickNewWindowSheet(
         if (targetMachineId != null && targetDirectory != null) "$targetMachineId::${targetDirectory.replace('\\', '/').trimEnd('/').lowercase()}" else null
     }
 
-    LaunchedEffect(targetMachineId, directoryKey) {
+    LaunchedEffect(targetMachineId, directoryKey, initialAgent) {
         val machineId = targetMachineId ?: return@LaunchedEffect
         loadingAgents = true
         error = null
@@ -181,7 +182,7 @@ internal fun QuickNewWindowSheet(
             val ordered = primaryAvailable.ifEmpty { available }
             availableAgents = ordered
 
-            // Batch default: directory preference → most recent window in directory → global preference → first available.
+            // Priority: active single-agent filter → directory preference → most recent window in directory → global preference → first available.
             val dirRecentFlavor = targetDirectory?.let { dir ->
                 sessions.filter {
                     it.metadata?.machineId == machineId &&
@@ -190,6 +191,7 @@ internal fun QuickNewWindowSheet(
                 }.maxByOrNull { it.updatedAt }?.metadata?.flavor
             }
             val preferred = listOfNotNull(
+                initialAgent,
                 prefs.lastAgent(directoryKey),
                 dirRecentFlavor,
                 prefs.lastAgent(null),
@@ -266,7 +268,11 @@ internal fun QuickNewWindowSheet(
             }
 
             // Native CLI agent selector
-            Text("选择电脑 Agent（默认沿用当前批次）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (initialAgent != null && selectedAgent == initialAgent) "选择电脑 Agent（已按当前筛选预选）" else "选择电脑 Agent（默认沿用当前批次）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (loadingAgents) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)

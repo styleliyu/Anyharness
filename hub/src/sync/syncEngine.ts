@@ -229,7 +229,13 @@ export class SyncEngine {
             this.sessionCache,
             this.titleSuggestionService
         )
-        this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        this.rpcGateway = new RpcGateway(io, rpcRegistry, undefined, (staleSessionId, _socketId, reason) => {
+            const existing = this.sessionCache.getSession(staleSessionId)
+            if (existing?.active) {
+                console.warn(`[Hub] Marking stale zombie session inactive: ${staleSessionId} (${reason})`)
+                this.handleSessionEnd({ sid: staleSessionId, time: Date.now(), reason: 'error' })
+            }
+        })
         this.queueControlService = new QueueControlService(store, this.rpcGateway, this.messageService,
             sessionId => { this.sessionCache.refreshSession(sessionId) })
         const engine = this
@@ -980,6 +986,48 @@ export class SyncEngine {
         return this.machineCache.getOrCreateMachine(id, metadata, runnerState, namespace)
     }
 
+    async checkAgyDesktopBridge(): Promise<{
+        ready: boolean
+        port: number
+        processRunning: boolean
+        reason?: string
+    } | null> {
+        const bridgeUrl = process.env.HAPI_DESKTOP_BRIDGE_URL?.trim()
+        const managerToken = process.env.HAPI_MANAGER_TOKEN?.trim()
+        if (!bridgeUrl || !managerToken) return null
+        let parsed: URL
+        try {
+            parsed = new URL(bridgeUrl)
+            if (parsed.protocol !== 'http:' || (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost')) {
+                return null
+            }
+        } catch {
+            return null
+        }
+        try {
+            const res = await fetch(`${parsed.origin}/internal/agy-bridge/status`, {
+                method: 'GET',
+                headers: { Authorization: `Bearer ${managerToken}`, Accept: 'application/json' },
+                signal: AbortSignal.timeout(700)
+            })
+            if (!res.ok) return null
+            const data = await res.json() as {
+                ready?: boolean
+                port?: number
+                processRunning?: boolean
+                message?: string
+            }
+            return {
+                ready: Boolean(data.ready),
+                port: typeof data.port === 'number' ? data.port : 9333,
+                processRunning: Boolean(data.processRunning),
+                reason: typeof data.message === 'string' ? data.message : undefined
+            }
+        } catch {
+            return null
+        }
+    }
+
     async sendMessage(
         sessionId: string,
         payload: {
@@ -998,16 +1046,17 @@ export class SyncEngine {
             deliveryMode?: MessageDeliveryMode
         },
         onAccepted?: (sessionId: string) => void
-    ): Promise<void> {
+    ): Promise<{ sessionId: string; deduplicated: boolean }> {
         if (this.conversationHistoryService.isActionInFlight(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
             this.automaticTitleSuggestionService.onTurnStarted(sessionId)
         }
-        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, payload, onAccepted)
+        const { actualSessionId, createdAt: activeTurnStartedAt, deduplicated } = await this.messageService.sendMessage(sessionId, payload, onAccepted)
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+        return { sessionId: actualSessionId, deduplicated }
     }
 
     async cancelQueuedMessage(

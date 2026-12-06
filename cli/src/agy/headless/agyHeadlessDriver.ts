@@ -1,6 +1,9 @@
 import React from 'react';
 import { randomUUID } from 'node:crypto';
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { spawnHidden } from '@/utils/safeSpawn';
 import { logger } from '@/ui/logger';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
@@ -19,9 +22,112 @@ import { resolveAgyTurnModels } from '../utils/agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
 import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel, type AgyExecutionMode } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { startIdleSleepMonitor, type IdleSleepMonitor } from '@/agent/runnerLifecycle';
+import { AGY_CDP_BRIDGE_TARGET, AgyCdpBridge } from '@/connectors/agy/agyCdpBridge';
+import { AgyTranscriptWatcher, type AgyTranscriptWatchEvent } from '@/connectors/agy/agyTranscriptWatcher';
+import type { ConnectorRealtimeEvent } from '@/connectors/types';
 
 const AGY_PRINT_TIMEOUT = '30m';
 const AGY_STREAM_THROTTLE_MS = 100;
+const DESKTOP_TURN_IDLE_SETTLE_MS = 1_500;
+const DESKTOP_TURN_POST_THINKING_SETTLE_MS = 350;
+const DESKTOP_TURN_MAX_WAIT_MS = 30 * 60 * 1000;
+
+export const AGY_DESKTOP_BRIDGE_OFFLINE_CODE = 'AGY_DESKTOP_BRIDGE_OFFLINE' as const;
+
+export const AGY_SOFT_DENY_TOOL_RE = /\b(run_command|edit_file|write_file|delete_file)\s+(?:was\s+)?auto-denied\b/i;
+
+export function matchAgySoftDenyTool(stderr: string): string | null {
+    const match = AGY_SOFT_DENY_TOOL_RE.exec(stderr);
+    return match?.[1] ?? null;
+}
+
+export interface AgyDesktopBridgeOfflineDetails {
+    port: number;
+    processRunning: boolean;
+    reason: string;
+}
+
+export class AgyDesktopBridgeOfflineError extends Error {
+    readonly code = AGY_DESKTOP_BRIDGE_OFFLINE_CODE;
+    readonly details: AgyDesktopBridgeOfflineDetails;
+
+    constructor(message: string, details: AgyDesktopBridgeOfflineDetails) {
+        super(message);
+        this.name = 'AgyDesktopBridgeOfflineError';
+        this.details = details;
+    }
+}
+
+export function isDesktopPinnedSession(
+    metadata: {
+        sessionOrigin?: string | null;
+        bridgeTarget?: string | null;
+        localSessionMirror?: { file?: string | null } | null;
+    } | null | undefined,
+    conversationId?: string | null,
+    homeDir: string = homedir(),
+): boolean {
+    const origin = metadata?.sessionOrigin;
+    if (origin === 'desktop' || origin === 'local-gui') {
+        return true;
+    }
+    if (metadata?.bridgeTarget === AGY_CDP_BRIDGE_TARGET) {
+        return true;
+    }
+    const mirrorFile = metadata?.localSessionMirror?.file;
+    if (typeof mirrorFile === 'string' && mirrorFile.trim()) {
+        const normalized = mirrorFile.replaceAll('\\', '/').toLowerCase();
+        if (normalized.includes('/.gemini/antigravity/') && !normalized.includes('/.gemini/antigravity-cli/')) {
+            return true;
+        }
+    }
+    if (conversationId) {
+        const inDesktop = existsSync(join(homeDir, '.gemini', 'antigravity', 'conversations', `${conversationId}.db`))
+            || existsSync(join(homeDir, '.gemini', 'antigravity', 'brain', conversationId));
+        if (inDesktop) return true;
+    }
+    return false;
+}
+
+function defaultCheckAntigravityProcessRunning(): Promise<boolean> {
+    return new Promise((resolve) => {
+        if (process.platform === 'win32') {
+            execFile(
+                'tasklist.exe',
+                ['/FI', 'IMAGENAME eq Antigravity.exe', '/FO', 'CSV', '/NH'],
+                { encoding: 'utf8', timeout: 1500, windowsHide: true },
+                (error, stdout) => {
+                    if (error) {
+                        resolve(false);
+                        return;
+                    }
+                    resolve(/"antigravity\.exe"/i.test(String(stdout || '')));
+                },
+            );
+            return;
+        }
+        execFile('pgrep', ['-f', 'Antigravity'], { encoding: 'utf8', timeout: 1500 }, (error, stdout) => {
+            resolve(!error && Boolean(String(stdout || '').trim()));
+        });
+    });
+}
+
+function isCliOnlyAgyConversation(conversationId: string | null): boolean {
+    if (!conversationId) return false;
+    const home = homedir();
+    const inDesktop = existsSync(join(home, '.gemini', 'antigravity', 'conversations', `${conversationId}.db`))
+        || existsSync(join(home, '.gemini', 'antigravity', 'brain', conversationId));
+    if (inDesktop) return false;
+    const inCli = existsSync(join(home, '.gemini', 'antigravity-cli', 'conversations', `${conversationId}.db`))
+        || existsSync(join(home, '.gemini', 'antigravity-cli', 'brain', conversationId));
+    return inCli;
+}
+
+function isTrajectoryNotFoundError(message: string | null | undefined): boolean {
+    if (!message) return false;
+    return /trajectory\s+not\s+found/i.test(message);
+}
 
 // Bound on consecutive turns agy fails to accept (spawn error, crash, exit
 // before any transcript output). Beyond this the prompt is restored to the
@@ -88,10 +194,18 @@ export type AgyHeadlessDriverOptions = {
     session: AgySession;
     /** Injectable for tests; production spawns the real agy binary. */
     spawnAgy?: (args: string[], cwd: string) => ChildProcessWithoutNullStreams;
+    /** Injectable desktop CDP bridge; null disables CDP probing (default when spawnAgy is mocked). */
+    cdpBridge?: AgyCdpBridge | null;
+    /** Override settle delay for deterministic desktop bridge tests. */
+    desktopTurnSettleMs?: number;
+    /** Injectable check for whether Antigravity.exe is running when reporting bridge offline. */
+    checkDesktopProcessRunning?: () => Promise<boolean>;
+    /** Override home dir when checking desktop brain/db pinning (for tests). */
+    homeDir?: string;
 };
 
-/** Persistent NDJSON transport. One process serves sequential turns until its
- * queued launch config changes, it fails, or the user interrupts it. */
+/** Persistent NDJSON transport with optional Antigravity Desktop 2.0 CDP live-sync bridge.
+ * Prefers loopback CDP (port 9333) for Desktop conversations and falls back cleanly to headless agy CLI. */
 export class AgyHeadlessDriver extends RemoteLauncherBase {
     private readonly session: AgySession;
     private readonly spawnAgy: (args: string[], cwd: string) => ChildProcessWithoutNullStreams;
@@ -102,6 +216,27 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
     private turnAbortController: AbortController | null = null;
     /** Brain conversation UUID — from resume seed or the first turn's init event. */
     private conversationId: string | null;
+    private readonly cdpBridge: AgyCdpBridge | null;
+    private readonly cdpBridgeExplicit: boolean;
+    private readonly desktopTurnSettleMs: number;
+    private readonly checkDesktopProcessRunning: () => Promise<boolean>;
+    private readonly homeDir: string;
+    private lastBridgeFailureReason: string | null = null;
+    private desktopBridgeActive = false;
+    private idleSleepMonitor: IdleSleepMonitor | null = null;
+    private transcriptWatcher: AgyTranscriptWatcher | null = null;
+    private activeDesktopPreviewLocalId: string | null = null;
+    private unsubscribeDesktopBridge: (() => void) | null = null;
+    private desktopTurnState: {
+        turnKey: string;
+        liveTextByStreamId: Map<string, string>;
+        sawThinking: boolean;
+        sawDelta: boolean;
+        settleTimer: ReturnType<typeof setTimeout> | null;
+        maxTimer: ReturnType<typeof setTimeout> | null;
+        resolve: () => void;
+        settled: boolean;
+    } | null = null;
 
     constructor(opts: AgyHeadlessDriverOptions) {
         super(process.env.DEBUG ? opts.session.logPath : undefined);
@@ -114,6 +249,13 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             }) as ChildProcessWithoutNullStreams;
             return child;
         });
+        this.cdpBridgeExplicit = opts.cdpBridge !== undefined;
+        this.cdpBridge = opts.cdpBridge !== undefined
+            ? opts.cdpBridge
+            : (opts.spawnAgy ? null : new AgyCdpBridge());
+        this.desktopTurnSettleMs = opts.desktopTurnSettleMs ?? DESKTOP_TURN_IDLE_SETTLE_MS;
+        this.checkDesktopProcessRunning = opts.checkDesktopProcessRunning ?? defaultCheckAntigravityProcessRunning;
+        this.homeDir = opts.homeDir ?? homedir();
         this.syncNativeTitle = createNativeSessionTitleMetadataSync(this.session.client);
         this.conversationId = this.session.sessionId;
         this.session.setKillHandler(() => this.abort());
@@ -235,27 +377,24 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
      */
     private async abort(): Promise<void> {
         this.loopAbortController.abort();
+        if (this.desktopTurnState) {
+            this.finishDesktopTurn();
+        }
         if (this.turnCompleted || this.turnFinalizing) {
-            // The turn is accepted (result parsed) or finalizing (turn finalizer
-            // awaiting model resolution / transcript sends): wait for it so the
-            // final response and acks land before the API session closes. No
-            // restore/abort — the prompt completed. Mark the interrupt on the
-            // controller so a signal-style close is not misreported as a crash.
             if (this.turnCompleted) {
                 this.turnAbortController?.abort();
             }
             await this.terminateChild();
             await this.activeTurn;
+            await this.disconnectDesktopBridge();
             return;
         }
         this.snapshotAndRestoreDelivery();
         this.restoreRetryDelivery();
         this.turnAbortController?.abort();
         await this.terminateChild();
-        // Let turn finalization finish (its restore/ack work is already decided
-        // by the snapshot above; the turn promise must settle before teardown
-        // closes the API session).
         await this.activeTurn;
+        await this.disconnectDesktopBridge();
     }
 
     protected getCurrentSessionId(): string | null {
@@ -304,6 +443,19 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
 
     private async handleAbortRequest(): Promise<void> {
         logger.debug('[agy-headless]: handleAbortRequest (interrupt)');
+        if (this.desktopBridgeActive && this.cdpBridge && this.desktopTurnState) {
+            try {
+                await this.cdpBridge.abortTurnFromMobile({
+                    sessionId: this.session.client.sessionId ?? this.conversationId ?? 'agy',
+                    expectedConversation: this.conversationId ? { conversationId: this.conversationId } : undefined,
+                });
+            } catch (error) {
+                logger.debug('[agy-cdp] abortTurnFromMobile failed:', error);
+            }
+            this.turnAbortController?.abort();
+            this.finishDesktopTurn();
+            return;
+        }
         // A turn that already parsed its result envelope or is in finalization has
         // accepted its delivery — do not restore or abort it (resending could
         // repeat tool side effects).
@@ -322,6 +474,461 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
 
         this.turnAbortController?.abort();
         await this.terminateChild();
+    }
+
+    private isPinnedDesktopConversation(): boolean {
+        const meta = typeof this.session.client.getMetadata === 'function'
+            ? this.session.client.getMetadata()
+            : null;
+        return isDesktopPinnedSession(meta, this.conversationId, this.homeDir);
+    }
+
+    private shouldPreferDesktopBridge(): boolean {
+        if (!this.cdpBridge) return false;
+        if (!this.conversationId) {
+            return this.isPinnedDesktopConversation();
+        }
+        if (this.isPinnedDesktopConversation()) return true;
+        if (!this.cdpBridgeExplicit && isCliOnlyAgyConversation(this.conversationId)) {
+            return false;
+        }
+        return true;
+    }
+
+    private async buildDesktopBridgeOfflineError(reason?: string | null): Promise<AgyDesktopBridgeOfflineError> {
+        const port = this.cdpBridge?.port ?? 9333;
+        const processRunning = await this.checkDesktopProcessRunning().catch(() => false);
+        const detailReason = reason?.trim()
+            || (processRunning
+                ? `Antigravity 正在运行但未开启 127.0.0.1:${port} 调试端口`
+                : `Antigravity 未运行（127.0.0.1:${port} 不可达）`);
+        const message = processRunning
+            ? `${AGY_DESKTOP_BRIDGE_OFFLINE_CODE}: Antigravity 正在运行但未开启 ${port} 调试端口，已锁定原桌面会话身份（未新建 CLI 副本），请点击「在电脑上重挂调试端口（${port}）」恢复直连。`
+            : `${AGY_DESKTOP_BRIDGE_OFFLINE_CODE}: Antigravity 桌面端未运行（端口 ${port} 不可达），已锁定原桌面会话身份（未新建 CLI 副本），请点击「在电脑上重挂调试端口（${port}）」启动直连。`;
+        return new AgyDesktopBridgeOfflineError(message, {
+            port,
+            processRunning,
+            reason: detailReason,
+        });
+    }
+
+    private updateBridgeMetadata(channel: 'desktop-bridge' | 'cli-headless', target?: string): void {
+        this.session.client.updateMetadata((metadata) => ({
+            ...metadata,
+            bridgeChannel: channel,
+            bridgeTarget: channel === 'desktop-bridge' ? (target ?? AGY_CDP_BRIDGE_TARGET) : undefined,
+        }));
+    }
+
+    private async tryConnectDesktopBridge(): Promise<boolean> {
+        if (!this.shouldPreferDesktopBridge() || !this.cdpBridge) {
+            return false;
+        }
+        if (this.desktopBridgeActive && this.cdpBridge.transport.isConnected) {
+            return true;
+        }
+        try {
+            const sessionKey = this.session.client.sessionId ?? this.conversationId ?? 'agy';
+            const res = await this.cdpBridge.connectWithFallback({
+                sessionId: sessionKey,
+                startObserver: true,
+                allowDeferredObserver: true,
+            });
+            if (res.mode === 'electron-cdp') {
+                this.desktopBridgeActive = true;
+                if (this.unsubscribeDesktopBridge) {
+                    this.unsubscribeDesktopBridge();
+                }
+                this.unsubscribeDesktopBridge = this.cdpBridge.subscribe((event) => {
+                    this.handleDesktopBridgeEvent(event);
+                });
+                this.updateBridgeMetadata('desktop-bridge', res.bridgeTarget ?? AGY_CDP_BRIDGE_TARGET);
+                this.startDesktopTranscriptWatcher();
+                void this.syncDesktopModelLabel();
+                logger.debug(`[agy-cdp] Connected to Antigravity Desktop on 127.0.0.1:${this.cdpBridge.port}`);
+                return true;
+            }
+            logger.debug(`[agy-cdp] Desktop bridge unavailable (${res.reason ?? 'port closed'})`);
+            this.lastBridgeFailureReason = res.reason ?? 'port closed';
+            this.desktopBridgeActive = false;
+            if (!this.isPinnedDesktopConversation()) {
+                this.updateBridgeMetadata('cli-headless');
+            }
+            return false;
+        } catch (error) {
+            logger.debug('[agy-cdp] Failed to connect desktop bridge:', error);
+            this.lastBridgeFailureReason = error instanceof Error ? error.message : String(error);
+            this.desktopBridgeActive = false;
+            if (!this.isPinnedDesktopConversation()) {
+                this.updateBridgeMetadata('cli-headless');
+            }
+            return false;
+        }
+    }
+
+    private startDesktopTranscriptWatcher(): void {
+        if (!this.conversationId) return;
+        this.stopDesktopTranscriptWatcher();
+        const watcher = new AgyTranscriptWatcher({
+            conversationId: this.conversationId,
+            homeDir: this.homeDir,
+            startFromEnd: true,
+            onEvent: (event) => this.handleTranscriptWatchEvent(event),
+        });
+        this.transcriptWatcher = watcher;
+        void watcher.start();
+    }
+
+    private stopDesktopTranscriptWatcher(): void {
+        if (this.transcriptWatcher) {
+            this.transcriptWatcher.stop();
+            this.transcriptWatcher = null;
+        }
+        this.activeDesktopPreviewLocalId = null;
+    }
+
+    private async syncDesktopModelLabel(): Promise<void> {
+        if (!this.cdpBridge) return;
+        try {
+            const label = await this.cdpBridge.transport.readActiveModelLabel();
+            if (label) {
+                this.session.client.updateMetadata((metadata) => ({
+                    ...metadata,
+                    agySelectedModel: label,
+                }));
+            }
+        } catch { /* best-effort model sync */ }
+    }
+
+    private handleTranscriptWatchEvent(event: AgyTranscriptWatchEvent): void {
+        if (!this.conversationId) return;
+        if (event.type === 'planner_response') {
+            if (event.model) {
+                this.session.client.updateMetadata((metadata) => ({
+                    ...metadata,
+                    agySelectedModel: event.model,
+                }));
+            }
+            // Supersede any temporary DOM preview in place with authoritative complete Markdown
+            // from transcript.jsonl (RL-3: live: true only, zero SQLite double storage).
+            const previewLocalId = this.activeDesktopPreviewLocalId;
+            const localId = previewLocalId ?? `local:agy:${this.conversationId}:${event.stepIndex}`;
+            if (previewLocalId) {
+                this.activeDesktopPreviewLocalId = null;
+            }
+            void this.session.client.sendAgySessionMessage(
+                {
+                    step_index: event.stepIndex,
+                    type: 'PLANNER_RESPONSE',
+                    status: event.status || 'DONE',
+                    content: event.content,
+                    ...(event.model ? { model: event.model } : {}),
+                },
+                this.conversationId,
+                undefined,
+                { localId, replace: true, live: true },
+            );
+            return;
+        }
+        if (event.type === 'update_steps') {
+            void this.session.client.sendAgySessionMessage(
+                {
+                    step_index: event.stepIndex,
+                    type: 'UPDATE_STEPS',
+                    status: 'DONE',
+                    content: JSON.stringify({ steps: event.steps }),
+                },
+                this.conversationId,
+                { name: 'update_steps', args: { steps: event.steps } },
+                { localId: `local:agy:${this.conversationId}:steps`, replace: true, live: true },
+            );
+        }
+    }
+
+    private async disconnectDesktopBridge(): Promise<void> {
+        this.stopDesktopTranscriptWatcher();
+        this.finishDesktopTurn();
+        if (this.unsubscribeDesktopBridge) {
+            this.unsubscribeDesktopBridge();
+            this.unsubscribeDesktopBridge = null;
+        }
+        this.desktopBridgeActive = false;
+        if (this.cdpBridge) {
+            try {
+                await this.cdpBridge.disconnect();
+            } catch { /* ignore */ }
+        }
+    }
+
+    private scheduleDesktopTurnSettle(delayMs: number): void {
+        const turn = this.desktopTurnState;
+        if (!turn || turn.settled) return;
+        if (turn.settleTimer) clearTimeout(turn.settleTimer);
+        turn.settleTimer = setTimeout(() => {
+            this.finishDesktopTurn();
+        }, delayMs);
+        turn.settleTimer.unref?.();
+    }
+
+    private finishDesktopTurn(): void {
+        const turn = this.desktopTurnState;
+        if (!turn || turn.settled) return;
+        turn.settled = true;
+        if (turn.settleTimer) {
+            clearTimeout(turn.settleTimer);
+            turn.settleTimer = null;
+        }
+        if (turn.maxTimer) {
+            clearTimeout(turn.maxTimer);
+            turn.maxTimer = null;
+        }
+        // RL-3: NEVER persist CDP snapshots with live: false into Hub SQLite.
+        // Authoritative history lives strictly in native transcript.jsonl; trigger an immediate watcher poll.
+        void this.transcriptWatcher?.pollNow();
+        this.desktopTurnState = null;
+        turn.resolve();
+    }
+
+    private handleDesktopBridgeEvent(event: ConnectorRealtimeEvent): void {
+        if (event.type === 'user_message' && event.origin === 'desktop') {
+            if (event.text.trim()) {
+                this.session.sendUserMessage(event.text);
+            }
+            return;
+        }
+
+        if (event.type === 'assistant_delta') {
+            const streamId = event.streamId ?? 'main';
+            // RL-3 / FR-2.1: Always replace with clean full DOM snapshot (never prev + delta concatenation).
+            const snapshot = (event.fullText ?? event.delta ?? '').trim();
+            if (!snapshot) return;
+            const turn = this.desktopTurnState;
+            if (turn) {
+                const prev = turn.liveTextByStreamId.get(streamId);
+                if (prev === snapshot) return;
+                turn.liveTextByStreamId.set(streamId, snapshot);
+                turn.sawDelta = true;
+                const localId = `agy-cdp:${turn.turnKey}:${streamId}`;
+                this.activeDesktopPreviewLocalId = localId;
+                void this.session.client.sendAgySessionMessage(
+                    {
+                        step_index: 0,
+                        type: 'PLANNER_RESPONSE',
+                        status: 'ACTIVE',
+                        content: snapshot,
+                    },
+                    this.conversationId ?? undefined,
+                    undefined,
+                    { localId, replace: true, live: true },
+                );
+                if (!turn.sawThinking) {
+                    this.scheduleDesktopTurnSettle(this.desktopTurnSettleMs);
+                }
+            } else {
+                // Unsolicited desktop-initiated turn streaming back to mobile (live preview only)
+                const localId = `agy-cdp:desktop:${streamId}`;
+                this.activeDesktopPreviewLocalId = localId;
+                void this.session.client.sendAgySessionMessage(
+                    {
+                        step_index: 0,
+                        type: 'PLANNER_RESPONSE',
+                        status: 'ACTIVE',
+                        content: snapshot,
+                    },
+                    this.conversationId ?? undefined,
+                    undefined,
+                    { localId, replace: true, live: true },
+                );
+            }
+            return;
+        }
+
+        if (event.type === 'turn_state') {
+            const turn = this.desktopTurnState;
+            if (event.state === 'started') {
+                this.session.onThinkingChange(true);
+                if (turn) {
+                    turn.sawThinking = true;
+                    if (turn.settleTimer) {
+                        clearTimeout(turn.settleTimer);
+                        turn.settleTimer = null;
+                    }
+                }
+            } else if (event.state === 'completed' || event.state === 'aborted') {
+                this.session.onThinkingChange(false);
+                if (turn) {
+                    this.scheduleDesktopTurnSettle(Math.min(DESKTOP_TURN_POST_THINKING_SETTLE_MS, this.desktopTurnSettleMs));
+                } else {
+                    this.session.client.sendSessionEvent({ type: 'ready' });
+                }
+            }
+            return;
+        }
+
+        if (event.type === 'approval_request') {
+            this.session.client.sendSessionEvent({
+                type: 'message',
+                message: 'Antigravity 桌面端正在等待工具审批，请在桌面端确认或取消。',
+            });
+        }
+    }
+
+    private async runDesktopBridgeTurn(
+        prompt: string,
+        localIds: string[],
+        signal: AbortSignal,
+    ): Promise<'handled' | 'fallback_cli'> {
+        if (!this.cdpBridge) {
+            if (this.isPinnedDesktopConversation()) {
+                const offlineErr = await this.buildDesktopBridgeOfflineError('桌面直连桥接未初始化');
+                if (localIds.length > 0) this.session.client.emitMessagesConsumed(localIds);
+                this.session.client.sendSessionEvent({ type: 'error', message: offlineErr.message });
+                this.session.client.sendSessionEvent({ type: 'abort-restore', text: prompt });
+                return 'handled';
+            }
+            return 'fallback_cli';
+        }
+        const connected = await this.tryConnectDesktopBridge();
+        if (!connected) {
+            if (this.isPinnedDesktopConversation()) {
+                // RL-2: NEVER fall back to agy.exe or overwrite agySessionId for desktop-pinned sessions.
+                const offlineErr = await this.buildDesktopBridgeOfflineError(this.lastBridgeFailureReason);
+                if (localIds.length > 0) this.session.client.emitMessagesConsumed(localIds);
+                this.session.client.sendSessionEvent({ type: 'error', message: offlineErr.message });
+                this.session.client.sendSessionEvent({ type: 'abort-restore', text: prompt });
+                return 'handled';
+            }
+            return 'fallback_cli';
+        }
+
+        this.session.onThinkingChange(true);
+        this.activeWebPrompt = prompt;
+        this.activeLocalIds = localIds;
+        this.turnFinalizing = false;
+        this.turnCompleted = false;
+
+        let expectedTitle: string | null = null;
+        if (this.conversationId) {
+            try {
+                expectedTitle = await readAgyConversationTitle(this.conversationId);
+            } catch { /* best-effort title lookup */ }
+        }
+
+        let resolveTurn!: () => void;
+        const turnDone = new Promise<void>((resolve) => { resolveTurn = resolve; });
+        const turnKey = randomUUID().slice(0, 8);
+        const turnState = {
+            turnKey,
+            liveTextByStreamId: new Map<string, string>(),
+            sawThinking: false,
+            sawDelta: false,
+            settleTimer: null as ReturnType<typeof setTimeout> | null,
+            maxTimer: null as ReturnType<typeof setTimeout> | null,
+            resolve: resolveTurn,
+            settled: false,
+        };
+        this.desktopTurnState = turnState;
+
+        const onAbort = () => {
+            void this.cdpBridge?.abortTurnFromMobile({
+                sessionId: this.session.client.sessionId ?? this.conversationId ?? 'agy',
+                expectedConversation: this.conversationId ? { conversationId: this.conversationId } : undefined,
+            });
+            this.finishDesktopTurn();
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+
+        try {
+            let sendResult: Awaited<ReturnType<AgyCdpBridge['sendPromptFromMobile']>>;
+            if (!this.conversationId) {
+                const created = await this.cdpBridge.createConversationFromMobile({
+                    sessionId: this.session.client.sessionId ?? 'agy',
+                    prompt,
+                    localId: localIds[0],
+                    submitMode: 'enter',
+                });
+                if (created.ok && created.conversationId) {
+                    this.conversationId = created.conversationId;
+                    this.session.onSessionFound(created.conversationId);
+                    this.session.client.emitSessionReady();
+                    this.startDesktopTranscriptWatcher();
+                    sendResult = { delivered: true };
+                } else {
+                    sendResult = {
+                        delivered: false,
+                        errorCode: created.errorCode ?? 'BRIDGE_UI_MISMATCH',
+                        mismatchKind: created.mismatchKind,
+                        message: created.message,
+                    };
+                }
+            } else {
+                sendResult = await this.cdpBridge.sendPromptFromMobile({
+                    sessionId: this.session.client.sessionId ?? this.conversationId ?? 'agy',
+                    text: prompt,
+                    localId: localIds[0],
+                    expectedConversation: {
+                        conversationId: this.conversationId,
+                        title: expectedTitle,
+                    },
+                    allowSafeSwitch: true,
+                    submitMode: 'enter',
+                });
+            }
+
+            if (!sendResult.delivered) {
+                this.finishDesktopTurn();
+                if (sendResult.errorCode === 'CDP_DISCONNECTED') {
+                    await this.disconnectDesktopBridge();
+                    if (this.isPinnedDesktopConversation()) {
+                        // RL-2: keep desktop agySessionId pinned, surface AGY_DESKTOP_BRIDGE_OFFLINE and restore draft.
+                        const offlineErr = await this.buildDesktopBridgeOfflineError(sendResult.message);
+                        if (localIds.length > 0) {
+                            this.session.client.emitMessagesConsumed(localIds);
+                        }
+                        this.session.client.sendSessionEvent({ type: 'error', message: offlineErr.message });
+                        this.session.client.sendSessionEvent({ type: 'abort-restore', text: prompt });
+                        return 'handled';
+                    }
+                    this.updateBridgeMetadata('cli-headless');
+                    return 'fallback_cli';
+                }
+                if (localIds.length > 0) {
+                    this.session.client.emitMessagesConsumed(localIds);
+                }
+                this.session.client.sendSessionEvent({
+                    type: 'error',
+                    message: sendResult.message || 'BRIDGE_UI_MISMATCH: 目标对话与 Antigravity 桌面端当前窗口不匹配，已阻止发送。',
+                });
+                this.session.client.sendSessionEvent({ type: 'abort-restore', text: prompt });
+                return 'handled';
+            }
+
+            if (localIds.length > 0) {
+                this.session.client.emitMessagesConsumed(localIds);
+            }
+            this.turnCompleted = true;
+
+            // Bound waiting time so a quiet desktop turn can never hang indefinitely.
+            turnState.maxTimer = setTimeout(() => {
+                this.finishDesktopTurn();
+            }, DESKTOP_TURN_MAX_WAIT_MS);
+            turnState.maxTimer.unref?.();
+
+            // If desktop never shows a thinking indicator and responds quietly, settle after a short grace window.
+            this.scheduleDesktopTurnSettle(Math.max(this.desktopTurnSettleMs * 3, 4_500));
+
+            await turnDone;
+            void this.syncTitleIfKnown();
+            return 'handled';
+        } finally {
+            signal.removeEventListener('abort', onAbort);
+            this.finishDesktopTurn();
+            this.session.onThinkingChange(false);
+            this.activeWebPrompt = null;
+            this.activeLocalIds = [];
+            this.turnFinalizing = false;
+            this.turnCompleted = false;
+        }
     }
 
     private async handleExitFromUi(): Promise<void> {
@@ -359,12 +966,30 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
     /** Local ids of the in-flight delivery (for abort-time acknowledgement). */
     private activeLocalIds: string[] = [];
 
-    /** Serve one queued delivery; only native activity/result proves acceptance. */
+    /** Serve one queued delivery; enforces desktop session identity lock (RL-2) for Antigravity Desktop conversations. */
     private async runTurn(
         prompt: string,
         localIds: string[],
         mode: AgyMode,
         signal: AbortSignal,
+        allowFreshCliFallback = true,
+    ): Promise<boolean> {
+        if ((this.shouldPreferDesktopBridge() || this.isPinnedDesktopConversation()) && !signal.aborted) {
+            const desktopOutcome = await this.runDesktopBridgeTurn(prompt, localIds, signal);
+            if (desktopOutcome === 'handled') {
+                return true;
+            }
+        }
+        return await this.runCliTurn(prompt, localIds, mode, signal, allowFreshCliFallback);
+    }
+
+    /** Serve one queued delivery over headless agy CLI; only native activity/result proves acceptance. */
+    private async runCliTurn(
+        prompt: string,
+        localIds: string[],
+        mode: AgyMode,
+        signal: AbortSignal,
+        allowFreshCliFallback = true,
     ): Promise<boolean> {
         const onAbort = () => { void this.terminateChild(); };
         signal.addEventListener('abort', onAbort, { once: true });
@@ -430,6 +1055,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         let accepted = false;
         let resultFailure: string | null = null;
         let sawResult = false;
+        let retryFreshCliConversation = false;
         // Flush every pending planner step (result envelope AND turn close, so
         // prose emitted before a pre-result crash is not lost).
         let lastPlannerContent: string | null = null;
@@ -563,9 +1189,10 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         let softDenyReported = false;
         const reportSoftDeny = () => {
             if (softDenyReported || !/auto-denied|permissions\.allow|allow-rule/i.test(stream.stderrTail)) return;
+            const matchedTool = matchAgySoftDenyTool(stream.stderrTail);
+            if (!matchedTool && !/permissions\.allow|allow-rule/i.test(stream.stderrTail)) return;
             softDenyReported = true;
-            const toolMatch = /(run_command|edit_file|write_file|delete_file|[a-z0-9_]+)\s+(?:was\s+)?auto-denied/i.exec(stream.stderrTail);
-            const toolLabel = toolMatch?.[1] && toolMatch[1].toLowerCase() !== 'was' ? `（${toolMatch[1]}）` : '';
+            const toolLabel = matchedTool ? `（${matchedTool}）` : '';
             this.session.client.sendSessionEvent({
                 type: 'message',
                 message: `Antigravity 无头模式自动拒绝了工具调用${toolLabel}。请在配置面板将权限切换为「自动执行（Always Proceed）」后重发。`,
@@ -725,36 +1352,50 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                             void sendPlanner(entry, streamed && entry.step_index !== undefined ? { localId: stepLocalId(entry.step_index), replace: true } : undefined);
                         }
                     }
-                    accepted = true;
-                    // The authoritative result arrived: seal the turn so
-                    // a Stop/kill during finalization cannot restore it.
-                    this.turnCompleted = true;
-                    // A FAILURE envelope proves the prompt ran but the
-                    // turn failed; surface it (exit code may still be 0).
                     if (event.status !== 'SUCCESS') {
+                        const rawError = event.error?.trim()
+                            || `agy turn failed: ${event.status}`;
+                        if (allowFreshCliFallback && this.conversationId && !this.isPinnedDesktopConversation() && isTrajectoryNotFoundError(rawError)) {
+                            // Antigravity Desktop (~/.gemini/antigravity) and agy CLI (~/.gemini/antigravity-cli)
+                            // keep isolated trajectory stores. When a Desktop conversation is opened in CLI fallback
+                            // mode, clear the unreachable Desktop UUID and seamlessly continue in a new CLI thread.
+                            logger.warn(`[agy-headless] conversation ${this.conversationId} not found in agy CLI store; retrying as fresh CLI continuation`);
+                            this.conversationId = null;
+                            retryFreshCliConversation = true;
+                            stream.retiring = true;
+                            finalize();
+                            break;
+                        }
+                        accepted = true;
+                        this.turnCompleted = true;
                         // The reason lives in `error`; `response` is the
                         // answer field and stays filled on a failed turn,
                         // so reading it here repeated the whole answer in
                         // the chat as if it were the failure text.
-                        resultFailure = event.error?.trim()
-                            || `agy turn failed: ${event.status}`;
-                    } else if (event.response?.trim()) {
-                        const response = event.response.trim();
-                        // Deliver the authoritative final answer unless
-                        // it was already emitted verbatim (trimmed — the
-                        // envelope often carries a trailing newline the
-                        // delta stream does not): a tool turn with
-                        // completed pre-tool narration but no final
-                        // agent_response would otherwise lose it.
-                        if (lastPlannerContent?.trim() !== response) {
-                            void sendPlanner({
-                                step_index: -1,
-                                source: 'MODEL',
-                                type: 'PLANNER_RESPONSE',
-                                status: 'DONE',
-                                created_at: '',
-                                content: response,
-                            });
+                        resultFailure = rawError;
+                    } else {
+                        accepted = true;
+                        // The authoritative result arrived: seal the turn so
+                        // a Stop/kill during finalization cannot restore it.
+                        this.turnCompleted = true;
+                        if (event.response?.trim()) {
+                            const response = event.response.trim();
+                            // Deliver the authoritative final answer unless
+                            // it was already emitted verbatim (trimmed — the
+                            // envelope often carries a trailing newline the
+                            // delta stream does not): a tool turn with
+                            // completed pre-tool narration but no final
+                            // agent_response would otherwise lose it.
+                            if (lastPlannerContent?.trim() !== response) {
+                                void sendPlanner({
+                                    step_index: -1,
+                                    source: 'MODEL',
+                                    type: 'PLANNER_RESPONSE',
+                                    status: 'DONE',
+                                    created_at: '',
+                                    content: response,
+                                });
+                            }
                         }
                     }
                     void this.syncTitleIfKnown();
@@ -782,6 +1423,14 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             if (stream.onClose === handleClose) stream.onClose = null;
             resetTurn();
         }
+        if (retryFreshCliConversation && !signal.aborted && !this.loopAbortController.signal.aborted) {
+            await this.terminateChild(true);
+            this.session.client.sendSessionEvent({
+                type: 'message',
+                message: '该会话创建于 Antigravity 桌面端，后台 agy CLI 无法直接读取桌面端隔离会话库；已自动在后台 CLI 新建续聊会话（如需与原桌面会话实时同步，请在电脑端以直连模式启动 Antigravity）。',
+            });
+            return await this.runCliTurn(prompt, localIds, mode, signal, false);
+        }
         return accepted;
     }
 
@@ -804,11 +1453,26 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             messageBuffer.addMessage('Starting agy session...', 'status');
         }
 
+        if (this.shouldPreferDesktopBridge()) {
+            await this.tryConnectDesktopBridge();
+        }
+
+        if (this.session.startedBy === 'runner') {
+            this.idleSleepMonitor = startIdleSleepMonitor({
+                logTag: 'agy-headless',
+                isBusy: () => Boolean(this.activeTurn || this.desktopTurnState || this.session.thinking || session.queue.size() > 0 || this.retryDelivery),
+                onIdleSleep: () => {
+                    this.loopAbortController.abort();
+                },
+            });
+        }
+
         try {
             let consecutiveUnaccepted = 0;
             while (!this.exitReason && !this.loopAbortController.signal.aborted) {
                 const msg = await session.queue.waitForMessagesAndGetAsString(this.loopAbortController.signal);
                 if (!msg) break;
+                this.idleSleepMonitor?.touch();
                 const localIds = (msg.items ?? [])
                     .map((item) => item.localId)
                     .filter((localId): localId is string => Boolean(localId));
@@ -929,9 +1593,12 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 }
             }
         } finally {
+            this.idleSleepMonitor?.stop();
+            this.idleSleepMonitor = null;
             this.clearAbortHandlers(session.client.rpcHandlerManager);
             this.restoreRetryDelivery();
             await this.terminateChild(true);
+            await this.disconnectDesktopBridge();
         }
         logger.debug('[agy-headless]: main loop ended');
     }
@@ -939,6 +1606,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
     protected async cleanup(): Promise<void> {
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         await this.terminateChild(true);
+        await this.disconnectDesktopBridge();
         logger.debug('[agy-headless]: cleanup done');
     }
 }

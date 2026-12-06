@@ -51,9 +51,9 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("hapiVersionCode").map { value ->
             value.toInt().also { require(it > 0) { "hapiVersionCode must be positive" } }
-        }.orElse(13).get()
+        }.orElse(14).get()
         // AnyHarness distribution version; wire protocol is versioned independently.
-        versionName = providers.gradleProperty("hapiVersionName").orElse("0.13.0").get()
+        versionName = providers.gradleProperty("hapiVersionName").orElse("0.14.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

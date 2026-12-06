@@ -126,6 +126,18 @@ data class ResumeSessionResponse(
 )
 
 /**
+ * `POST /api/sessions/:id/messages` — returns `{ok, sessionId?, deduplicated?}`.
+ * When sending to a dormant session triggers atomic hub-side resume that spawns
+ * a superseding row, [sessionId] carries the resolved target session id.
+ */
+@Serializable
+data class SendMessageResponse(
+    val ok: Boolean = true,
+    val sessionId: String? = null,
+    val deduplicated: Boolean = false,
+)
+
+/**
  * `POST /api/sessions/:id/reopen` (`ReopenSessionResponseSchema`). Same
  * superseding-[sessionId] caveat as [ResumeSessionResponse].
  */
@@ -376,4 +388,16 @@ data class MessageFullOutputResponse(
     val content: kotlinx.serialization.json.JsonElement? = null,
     val fullOutput: String? = null,
     val error: String? = null,
+)
+
+/** `POST /api/machines/:id/agy-bridge/relaunch` — guarded remote Antigravity 9333 bridge relaunch (v0.14.0). */
+@Serializable
+data class AgyBridgeRelaunchResponse(
+    val ok: Boolean = false,
+    val ready: Boolean = false,
+    val port: Int? = null,
+    val code: String? = null,
+    val requiresForceConfirm: Boolean = false,
+    val error: String? = null,
+    val message: String? = null,
 )

@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite'
 import { QueueControlSchema } from '@hapi/protocol'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { preserveSessionTitle } from './sessionTitleLock'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
@@ -944,12 +944,149 @@ export function getSessionsByNamespace(db: Database, namespace: string): StoredS
     return rows.map(toStoredSession)
 }
 
+export interface DeletedLocalSessionTombstone {
+    namespace: string
+    flavor: string
+    nativeSessionId: string
+    deletedAt: number
+    nativeModifiedAt: number
+    lastUserMessageHash: string
+}
+
+export function hashLocalUserMessage(raw: string | null | undefined): string {
+    if (typeof raw !== 'string') return ''
+    const normalized = raw.replace(/\s+/g, ' ').trim()
+    if (!normalized) return ''
+    return createHash('sha256').update(normalized, 'utf8').digest('hex')
+}
+
+function extractLocalTombstoneIdentity(
+    metadataRaw: string | null | undefined,
+    updatedAt: number
+): { flavor: string; nativeSessionId: string; nativeModifiedAt: number; lastUserMessageHash: string } | null {
+    if (!metadataRaw) return null
+    let meta: Record<string, unknown>
+    try {
+        const parsed = JSON.parse(metadataRaw) as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+        meta = parsed as Record<string, unknown>
+    } catch {
+        return null
+    }
+    const candidates: Array<{ flavor: string; id: unknown }> = [
+        { flavor: 'agy', id: meta.agySessionId },
+        { flavor: 'codex', id: meta.codexSessionId },
+        { flavor: 'dsh', id: meta.dshSessionId },
+    ]
+    const flavorHint = typeof meta.flavor === 'string' ? meta.flavor : null
+    const ordered = flavorHint
+        ? [...candidates.filter(c => c.flavor === flavorHint), ...candidates.filter(c => c.flavor !== flavorHint)]
+        : candidates
+    const hit = ordered.find(c => typeof c.id === 'string' && c.id.trim().length > 0)
+    if (!hit) return null
+
+    const mirror = meta.localSessionMirror && typeof meta.localSessionMirror === 'object'
+        ? meta.localSessionMirror as { modifiedAt?: unknown }
+        : null
+    const summary = meta.summary && typeof meta.summary === 'object'
+        ? meta.summary as { text?: unknown; updatedAt?: unknown }
+        : null
+    const mirrorMod = typeof mirror?.modifiedAt === 'number' && Number.isFinite(mirror.modifiedAt) ? mirror.modifiedAt : 0
+    const summaryMod = typeof summary?.updatedAt === 'number' && Number.isFinite(summary.updatedAt) ? summary.updatedAt : 0
+    const nativeModifiedAt = mirrorMod > 0
+        ? mirrorMod
+        : summaryMod > 0
+            ? summaryMod
+            : (Number.isFinite(updatedAt) ? updatedAt : 0)
+    const lastText = typeof summary?.text === 'string' && summary.text.trim()
+        ? summary.text
+        : (typeof meta.name === 'string' ? meta.name : '')
+    return {
+        flavor: hit.flavor,
+        nativeSessionId: String(hit.id).trim(),
+        nativeModifiedAt,
+        lastUserMessageHash: hashLocalUserMessage(lastText)
+    }
+}
+
+export function getDeletedLocalSessionTombstones(
+    db: Database,
+    namespace: string
+): Map<string, DeletedLocalSessionTombstone> {
+    const rows = prepareCached(db, `
+        SELECT namespace, flavor, native_session_id, deleted_at, native_modified_at, last_user_message_hash
+        FROM deleted_local_sessions
+        WHERE namespace = ?
+    `).all(namespace) as Array<{
+        namespace: string
+        flavor: string
+        native_session_id: string
+        deleted_at: number
+        native_modified_at: number
+        last_user_message_hash: string
+    }>
+    const map = new Map<string, DeletedLocalSessionTombstone>()
+    for (const row of rows) {
+        map.set(`${row.flavor}:${row.native_session_id}`, {
+            namespace: row.namespace,
+            flavor: row.flavor,
+            nativeSessionId: row.native_session_id,
+            deletedAt: row.deleted_at,
+            nativeModifiedAt: row.native_modified_at,
+            lastUserMessageHash: row.last_user_message_hash ?? ''
+        })
+    }
+    return map
+}
+
+export function upsertDeletedLocalSessionTombstone(
+    db: Database,
+    tombstone: DeletedLocalSessionTombstone
+): void {
+    prepareCached(db, `
+        INSERT OR REPLACE INTO deleted_local_sessions (
+            namespace, flavor, native_session_id, deleted_at, native_modified_at, last_user_message_hash
+        ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+        tombstone.namespace,
+        tombstone.flavor,
+        tombstone.nativeSessionId,
+        tombstone.deletedAt,
+        tombstone.nativeModifiedAt,
+        tombstone.lastUserMessageHash
+    )
+}
+
+export function removeDeletedLocalSessionTombstone(
+    db: Database,
+    namespace: string,
+    flavor: string,
+    nativeSessionId: string
+): boolean {
+    const result = prepareCached(db, `
+        DELETE FROM deleted_local_sessions
+        WHERE namespace = ? AND flavor = ? AND native_session_id = ?
+    `).run(namespace, flavor, nativeSessionId)
+    return result.changes > 0
+}
+
 export function deleteSession(db: Database, id: string, namespace: string): boolean {
     return runInTransaction(db, () => {
         const existing = prepareCached(db,
-            'SELECT 1 FROM sessions WHERE id = ? AND namespace = ?'
-        ).get(id, namespace)
+            'SELECT metadata, updated_at FROM sessions WHERE id = ? AND namespace = ?'
+        ).get(id, namespace) as { metadata: string | null; updated_at: number } | null
         if (!existing) return false
+        const identity = extractLocalTombstoneIdentity(existing.metadata, existing.updated_at)
+        if (identity) {
+            upsertDeletedLocalSessionTombstone(db, {
+                namespace,
+                flavor: identity.flavor,
+                nativeSessionId: identity.nativeSessionId,
+                deletedAt: Date.now(),
+                nativeModifiedAt: identity.nativeModifiedAt,
+                lastUserMessageHash: identity.lastUserMessageHash
+            })
+        }
         removeMessageContentSearchForSession(db, id)
         const result = prepareCached(db,
             'DELETE FROM sessions WHERE id = ? AND namespace = ?'

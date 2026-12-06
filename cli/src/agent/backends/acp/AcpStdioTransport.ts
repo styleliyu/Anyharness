@@ -87,8 +87,12 @@ export class AcpStdioTransport {
         rejectDispatched: (error: Error) => void;
     }>();
     private readonly requestHandlers = new Map<string, RequestHandler>();
+    private readonly closeListeners = new Set<(error: Error) => void>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private readonly ignorePreInitBanners: boolean;
+    private initialized = false;
+    private preInitIgnoredLines = 0;
     private buffer = '';
     private recentStderr = '';
     private stderrParseBuffer = '';
@@ -109,14 +113,19 @@ export class AcpStdioTransport {
     private static readonly RECENT_STDERR_WINDOW = 8_000;
     /** Max stderr attached to the close Error (prefer model-rejection head). */
     private static readonly CLOSE_STDERR_CAP = 4_000;
+    /** Bound on ignored non-JSON startup banner lines before `initialize` completes (DSH / generic ACP). */
+    static readonly MAX_PRE_INIT_IGNORED_LINES = 20;
 
     static async create(options: {
         command: string;
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        /** Ignore non-JSON stdout banners (e.g. "Checking for update") until `initialize` completes. Defaults to true for non-Cursor ACP backends. */
+        ignorePreInitBanners?: boolean;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.command === 'agent';
+        const ignorePreInitBanners = options.ignorePreInitBanners ?? !shouldGuardAgentCli;
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {
@@ -127,7 +136,7 @@ export class AcpStdioTransport {
                         options.args ?? [],
                         buildAcpStdioSpawnOptions(options.env, options.cwd)
                     ) as ChildProcessWithoutNullStreams;
-                    return new AcpStdioTransport(process, true, options.command);
+                    return new AcpStdioTransport(process, true, options.command, ignorePreInitBanners);
                 } catch (error) {
                     unregisterActiveAcpTransport();
                     throw error;
@@ -138,8 +147,11 @@ export class AcpStdioTransport {
         }
 
         const resolved = resolveWindowsCmdShim(options.command, options.args ?? []);
+        const spawnEnv = resolved.env
+            ? { ...(options.env ?? {}), ...resolved.env }
+            : options.env;
         const spawnOpts: SpawnOptions = {
-            ...buildAcpStdioSpawnOptions(options.env, options.cwd),
+            ...buildAcpStdioSpawnOptions(spawnEnv, options.cwd),
             shell: resolved.needsShell
         };
         const process = spawn(
@@ -147,13 +159,19 @@ export class AcpStdioTransport {
             resolved.args,
             spawnOpts
         ) as ChildProcessWithoutNullStreams;
-        return new AcpStdioTransport(process, false, options.command);
+        return new AcpStdioTransport(process, false, options.command, ignorePreInitBanners);
     }
 
-    private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string) {
+    private constructor(
+        process: ChildProcessWithoutNullStreams,
+        shouldGuardAgentCli: boolean,
+        command: string,
+        ignorePreInitBanners = !shouldGuardAgentCli
+    ) {
         this.shouldGuardAgentCli = shouldGuardAgentCli;
         this.command = command;
         this.process = process;
+        this.ignorePreInitBanners = ignorePreInitBanners;
 
         if (this.shouldGuardAgentCli) {
             const childPid = typeof this.process.pid === 'number' ? this.process.pid : null;
@@ -264,6 +282,19 @@ export class AcpStdioTransport {
         this.stderrErrorHandler = handler;
     }
 
+    onClose(listener: (error: Error) => void): () => void {
+        this.closeListeners.add(listener);
+        return () => this.closeListeners.delete(listener);
+    }
+
+    isClosed(): boolean {
+        return this.closed || this.exited;
+    }
+
+    markInitialized(): void {
+        this.initialized = true;
+    }
+
     registerRequestHandler(method: string, handler: RequestHandler): void {
         this.requestHandlers.set(method, handler);
     }
@@ -358,6 +389,9 @@ export class AcpStdioTransport {
         this.pending.set(id, {
             resolve: (value) => {
                 clearTimers();
+                if (method === 'initialize') {
+                    this.initialized = true;
+                }
                 if (!dispatchSettled) {
                     dispatchSettled = true;
                     resolveDispatched();
@@ -481,6 +515,19 @@ export class AcpStdioTransport {
                 logger.debug('[ACP] Ignoring Cursor worktree stdout banner', { line });
                 return;
             }
+            if (
+                this.ignorePreInitBanners
+                && !this.initialized
+                && this.preInitIgnoredLines < AcpStdioTransport.MAX_PRE_INIT_IGNORED_LINES
+            ) {
+                this.preInitIgnoredLines += 1;
+                logger.debug('[ACP] Ignored pre-init banner line', {
+                    command: this.command,
+                    line,
+                    count: this.preInitIgnoredLines
+                });
+                return;
+            }
 
             const protocolError = new Error('Failed to parse JSON-RPC from ACP agent');
             this.protocolError = protocolError;
@@ -584,6 +631,9 @@ export class AcpStdioTransport {
         this.closed = true;
         this.closeError = error;
         this.rejectAllPending(error);
+        for (const listener of this.closeListeners) {
+            try { listener(error); } catch { /* isolate close listener errors */ }
+        }
     }
 
     private rejectAllPending(error: Error): void {

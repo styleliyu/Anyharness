@@ -149,6 +149,7 @@ function validateConfig(input, options = {}) {
         preventSleep: input.preventSleep !== false,
         closeToTray: input.closeToTray !== false,
         desktopNotifications: input.desktopNotifications !== false,
+        allowRemoteAgyBridgeRelaunch: input.allowRemoteAgyBridgeRelaunch !== false,
         trayHintShown: input.trayHintShown === true,
         theme: input.theme === 'dark' ? 'dark' : 'light'
     };
@@ -175,6 +176,7 @@ function loadConfig(home, pruned = null) {
         preventSleep: true,
         closeToTray: true,
         desktopNotifications: true,
+        allowRemoteAgyBridgeRelaunch: true,
         trayHintShown: false,
         theme: 'light'
     };
@@ -199,11 +201,13 @@ function buildEnvironment(home, config, token, port, inherited = process.env) {
         if (/^(HAPI_|CLI_API_TOKEN$|DSH_HOME$|DSH_PERMISSION_MODE$|COPILOT_CLI_PATH$)/.test(key)) delete env[key];
     }
     const listenHost = config.lanEnabled !== false ? '0.0.0.0' : '127.0.0.1';
+    const userDshHome = path.join(os.homedir(), '.dsh');
+    const resolvedDshHome = fs.existsSync(userDshHome) ? userDshHome : path.join(home, 'dsh');
     Object.assign(env, { HAPI_HOME: path.join(home, 'hub'), HAPI_API_URL: `http://127.0.0.1:${port}`,
         HAPI_LISTEN_HOST: listenHost, HAPI_LISTEN_PORT: String(port), CLI_API_TOKEN: token,
         HAPI_ANDROID_PUSH: 'off',
         HAPI_WORKSPACE_ACCESS: 'scoped',
-        DSH_HOME: path.join(home, 'dsh'), NO_PROXY: 'localhost,127.0.0.1,::1' });
+        DSH_HOME: resolvedDshHome, NO_PROXY: 'localhost,127.0.0.1,::1' });
     if (config.publicUrl && (config.ingressMode === 'custom' || !config.ingressMode)) env.HAPI_PUBLIC_URL = config.publicUrl;
     if (config.relayForceTcp !== false) env.HAPI_RELAY_FORCE_TCP = '1';
     const directories = [];
@@ -227,9 +231,9 @@ function buildEnvironment(home, config, token, port, inherited = process.env) {
         }
     }
     env.PATH = [...directories, inherited.PATH ?? ''].join(path.delimiter);
-    // Link the existing protected DSH credential store; never copy its contents.
-    const credentials = path.join(os.homedir(), '.dsh', '.credentials.yaml');
-    if (fs.existsSync(credentials) && !config.agents.dsh?.args?.length) {
+    // Link the existing protected DSH credential store only when using an isolated DSH_HOME.
+    const credentials = path.join(userDshHome, '.credentials.yaml');
+    if (resolvedDshHome !== userDshHome && fs.existsSync(credentials) && !config.agents.dsh?.args?.length) {
         const patch = path.join(home, 'dsh-credentials.yml');
         fs.mkdirSync(home, { recursive: true });
         fs.writeFileSync(patch, `- id: credentials\n  config:\n    path: ${JSON.stringify(credentials.replaceAll('\\', '/'))}\n    watch: false\n`, { mode: 0o600 });

@@ -43,6 +43,7 @@ import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SendMessageResponse
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionCapabilities
@@ -203,9 +204,10 @@ private class RecordingChatApi : ChatSessionApi {
     override suspend fun getQueuedState(sessionId: String, localIds: List<String>): QueuedStateResponse =
         QueuedStateResponse(queuedLocalIds = localIds, invokedLocalMessages = emptyList())
 
-    override suspend fun sendMessage(sessionId: String, message: SendMessageRequest) {
+    override suspend fun sendMessage(sessionId: String, message: SendMessageRequest): SendMessageResponse {
         sendCalls.value = sendCalls.value + (sessionId to message)
         sendFailures.removeFirstOrNull()?.let { throw it }
+        return SendMessageResponse(ok = true, sessionId = sessionId)
     }
 
     override suspend fun cancelMessage(sessionId: String, messageId: String): CancelMessageResponse {

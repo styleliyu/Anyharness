@@ -43,7 +43,9 @@ describe('persistent desktop configuration', () => {
         });
         expect(env.CLI_API_TOKEN).toBe('own-token'); expect(env.HAPI_API_URL).toBe('http://127.0.0.1:3456');
         expect(env.DSH_PERMISSION_MODE).toBeUndefined(); expect(env.HAPI_EXTRA_HEADERS_JSON).toBeUndefined();
-        expect(env.SYSTEMROOT).toBe('C:\\Windows'); expect(env.DSH_HOME).toBe(path.join(home, 'dsh'));
+        const userDshHome = path.join(os.homedir(), '.dsh');
+        const expectedDshHome = fs.existsSync(userDshHome) ? userDshHome : path.join(home, 'dsh');
+        expect(env.SYSTEMROOT).toBe('C:\\Windows'); expect(env.DSH_HOME).toBe(expectedDshHome);
     });
     test('keeps configured agent paths separate and passes ACP arguments without a shell command', () => {
         const home = temporary();

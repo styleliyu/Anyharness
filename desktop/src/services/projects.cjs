@@ -65,13 +65,16 @@ function isExcludedWorkspacePath(normalizedPath, home = os.homedir(), platform =
         if (/^[a-z]:\\(windows|program files|program files \(x86\)|programdata|recovery|\$recycle\.bin)(\\|$)/i.test(key)) return true;
         if (excludeTemp && (key.includes('\\appdata\\local\\temp\\') || key.endsWith('\\appdata\\local\\temp'))) return true;
     }
+    const allowAgentConfigDirs = options.allowAgentConfigDirs === true;
     const excludedPrefixes = [
-        path.join(home, '.codex'),
-        path.join(home, '.dsh'),
-        path.join(home, '.gemini'),
-        path.join(home, '.claude'),
-        path.join(home, '.cursor'),
-        path.join(home, '.pi'),
+        ...(allowAgentConfigDirs ? [] : [
+            path.join(home, '.codex'),
+            path.join(home, '.dsh'),
+            path.join(home, '.gemini'),
+            path.join(home, '.claude'),
+            path.join(home, '.cursor'),
+            path.join(home, '.pi')
+        ]),
         ...(excludeTemp ? [os.tmpdir()] : [])
     ].map(item => workspaceKeyFor(item, platform)).filter(Boolean);
     for (const prefix of excludedPrefixes) {
@@ -188,7 +191,7 @@ function extractDshWorkspaces(dshHomes) {
             for (const entry of Object.values(ws.tables.workspaces)) {
                 if (typeof entry?.path === 'string' && entry.path.trim()) {
                     const ts = Date.parse(entry.updatedAt || entry.createdAt || '') || 0;
-                    results.push({ path: entry.path.trim(), source: 'dsh', lastActiveAt: ts });
+                    results.push({ path: entry.path.trim(), source: 'dsh', lastActiveAt: ts, explicitWorkspace: true });
                 }
             }
         }
@@ -202,6 +205,21 @@ function extractDshWorkspaces(dshHomes) {
                     results.push({ path: cwd.trim(), source: 'dsh', lastActiveAt: Math.max(lastPrompt, createdAt) });
                 }
             }
+        }
+        const shardsDir = path.join(dshHome, 'storages', 'session_projcache', 'sessions');
+        if (fs.existsSync(shardsDir)) {
+            try {
+                for (const item of fs.readdirSync(shardsDir, { withFileTypes: true })) {
+                    if (!item.isFile() || !item.name.toLowerCase().endsWith('.json')) continue;
+                    const shard = readJsonCached(path.join(shardsDir, item.name));
+                    const cwd = shard?.identity?.cwd || shard?.cwd;
+                    if (typeof cwd === 'string' && cwd.trim()) {
+                        const lastPrompt = Number(shard?.rows?.sessionListMetadata?.val?.lastPromptAt) || 0;
+                        const createdAt = Number(shard?.identity?.createdAt) || 0;
+                        results.push({ path: cwd.trim(), source: 'dsh', lastActiveAt: Math.max(lastPrompt, createdAt) });
+                    }
+                }
+            } catch { /* ignore */ }
         }
     }
     return results;
@@ -303,7 +321,13 @@ function discoverAgentWorkspaces(options = {}) {
     for (const entry of rawEntries) {
         const norm = normalizeWorkspacePath(entry.path, platform);
         if (!norm) continue;
-        if (options.includeExcluded !== true && isExcludedWorkspacePath(norm.path, home, platform, { excludeTemp: options.excludeTemp })) continue;
+        if (
+            options.includeExcluded !== true
+            && isExcludedWorkspacePath(norm.path, home, platform, {
+                excludeTemp: options.excludeTemp,
+                allowAgentConfigDirs: entry.explicitWorkspace === true
+            })
+        ) continue;
         const existing = merged.get(norm.key);
         if (existing) {
             if (!existing.sources.includes(entry.source)) existing.sources.push(entry.source);

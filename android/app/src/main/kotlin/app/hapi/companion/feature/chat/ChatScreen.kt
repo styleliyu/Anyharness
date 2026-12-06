@@ -185,6 +185,8 @@ internal fun ChatScreen(
     var gitRefreshTick by remember(viewModel.sessionId) { mutableStateOf(0) }
     val queueBusy by viewModel.queueBusy.collectAsState()
     val bridgeMismatch by viewModel.bridgeMismatch.collectAsState()
+    val agyBridgeOffline by viewModel.agyBridgeOffline.collectAsState()
+    var agyRelaunchConfirmOpen by remember { mutableStateOf(false) }
     val editingQueue by viewModel.editingQueue.collectAsState()
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
     val appGraph = LocalAppGraph.current
@@ -513,6 +515,13 @@ internal fun ChatScreen(
                             Text(if (configState.catalogRefreshPending) "模型目录刷新中，草稿已保留" else "设置尚未确认，后续输入已暂停", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = { configSheetSection = ConfigSheetSection.ALL }) { Text("核对设置") }
                         }
+                    }
+                    agyBridgeOffline?.let { offline ->
+                        AgyBridgeOfflineBar(
+                            state = offline,
+                            onRequestRelaunch = { agyRelaunchConfirmOpen = true },
+                            onDismiss = viewModel::dismissAgyBridgeOffline,
+                        )
                     }
                     bridgeMismatch?.let { mismatch ->
                         BridgeMismatchBar(
@@ -862,6 +871,54 @@ internal fun ChatScreen(
             },
         )
     }
+    if (agyRelaunchConfirmOpen && agyBridgeOffline != null) {
+        val offline = agyBridgeOffline!!
+        AlertDialog(
+            onDismissRequest = { agyRelaunchConfirmOpen = false },
+            title = { Text("在电脑上重挂调试端口（${offline.port}）？") },
+            text = {
+                Text(
+                    "将尝试优雅关闭电脑端 Antigravity（不强制杀进程），并仅在 127.0.0.1:${offline.port} 挂载调试端口重启，随后即可继续在原桌面会话中对话。其它应用不受影响。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        agyRelaunchConfirmOpen = false
+                        viewModel.relaunchAgyBridge(forceHungTray = false)
+                    },
+                ) {
+                    Text("确认重挂", color = MaterialTheme.colorScheme.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { agyRelaunchConfirmOpen = false }) { Text("取消") }
+            },
+        )
+    }
+    if (agyBridgeOffline?.requiresForceConfirm == true) {
+        val offline = agyBridgeOffline!!
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAgyBridgeOffline() },
+            title = { Text("优雅退出超时，是否强制清理托盘进程？") },
+            text = {
+                Text(
+                    offline.statusHint
+                        ?: "Antigravity 仍在系统托盘驻留且超过 6 秒未退出。仅在确认没有未保存操作时点击「强制清理并重启」。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.relaunchAgyBridge(forceHungTray = true) },
+                ) {
+                    Text("强制清理并重启", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissAgyBridgeOffline() }) { Text("取消") }
+            },
+        )
+    }
     if (deleteDialogOpen) {
         DeleteSessionDialog(
             sessionTitle = state.header.title,
@@ -1181,13 +1238,15 @@ private fun buildModelPillLabel(config: SessionConfigUi): String? {
     val hasCatalog = config.modelOptions != null || config.modelOptionsLoading || config.effortOptions != null
     if (!hasCatalog && config.model.isNullOrBlank()) return null
     val normalizedModel = if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
-    val matchedModel = config.modelOptions?.firstOrNull { it.value == normalizedModel }?.label
+    val rawMatched = config.modelOptions?.firstOrNull { it.value == normalizedModel }?.label
+        ?: normalizedModel
+    val matchedModel = ModelLabelFormatter.formatModelLabel(rawMatched, config.flavor)
         ?: normalizedModel?.substringAfterLast('/')
         ?: "默认模型"
     val normalizedEffort = if (config.flavor == "claude") ModelCatalog.normalizeClaudeEffort(config.effort) else config.effort
     val effortSuffix = config.effortOptions?.firstOrNull { it.value == normalizedEffort }?.label
         ?.takeIf { normalizedEffort != null && it.isNotBlank() && !it.equals("default", ignoreCase = true) }
-    val base = matchedModel.take(18)
+    val base = matchedModel.take(22)
     return if (effortSuffix != null) "$base · ${effortSuffix.take(6)}" else base
 }
 
@@ -1210,6 +1269,74 @@ private fun compactPermissionLabel(mode: PermissionMode): String = when (mode.wi
  * Inactive-session affordance above the composer: sending auto-resumes
  * (B-M3ab), Reopen is the explicit restart without a message.
  */
+@Composable
+private fun AgyBridgeOfflineBar(
+    state: AgyBridgeOfflineState,
+    onRequestRelaunch: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = if (state.processRunning) {
+                    "Antigravity 桌面调试端口（${state.port}）未开启"
+                } else {
+                    "Antigravity 桌面直连通道（${state.port}）离线"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = state.statusHint ?: state.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.relaunching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "重挂中…",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                } else {
+                    TextButton(onClick = onDismiss) {
+                        Text("稍后再说", fontSize = 12.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                    }
+                    TextButton(onClick = onRequestRelaunch) {
+                        Text(
+                            "在电脑上重挂调试端口（${state.port}）",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun BridgeMismatchBar(
     mismatch: BridgeMismatchState,
@@ -1475,7 +1602,8 @@ private fun EmptyChat() {
  */
 internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when (notice) {
     ChatNotice.AttachmentsUploading -> context.getString(R.string.chat_notice_attachments_uploading)
-    ChatNotice.ResumeFailed -> context.getString(R.string.chat_notice_resume_failed)
+    is ChatNotice.ResumeFailed -> notice.detail?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_notice_resume_failed)
+    is ChatNotice.SendFailed -> notice.detail?.takeIf { it.isNotBlank() } ?: "发送消息失败，请点击消息下方重试"
     ChatNotice.QueuedEditKeptDraft -> context.getString(R.string.chat_notice_edit_kept_draft)
     ChatNotice.QueuedEditScheduleDropped -> context.getString(R.string.chat_notice_edit_schedule_dropped)
     ChatNotice.ScheduleAttachmentConflict -> context.getString(R.string.chat_notice_schedule_attachment_conflict)
@@ -1493,4 +1621,6 @@ internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when
     is ChatNotice.ReadStateFailed -> notice.detail ?: context.getString(R.string.chat_notice_read_state_failed)
     is ChatNotice.ConfigUpdateFailed -> notice.detail ?: context.getString(R.string.chat_notice_config_failed)
     is ChatNotice.BridgeUiMismatch -> notice.detail ?: "桌面窗口界面不匹配，已阻止发送以防误触，可一键转后台 CLI 继续聊"
+    is ChatNotice.AgyBridgeRelaunched -> notice.detail
+    is ChatNotice.AgyBridgeRelaunchFailed -> notice.detail ?: "远程重挂 Antigravity 调试端口失败，请在电脑端手动重启"
 }

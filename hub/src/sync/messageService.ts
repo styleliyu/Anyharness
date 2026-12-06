@@ -984,7 +984,7 @@ export class MessageService {
             deliveryMode?: MessageDeliveryMode
         },
         onAccepted?: (sessionId: string) => void
-    ): Promise<{ actualSessionId: string; createdAt: number }> {
+    ): Promise<{ actualSessionId: string; createdAt: number; deduplicated: boolean }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
         // upload directory which `cleanupUploadDir` purges on session end; a
@@ -1054,13 +1054,12 @@ export class MessageService {
         })
         const actualSessionId = inserted.sessionId
         const msg = inserted.message
-        // A duplicate localId is an idempotent retry, not proof that the
-        // original Pi turn still exists. Its stored row may retain steer
-        // provenance from a POST whose response was lost, so deliver the
-        // duplicate through the same turn-safe deferred view as reconnect.
-        const cliContent = inserted.inserted
-            ? msg.content
-            : contentForDeferredDelivery(msg.content)
+        if (!inserted.inserted) {
+            // Strict idempotent retry on matching (sessionId, localId): never
+            // re-enqueue or re-dispatch the same prompt to the CLI agent twice.
+            return { actualSessionId, createdAt: msg.createdAt, deduplicated: true }
+        }
+        const cliContent = msg.content
         const shouldEmitToCli = msg.deliveryState !== 'indeterminate' && this.canDeliver(actualSessionId, msg)
         this.onSessionActivity?.(actualSessionId, msg.createdAt)
 
@@ -1109,7 +1108,7 @@ export class MessageService {
                 ...(msg.deliveryPending ? { deliveryPending: true as const } : {})
             }
         })
-        return { actualSessionId, createdAt: msg.createdAt }
+        return { actualSessionId, createdAt: msg.createdAt, deduplicated: false }
     }
 
     /**

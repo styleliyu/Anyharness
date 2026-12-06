@@ -1,5 +1,10 @@
 const { checkDshEnvironment } = require('./dsh-env-check.cjs');
 const { probeEndpoint, classifyLatency } = require('./endpoint-probe.cjs');
+const {
+    DEFAULT_AGY_CDP_PORT,
+    probeAntigravityCdpPort,
+    isAntigravityProcessRunning
+} = require('../services/antigravityBridge.cjs');
 
 const GRADE_LABEL = {
     excellent: '极速',
@@ -8,11 +13,20 @@ const GRADE_LABEL = {
     offline: '离线'
 };
 
+const PUBLIC_HIGH_LATENCY_THRESHOLD_MS = 800;
+const PUBLIC_HIGH_LATENCY_CONFIRM_COUNT = 2;
+
+function buildPublicProxyHint(latencyMs) {
+    return `公网延迟偏高（${latencyMs}ms），若电脑开启了代理 / TUN，请将 cloudflared.exe 加入直连（Direct）规则以避免绕行海外节点。`;
+}
+
 class HealthMonitor {
     constructor({ controller }) {
         this.controller = controller;
         this.remoteProbe = null;
         this.lanProbe = null;
+        this.agyBridgeProbe = null;
+        this.consecutiveSlowRemoteProbes = 0;
         this.heartbeatTimer = null;
         this.heartbeatRunning = false;
         this.heartbeatStatsData = {
@@ -20,7 +34,8 @@ class HealthMonitor {
             disconnects: 0,
             lastProbeAt: null,
             lastRttMs: null,
-            hubDiagnostics: null
+            hubDiagnostics: null,
+            agyBridge: null
         };
     }
 
@@ -28,12 +43,15 @@ class HealthMonitor {
         this.stopHeartbeat();
         this.remoteProbe = null;
         this.lanProbe = null;
+        this.agyBridgeProbe = null;
+        this.consecutiveSlowRemoteProbes = 0;
         this.heartbeatStatsData = {
             probes: 0,
             disconnects: 0,
             lastProbeAt: null,
             lastRttMs: null,
-            hubDiagnostics: null
+            hubDiagnostics: null,
+            agyBridge: null
         };
     }
 
@@ -79,9 +97,46 @@ class HealthMonitor {
             if (!net.lan?.ok && !net.remote?.ok && (net.summary.lanUrl || net.summary.publicUrl)) {
                 this.heartbeatStatsData.disconnects += 1;
             }
-            return { ok: true, rttMs, network: net.summary };
+            const agyBridge = await this.probeAgyBridge({ fetchImpl });
+            return { ok: true, rttMs, network: net.summary, agyBridge };
         } finally {
             this.heartbeatRunning = false;
+        }
+    }
+
+    /**
+     * RL-4: Lightweight passive monitor for Antigravity Desktop loopback CDP port.
+     * NEVER kills or restarts Antigravity.exe in the background — only logs & updates status.
+     */
+    async probeAgyBridge(options = {}) {
+        const port = options.port ?? DEFAULT_AGY_CDP_PORT;
+        const prevLost = Boolean(this.agyBridgeProbe?.portLost);
+        try {
+            const [probe, processRunning] = await Promise.all([
+                probeAntigravityCdpPort(port, { timeoutMs: 400, fetchImpl: options.fetchImpl ?? fetch }),
+                isAntigravityProcessRunning({ execFileFn: options.execFileFn })
+            ]);
+            const portLost = Boolean(processRunning && !probe.ready && !probe.nonElectronHost);
+            const snapshot = {
+                ready: Boolean(probe.ready),
+                port: probe.port,
+                processRunning: Boolean(processRunning),
+                portLost,
+                nonElectronHost: Boolean(probe.nonElectronHost),
+                checkedAt: Date.now()
+            };
+            this.agyBridgeProbe = snapshot;
+            this.heartbeatStatsData.agyBridge = snapshot;
+            if (portLost && !prevLost) {
+                this.controller.log({
+                    source: 'desktop',
+                    level: 'warn',
+                    text: `检测到 Antigravity.exe 正在运行但未开启 127.0.0.1:${snapshot.port} 调试端口（仅告警，不会自动关闭用户进程；可在桌面端或手机报错卡片手动重挂）。`
+                });
+            }
+            return snapshot;
+        } catch {
+            return this.agyBridgeProbe;
         }
     }
 
@@ -102,6 +157,11 @@ class HealthMonitor {
         const current = c.publicUrl || c.ingress.getPublicUrl(c.config) || c.config.publicUrl;
         if (normalized && normalized === current) {
             this.remoteProbe = result;
+            if (result.ok && typeof result.latencyMs === 'number' && result.latencyMs > PUBLIC_HIGH_LATENCY_THRESHOLD_MS) {
+                this.consecutiveSlowRemoteProbes += 1;
+            } else {
+                this.consecutiveSlowRemoteProbes = 0;
+            }
         }
         return result;
     }
@@ -154,6 +214,14 @@ class HealthMonitor {
         }
 
         const grade = bestProbe ? classifyLatency(bestProbe.ok, bestProbe.latencyMs) : 'offline';
+        const remoteHighLatencyProxyHint = (
+            remote?.ok
+            && typeof remote.latencyMs === 'number'
+            && remote.latencyMs > PUBLIC_HIGH_LATENCY_THRESHOLD_MS
+            && this.consecutiveSlowRemoteProbes >= PUBLIC_HIGH_LATENCY_CONFIRM_COUNT
+        )
+            ? buildPublicProxyHint(remote.latencyMs)
+            : null;
         return {
             mode,
             activeChannel,
@@ -163,7 +231,8 @@ class HealthMonitor {
             lanUrl,
             publicUrl,
             lan,
-            remote
+            remote,
+            remoteHighLatencyProxyHint
         };
     }
 
@@ -205,11 +274,17 @@ class HealthMonitor {
             ? parts.join(' · ')
             : (tunnelErr || '尚未就绪任何局域网或公网通道');
         const networkHint = tunnelErr
+            || net.remoteHighLatencyProxyHint
             || net.remote?.hint
             || net.lan?.hint
             || (c.port ? `本机 Hub 端口：${c.config.lanEnabled !== false ? '0.0.0.0' : '127.0.0.1'}:${c.port}` : '启动服务后自动探测双通道');
 
         const remoteDegraded = Boolean(net.publicUrl) && (!remoteOk || net.remote?.grade === 'degraded');
+        const remoteItemHint = net.remoteHighLatencyProxyHint
+            ? (lanOk
+                ? `局域网直连正常。${net.remoteHighLatencyProxyHint}`
+                : net.remoteHighLatencyProxyHint)
+            : (remoteDegraded ? '局域网直连正常，但公网通道偏慢或不可达，离开 Wi-Fi 时可能卡顿。' : networkHint);
         const items = [
             {
                 id: 'hub',
@@ -235,7 +310,7 @@ class HealthMonitor {
                     ? (anyChannelReady ? 'warn' : 'error')
                     : (remoteDegraded || net.grade === 'degraded') ? 'warn' : 'ok',
                 message: networkMsg,
-                hint: remoteDegraded ? '局域网直连正常，但公网通道偏慢或不可达，离开 Wi-Fi 时可能卡顿。' : networkHint
+                hint: remoteItemHint
             },
             {
                 id: 'workspace',
@@ -251,13 +326,25 @@ class HealthMonitor {
                 id: 'agents',
                 label: '⑤ 主力 CLI（AGY / Codex / DSH）',
                 ok: primary.length > 0 && primary.every(a => a.found),
-                level: primary.every(a => a.found) ? 'ok' : primary.some(a => a.found) ? 'warn' : 'error',
+                level: primary.every(a => a.found)
+                    ? (this.agyBridgeProbe?.portLost ? 'warn' : 'ok')
+                    : primary.some(a => a.found) ? 'warn' : 'error',
                 message: primary.map(a => `${a.label}: ${a.found ? '已就绪' : '未发现'}`).join(' · '),
-                hint: primary.some(a => !a.found) ? '缺失的 CLI 可点击「选择程序」手动绑定。' : '三大主力 CLI 均已就绪。'
+                hint: this.agyBridgeProbe?.portLost
+                    ? `Antigravity 正在运行但丢失了 ${this.agyBridgeProbe.port} 调试端口（桌面会话已锁定身份，可手动重挂调试端口）。`
+                    : primary.some(a => !a.found)
+                        ? '缺失的 CLI 可点击「选择程序」手动绑定。'
+                        : '三大主力 CLI 均已就绪。'
             }
         ];
-        return { items, dsh, agents, network: net };
+        return { items, dsh, agents, network: net, agyBridge: this.agyBridgeProbe };
     }
 }
 
-module.exports = { HealthMonitor, GRADE_LABEL };
+module.exports = {
+    HealthMonitor,
+    GRADE_LABEL,
+    PUBLIC_HIGH_LATENCY_THRESHOLD_MS,
+    PUBLIC_HIGH_LATENCY_CONFIRM_COUNT,
+    buildPublicProxyHint
+};

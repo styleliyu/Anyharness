@@ -282,14 +282,16 @@ describe('alive incremental events', () => {
 
             Date.now = () => now - 20_000
             engine.handleSessionAlive({ sid: session.id, time: now - 20_000, thinking: false })
-            await engine.sendMessage(session.id, { text: 'retry me', localId: 'stable-local-id' })
+            const firstSend = await engine.sendMessage(session.id, { text: 'retry me', localId: 'stable-local-id' })
+            expect(firstSend.deduplicated).toBe(false)
             const storedTurnStartedAt = engine.getSession(session.id)?.activeTurnStartedAt
 
             Date.now = () => now
             engine.handleSessionAlive({ sid: session.id, time: now, thinking: false })
             expect(engine.getSession(session.id)?.thinking).toBe(false)
 
-            await engine.sendMessage(session.id, { text: 'retry me', localId: 'stable-local-id' })
+            const secondSend = await engine.sendMessage(session.id, { text: 'retry me', localId: 'stable-local-id' })
+            expect(secondSend.deduplicated).toBe(true)
             expect(engine.getSession(session.id)?.activeTurnStartedAt).toBe(storedTurnStartedAt)
 
             Date.now = () => now + 1_000

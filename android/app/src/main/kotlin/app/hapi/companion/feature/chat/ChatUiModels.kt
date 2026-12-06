@@ -127,6 +127,17 @@ data class BridgeMismatchState(
     val isConversationMismatch: Boolean,
 )
 
+/** Desktop-pinned Antigravity 9333 bridge offline state with guided remote relaunch (v0.14.0). */
+data class AgyBridgeOfflineState(
+    val port: Int = 9333,
+    val processRunning: Boolean = false,
+    val machineId: String? = null,
+    val message: String,
+    val relaunching: Boolean = false,
+    val requiresForceConfirm: Boolean = false,
+    val statusHint: String? = null,
+)
+
 /** One-shot side effects for the screen. */
 sealed interface ChatEvent {
     data class SessionSuperseded(val sessionId: String) : ChatEvent
@@ -137,7 +148,8 @@ sealed interface ChatEvent {
 /** Semantic snackbar notices resolved to localized strings at the UI layer. */
 sealed interface ChatNotice {
     data object AttachmentsUploading : ChatNotice
-    data object ResumeFailed : ChatNotice
+    data class ResumeFailed(val detail: String? = null) : ChatNotice
+    data class SendFailed(val detail: String?) : ChatNotice
     data object QueuedEditKeptDraft : ChatNotice
     data object QueuedEditScheduleDropped : ChatNotice
     data object ScheduleAttachmentConflict : ChatNotice
@@ -156,6 +168,8 @@ sealed interface ChatNotice {
     data class ReadStateFailed(val detail: String?) : ChatNotice
     data class ConfigUpdateFailed(val detail: String?) : ChatNotice
     data class BridgeUiMismatch(val detail: String?) : ChatNotice
+    data class AgyBridgeRelaunched(val detail: String) : ChatNotice
+    data class AgyBridgeRelaunchFailed(val detail: String?) : ChatNotice
 }
 
 /** A permission decision the UI can request (bodies mirror `PermissionFooter.tsx`). */

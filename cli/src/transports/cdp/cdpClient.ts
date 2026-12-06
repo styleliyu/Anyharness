@@ -291,6 +291,7 @@ export interface CdpClientLike {
     evaluate<T = unknown>(expression: string, options?: { timeoutMs?: number; awaitPromise?: boolean }): Promise<T>
     insertText(text: string, timeoutMs?: number): Promise<void>
     onEvent(method: string, listener: (params: Record<string, unknown>) => void): () => void
+    onClose?(listener: (info: { code: number; reason: string; manual: boolean }) => void): () => void
     close(): void
 }
 
@@ -304,9 +305,11 @@ export class CdpClient implements CdpClientLike {
     private readonly pending = new Map<number, PendingRpc>()
     private readonly eventListeners = new Map<string, Set<(params: Record<string, unknown>) => void>>()
     private readonly anyEventListeners = new Set<(event: CdpEventPayload) => void>()
+    private readonly closeListeners = new Set<(info: { code: number; reason: string; manual: boolean }) => void>()
     private readonly defaultTimeoutMs: number
     private readonly wsFactory: CdpWebSocketFactory
     private isOpen = false
+    private manualClose = false
 
     constructor(options: CdpClientOptions = {}) {
         this.defaultTimeoutMs = options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS
@@ -329,6 +332,7 @@ export class CdpClient implements CdpClientLike {
 
         const socket = this.wsFactory(parsed.toString())
         this.ws = socket
+        this.manualClose = false
 
         await new Promise<void>((resolve, reject) => {
             let settled = false
@@ -354,12 +358,20 @@ export class CdpClient implements CdpClientLike {
             socket.on('open', () => finish())
             socket.on('error', (err) => finish(err instanceof Error ? err : new Error(String(err))))
             socket.on('message', (raw) => this.handleMessage(raw))
-            socket.on('close', () => {
+            socket.on('close', (code, reason) => {
+                const wasOpen = this.isOpen
+                const manual = this.manualClose
                 this.isOpen = false
                 if (this.ws === socket) this.ws = null
                 this.rejectAllPending(new Error('CDP WebSocket 连接已关闭'))
                 if (!settled) {
                     finish(new Error('CDP WebSocket 在握手完成前关闭'))
+                }
+                if (wasOpen) {
+                    const reasonText = Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason ?? '')
+                    for (const listener of this.closeListeners) {
+                        try { listener({ code: typeof code === 'number' ? code : 1006, reason: reasonText, manual }) } catch { /* isolate */ }
+                    }
                 }
             })
         })
@@ -452,7 +464,13 @@ export class CdpClient implements CdpClientLike {
         return () => this.anyEventListeners.delete(listener)
     }
 
+    onClose(listener: (info: { code: number; reason: string; manual: boolean }) => void): () => void {
+        this.closeListeners.add(listener)
+        return () => this.closeListeners.delete(listener)
+    }
+
     close(): void {
+        this.manualClose = true
         this.isOpen = false
         const socket = this.ws
         this.ws = null

@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { CodexAppServerClient } from '../codexAppServerClient';
-import { isIndeterminateError } from '../codexAppServerClient';
+import { isIndeterminateError, matchUserMessageInThreadTurns } from '../codexAppServerClient';
 
 const InputSchema = z.array(z.object({ type: z.string() }).passthrough());
 export const SubmissionSchema = z.object({ id: z.string(), input: InputSchema, clientUserMessageId: z.string() });
@@ -81,6 +81,41 @@ export class SharedCodexQueue {
         return items;
     }
     reconcile(): Promise<string[]> { return this.serial(() => this.reconcileNow()); }
+
+    /**
+     * FR-1.5: Reconcile any `unknown` (INDETERMINATE) queue entries against a freshly fetched
+     * `thread/read` payload. Entries confirmed present in native turns are marked `consumed`
+     * (never re-submitted); entries absent from both native queue and turns are returned as
+     * `missingIds` so callers can safely report/retry.
+     */
+    reconcileUnknownAgainstThread(thread: unknown): Promise<{ confirmedIds: string[]; missingIds: string[] }> {
+        return this.serial(async () => {
+            const confirmedIds: string[] = [];
+            const missingIds: string[] = [];
+            for (const [id, entry] of Object.entries(this.entries)) {
+                if (entry.state !== 'unknown') continue;
+                const text = entry.input
+                    .map(part => (typeof part.text === 'string' ? part.text.trim() : ''))
+                    .filter(Boolean)
+                    .join('\n');
+                const matched = matchUserMessageInThreadTurns(thread, {
+                    clientUserMessageId: id,
+                    text: text || null
+                });
+                if (matched.found) {
+                    entry.state = 'consumed';
+                    confirmedIds.push(id);
+                } else {
+                    missingIds.push(id);
+                }
+            }
+            if (confirmedIds.length > 0) {
+                await this.save();
+                this.consumed(confirmedIds);
+            }
+            return { confirmedIds, missingIds };
+        });
+    }
     private async reconcileNow(): Promise<string[]> {
         const present = new Set<string>();
         for (const item of await this.list()) {

@@ -207,7 +207,8 @@ internal fun SessionConfigSheetContent(
                 for ((name, options) in groups) {
                     if (name.isNotBlank()) SectionTitle(name)
                     for (option in options) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { OptionRow(label = option.label, selected = option.value == currentModel,
+                        val displayLabel = ModelLabelFormatter.formatModelLabel(option.label, config.flavor) ?: option.label
+                        Box(Modifier.weight(1f)) { OptionRow(label = displayLabel, selected = option.value == currentModel,
                             onClick = { onSetModel(option.value) }, enabled = !config.changeDisabled) }
                         option.value?.let { value -> TextButton(onClick = {
                             favorites = if (value in favorites) favorites - value else favorites + value

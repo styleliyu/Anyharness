@@ -48,10 +48,13 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 @Composable
 fun ToolCallBlockView(block: ToolCallBlock, basePath: String?, modifier: Modifier = Modifier, processSteps: Int? = null) {
-    if (isQuestionDetailsTool(block.tool.name)) {
-        QuestionToolCard(block, modifier)
-    } else {
-        ActivityToolCard(block, basePath, modifier, processSteps)
+    val stepItems = remember(block.tool.name, block.tool.input, block.tool.result) {
+        parseStepProgressItems(block.tool)
+    }
+    when {
+        stepItems != null -> StepProgressCard(id = block.id, items = stepItems, modifier = modifier)
+        isQuestionDetailsTool(block.tool.name) -> QuestionToolCard(block, modifier)
+        else -> ActivityToolCard(block, basePath, modifier, processSteps)
     }
 }
 

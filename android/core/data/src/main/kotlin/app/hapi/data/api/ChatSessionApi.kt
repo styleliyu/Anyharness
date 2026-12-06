@@ -1,5 +1,6 @@
 package app.hapi.data.api
 
+import app.hapi.protocol.wire.AgyBridgeRelaunchResponse
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.CancelMessageResponse
 import app.hapi.protocol.wire.CodexDeviceAuthResponse
@@ -9,6 +10,7 @@ import app.hapi.protocol.wire.DeleteUploadResponse
 import app.hapi.protocol.wire.FileSearchResponse
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SendMessageResponse
 import app.hapi.protocol.wire.SessionCapabilitiesResponse
 import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
@@ -69,8 +71,8 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     /** Shared Codex client action, separate from permissions. Never auto-retry an unconfirmed result. */
     suspend fun implementCodexPlan(sessionId: String, planId: String)
 
-    /** `POST /api/sessions/:id/messages` — `{ok:true}`; the row arrives via SSE. */
-    suspend fun sendMessage(sessionId: String, message: SendMessageRequest)
+    /** `POST /api/sessions/:id/messages` — `{ok:true, sessionId?, deduplicated?}`; the row arrives via SSE. */
+    suspend fun sendMessage(sessionId: String, message: SendMessageRequest): SendMessageResponse
 
     /** `DELETE /api/sessions/:id/messages/:messageId` — `cancelled` or `invoked` (too late). */
     suspend fun cancelMessage(sessionId: String, messageId: String): CancelMessageResponse
@@ -127,6 +129,14 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     /** `POST /api/sessions/:id/codex-device-auth` — controlled `codex login --device-auth`. */
     suspend fun startCodexDeviceAuth(sessionId: String): CodexDeviceAuthResponse =
         CodexDeviceAuthResponse(success = false, error = "Unsupported")
+
+    /** `POST /api/machines/:id/agy-bridge/relaunch` — guarded remote Antigravity 9333 bridge relaunch (v0.14.0). */
+    suspend fun relaunchAgyBridge(
+        machineId: String,
+        confirmed: Boolean = true,
+        forceHungTray: Boolean = false,
+        port: Int = 9333,
+    ): AgyBridgeRelaunchResponse = AgyBridgeRelaunchResponse(ok = false, error = "Unsupported")
 
     /**
      * `GET /api/sessions/:id/slash-commands` (RPC-wrapped: check `success`) —

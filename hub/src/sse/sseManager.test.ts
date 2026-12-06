@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { SSEManager } from './sseManager'
+import { DEFAULT_SSE_HEARTBEAT_MS, SSEManager } from './sseManager'
 import type { SyncEvent } from '../sync/syncEngine'
 
 it('closes a stalled subscriber once pending writes reach the bound', () => {
@@ -391,5 +391,27 @@ describe('SSEManager agy catalog announcements', () => {
         // route: the global connection is.
         expect(sessionAlpha).toHaveLength(0)
         expect(globalBeta).toHaveLength(0)
+    })
+})
+
+describe('SSEManager default heartbeat', () => {
+    it('defaults heartbeat interval to 20s and allows HAPI_SSE_HEARTBEAT_MS override', () => {
+        const previous = process.env.HAPI_SSE_HEARTBEAT_MS
+        delete process.env.HAPI_SSE_HEARTBEAT_MS
+        try {
+            expect(DEFAULT_SSE_HEARTBEAT_MS).toBe(20_000)
+            const defaultMgr = new SSEManager(undefined, new VisibilityTracker())
+            expect(defaultMgr.getHeartbeatMs()).toBe(20_000)
+
+            process.env.HAPI_SSE_HEARTBEAT_MS = '12500'
+            const overridden = new SSEManager(undefined, new VisibilityTracker())
+            expect(overridden.getHeartbeatMs()).toBe(12_500)
+        } finally {
+            if (previous === undefined) {
+                delete process.env.HAPI_SSE_HEARTBEAT_MS
+            } else {
+                process.env.HAPI_SSE_HEARTBEAT_MS = previous
+            }
+        }
     })
 })

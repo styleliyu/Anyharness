@@ -413,7 +413,7 @@ describe('Stage 0: ElectronCdpTransport & CdpClient', () => {
         })
 
         expect(events.filter(e => e.type === 'user_message').map(e => e.text)).toEqual(['桌面端新提问'])
-        expect(events.filter(e => e.type === 'assistant_delta').map(e => e.delta)).toEqual(['正在分析', '完成！'])
+        expect(events.filter(e => e.type === 'assistant_delta').map(e => e.delta)).toEqual(['正在分析', '正在分析完成！'])
         expect(events.filter(e => e.type === 'thinking_state').map(e => e.thinking)).toEqual([true, false])
         expect(events.filter(e => e.type === 'approval_state').map(e => e.visible)).toEqual([true, false])
 

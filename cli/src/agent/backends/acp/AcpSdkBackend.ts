@@ -93,6 +93,8 @@ export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private transportCloseHandler: ((error: Error) => void) | null = null;
+    private unsubscribeTransportClose: (() => void) | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
     private readonly sessionModelsMetadata = new Map<string, AcpSessionModelsMetadata>();
     private readonly sessionConfigOptions = new Map<string, AcpConfigOptionDescriptor[]>();
@@ -229,6 +231,10 @@ export class AcpSdkBackend implements AgentBackend {
 
         this.transport.onStderrError((error) => {
             this.stderrErrorHandler?.(error);
+        });
+        this.unsubscribeTransportClose?.();
+        this.unsubscribeTransportClose = this.transport.onClose((error) => {
+            this.transportCloseHandler?.(error);
         });
 
         this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
@@ -1052,7 +1058,17 @@ export class AcpSdkBackend implements AgentBackend {
         });
     }
 
+    onTransportClose(handler: ((error: Error) => void) | null): void {
+        this.transportCloseHandler = handler;
+    }
+
+    isTransportClosed(): boolean {
+        return !this.transport || this.transport.isClosed();
+    }
+
     async disconnect(): Promise<void> {
+        this.unsubscribeTransportClose?.();
+        this.unsubscribeTransportClose = null;
         if (!this.transport) return;
         for (const timer of this.sessionInfoRefreshTimers.values()) {
             clearTimeout(timer);

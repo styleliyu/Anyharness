@@ -9,12 +9,13 @@ import { zstdDecompress } from 'node:zlib'
 const zstdDecompressAsync = promisify(zstdDecompress)
 import {
     AGENT_MESSAGE_PAYLOAD_TYPE,
+    sanitizeAgyUserText,
+    sanitizeDshUserText,
     type LocalAgentImportedMessage,
     type LocalAgentSessionFlavor,
     type LocalAgentSessionOrigin,
     type LocalAgentSessionSummary
 } from '@hapi/protocol'
-import { extractUserRequest } from '@/agy/utils/agyMessageText'
 import {
     listLocalCodexSessionSummaries,
     listLocalCodexSessionsWithMessagesByIds,
@@ -41,11 +42,19 @@ type CacheEntry<T> = {
 const agyDbCache = new Map<string, CacheEntry<LocalAgentSessionSummary[]>>()
 const dshHomeCache = new Map<string, CacheEntry<LocalAgentSessionSummary[]>>()
 const codexRootCache = new Map<string, CacheEntry<LocalAgentSessionSummary[]>>()
+const dshZstdMetaCache = new Map<string, CacheEntry<{
+    cwd: string | null
+    title: string | null
+    lastUserMessage: string | null
+    isSubagent: boolean
+    hasUserMessage: boolean
+}>>()
 
 export function clearLocalAgentSessionsCache(): void {
     agyDbCache.clear()
     dshHomeCache.clear()
     codexRootCache.clear()
+    dshZstdMetaCache.clear()
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -198,7 +207,7 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
     const dbPath = join(agyHome, 'conversation_summaries.db')
     if (!existsSync(dbPath)) return []
 
-    const fingerprint = `${limit}:${statFingerprint([dbPath, `${dbPath}-wal`])}`
+    const fingerprint = `${limit}:${await statFingerprint([dbPath, `${dbPath}-wal`])}`
     const cached = agyDbCache.get(agyHome)
     if (cached && cached.fingerprint === fingerprint) {
         return cached.value
@@ -265,11 +274,13 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
                 try { modifiedAt = (await stat(file)).mtimeMs } catch { modifiedAt = Date.now() }
             }
 
-            const rawTitle = asNonEmptyString(row.title)
-                ?? asNonEmptyString(row.preview)
+            const cleanedTitle = asNonEmptyString(sanitizeAgyUserText(asNonEmptyString(row.title) ?? ''))
+            const cleanedPreview = asNonEmptyString(sanitizeAgyUserText(asNonEmptyString(row.preview) ?? ''))
+            const rawTitle = cleanedTitle
+                ?? cleanedPreview
                 ?? (cwd ? basename(cwd) : null)
                 ?? `自由对话 ${conversationId.slice(0, 8)}`
-            const preview = asNonEmptyString(row.preview)
+            const preview = cleanedPreview
             const appDataDir = asNonEmptyString(row.app_data_dir) ?? basename(agyHome)
             const origin: LocalAgentSessionOrigin = appDataDir.toLowerCase().includes('cli') ? 'local-cli' : 'local-gui'
 
@@ -323,10 +334,23 @@ async function findDshSessionFile(dshHome: string, sessionId: string, cwd: strin
     return null
 }
 
-async function peekDshSessionMeta(zstdFile: string): Promise<{ title: string | null; lastUserMessage: string | null; isSubagent: boolean; hasUserMessage: boolean }> {
+async function peekDshSessionMeta(zstdFile: string): Promise<{
+    cwd: string | null
+    title: string | null
+    lastUserMessage: string | null
+    isSubagent: boolean
+    hasUserMessage: boolean
+}> {
     try {
+        const st = await stat(zstdFile)
+        const fp = `${st.mtimeMs}:${st.size}`
+        const cached = dshZstdMetaCache.get(zstdFile)
+        if (cached && cached.fingerprint === fp) {
+            return cached.value
+        }
         const compressed = await readFile(zstdFile)
         const decoded = Buffer.from(await zstdDecompressAsync(compressed)).toString('utf8')
+        let cwd: string | null = null
         let title: string | null = null
         let lastUserMessage: string | null = null
         let isSubagent = false
@@ -337,6 +361,14 @@ async function peekDshSessionMeta(zstdFile: string): Promise<{ title: string | n
                 const record = asRecord(JSON.parse(line))
                 const type = asNonEmptyString(record?.type)
                 const data = asRecord(record?.data)
+                if (!cwd) {
+                    cwd = asNonEmptyString(data?.cwd)
+                        ?? asNonEmptyString(data?.workspacePath)
+                        ?? asNonEmptyString(data?.workingDirectory)
+                        ?? asNonEmptyString(asRecord(data?.identity)?.cwd)
+                        ?? asNonEmptyString(asRecord(data?.workspace)?.path)
+                        ?? asNonEmptyString(record?.cwd)
+                }
                 if (!type || !data) continue
                 if (type === 'subagent/descriptor') isSubagent = true
                 if (type === 'session/title') {
@@ -344,7 +376,8 @@ async function peekDshSessionMeta(zstdFile: string): Promise<{ title: string | n
                     if (t) title = t
                 }
                 if (type === 'user/message') {
-                    const { text } = extractDshContentParts(data.content)
+                    const { text: rawText } = extractDshContentParts(data.content)
+                    const text = sanitizeDshUserText(rawText)
                     if (text) {
                         hasUserMessage = true
                         lastUserMessage = text
@@ -353,9 +386,11 @@ async function peekDshSessionMeta(zstdFile: string): Promise<{ title: string | n
                 }
             } catch { /* ignore */ }
         }
-        return { title, lastUserMessage, isSubagent, hasUserMessage }
+        const value = { cwd, title, lastUserMessage, isSubagent, hasUserMessage }
+        dshZstdMetaCache.set(zstdFile, { fingerprint: fp, value })
+        return value
     } catch {
-        return { title: null, lastUserMessage: null, isSubagent: false, hasUserMessage: false }
+        return { cwd: null, title: null, lastUserMessage: null, isSubagent: false, hasUserMessage: false }
     }
 }
 
@@ -364,9 +399,10 @@ async function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: 
     const sessionsRoot = join(dshHome, 'sessions')
     const workspaceFile = join(storagesDir, 'workspace.json')
     const projCacheFile = join(storagesDir, 'session_projcache.json')
-    if (!existsSync(projCacheFile) && !existsSync(workspaceFile) && !existsSync(sessionsRoot)) return []
+    const projCacheShardsDir = join(storagesDir, 'session_projcache', 'sessions')
+    if (!existsSync(projCacheFile) && !existsSync(projCacheShardsDir) && !existsSync(workspaceFile) && !existsSync(sessionsRoot)) return []
 
-    const fingerprint = `${limit}:${activeDshHome.toLowerCase()}:${await statFingerprint([workspaceFile, projCacheFile, sessionsRoot])}`
+    const fingerprint = `${limit}:${activeDshHome.toLowerCase()}:${await statFingerprint([workspaceFile, projCacheFile, projCacheShardsDir, sessionsRoot])}`
     const cached = dshHomeCache.get(dshHome)
     if (cached && cached.fingerprint === fingerprint) {
         return cached.value
@@ -404,6 +440,12 @@ async function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: 
     }
 
     const projCacheSessions = new Map<string, Record<string, unknown>>()
+    const registerProjCacheEntry = (sessionId: string, rec: Record<string, unknown>) => {
+        if (!sessionId) return
+        projCacheSessions.set(sessionId, rec)
+        const cwd = asNonEmptyString(asRecord(rec.identity)?.cwd) ?? asNonEmptyString(rec.cwd)
+        if (cwd) cwdByEncodedDir.set(encodeDshProjectDir(cwd).toLowerCase(), cwd)
+    }
     if (existsSync(projCacheFile)) {
         try {
             const cache = asRecord(JSON.parse(await readFile(projCacheFile, 'utf8')))
@@ -412,21 +454,36 @@ async function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: 
             if (sessions) {
                 for (const [sessionId, rawEntry] of Object.entries(sessions)) {
                     const rec = asRecord(rawEntry)
-                    if (sessionId && rec) {
-                        projCacheSessions.set(sessionId, rec)
-                        const cwd = asNonEmptyString(asRecord(rec.identity)?.cwd)
-                        if (cwd) cwdByEncodedDir.set(encodeDshProjectDir(cwd).toLowerCase(), cwd)
-                    }
+                    if (sessionId && rec) registerProjCacheEntry(sessionId, rec)
                 }
             }
         } catch {
             // ignore malformed session_projcache.json
         }
     }
+    // FR-2.4: Merge new sharded per-session cache files (`storages/session_projcache/sessions/*.json`).
+    if (existsSync(projCacheShardsDir)) {
+        try {
+            for (const entry of await readdir(projCacheShardsDir, { withFileTypes: true })) {
+                if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.json')) continue
+                try {
+                    const shard = asRecord(JSON.parse(await readFile(join(projCacheShardsDir, entry.name), 'utf8')))
+                    if (!shard) continue
+                    const identity = asRecord(shard.identity)
+                    const sessionId = asNonEmptyString(identity?.sessionId)
+                        ?? asNonEmptyString(identity?.id)
+                        ?? asNonEmptyString(shard.sessionId)
+                        ?? asNonEmptyString(shard.id)
+                        ?? entry.name.replace(/\.json$/i, '')
+                    if (sessionId) registerProjCacheEntry(sessionId, shard)
+                } catch { /* ignore individual malformed shard */ }
+            }
+        } catch { /* ignore unreadable shards dir */ }
+    }
 
     const candidates = new Map<string, { cwd: string; file: string; fromGui: boolean }>()
     for (const [sessionId, entry] of projCacheSessions) {
-        const cwd = asNonEmptyString(asRecord(entry.identity)?.cwd)
+        const cwd = asNonEmptyString(asRecord(entry.identity)?.cwd) ?? asNonEmptyString(entry.cwd)
         if (!cwd) continue
         const file = await findDshSessionFile(dshHome, sessionId, cwd)
         if (file) candidates.set(sessionId, { cwd, file, fromGui: guiSessionCwds.has(sessionId) })
@@ -440,13 +497,20 @@ async function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: 
         try {
             for (const projEntry of await readdir(sessionsRoot, { withFileTypes: true })) {
                 if (!projEntry.isDirectory()) continue
-                const mappedCwd = cwdByEncodedDir.get(projEntry.name.toLowerCase())
-                if (!mappedCwd) continue
+                let mappedCwd = cwdByEncodedDir.get(projEntry.name.toLowerCase()) ?? null
                 const projPath = join(sessionsRoot, projEntry.name)
                 for (const sessEntry of await readdir(projPath, { withFileTypes: true })) {
                     if (!sessEntry.isDirectory() || candidates.has(sessEntry.name)) continue
                     const file = join(projPath, sessEntry.name, 'session.v4.jsonl.zstd')
-                    if (existsSync(file)) {
+                    if (!existsSync(file)) continue
+                    if (!mappedCwd) {
+                        const peek = await peekDshSessionMeta(file)
+                        if (peek.cwd) {
+                            mappedCwd = peek.cwd
+                            cwdByEncodedDir.set(projEntry.name.toLowerCase(), peek.cwd)
+                        }
+                    }
+                    if (mappedCwd) {
                         candidates.set(sessEntry.name, { cwd: mappedCwd, file, fromGui: guiSessionCwds.has(sessEntry.name) })
                     }
                 }
@@ -570,7 +634,7 @@ async function loadAgyTranscriptMessages(conversationId: string, transcriptPath:
         const localId = `local:agy:${conversationId}:${stepIndex}`
 
         if (type === 'USER_INPUT') {
-            const text = (extractUserRequest(content) ?? content).trim()
+            const text = sanitizeAgyUserText(content)
             if (!text) continue
             pendingToolCalls = []
             messages.push({
@@ -707,7 +771,8 @@ async function loadDshTranscriptMessages(sessionId: string, zstdFile: string): P
         const createdAt = parseIsoOrEpochMs(record.time, Date.now() - (lines.length - index) * 1000)
 
         if (type === 'user/message') {
-            const { text } = extractDshContentParts(data.content)
+            const { text: rawText } = extractDshContentParts(data.content)
+            const text = sanitizeDshUserText(rawText)
             if (!text) continue
             messages.push({
                 localId: `local:dsh:${sessionId}:${seq}`,

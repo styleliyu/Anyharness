@@ -12,6 +12,7 @@ import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
 import { registerAcpSessionTitleSync } from '@/agent/acpSessionTitle'
 import { getDshCapabilities } from '@/modules/common/agentCapabilities'
+import { startIdleSleepMonitor, type IdleSleepMonitor } from '@/agent/runnerLifecycle'
 import { createDshBackend } from './utils/dshBackend'
 import type { DshSession } from './session'
 import { DshQueueControl } from './queueControl'
@@ -20,6 +21,11 @@ import type { DshMode } from './types'
 
 export class DshRemoteLauncher extends RemoteLauncherBase {
     private backend: ReturnType<typeof createDshBackend> | null = null
+    private transportState: 'idle' | 'ready' | 'exited' | 'reconnecting' = 'idle'
+    private activePromptInFlight = false
+    private activeAcpSessionId: string | null = null
+    private lastAppliedMode: DshMode = {}
+    private idleSleepMonitor: IdleSleepMonitor | null = null
     private permissionHandler: AcpPermissionHandler | null = null
     private abortController = new AbortController()
     private currentBackendModel: string | null = null
@@ -36,10 +42,13 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             effort?: string
             onConfigDiscovered?: (model: string | null, effort: string | null) => void | Promise<void>
             queueManaged?: boolean
+            /** Injectable backend factory for unit testing inter-turn reconnect. */
+            backendFactory?: (env: NodeJS.ProcessEnv, resumeSessionId?: string | null) => ReturnType<typeof createDshBackend>
         } = {}
     ) {
         super(process.env.DEBUG ? session.logPath : undefined)
         this.queueControl = new DshQueueControl(session.queue, opts.queueManaged)
+        this.lastAppliedMode = { model: opts.model, effort: opts.effort }
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
@@ -59,10 +68,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         })
     }
 
-    protected async runMainLoop(): Promise<void> {
-        const rpc = this.session.client.rpcHandlerManager
-        const backend = createDshBackend()
-        this.backend = backend
+    private attachBackendListeners(backend: ReturnType<typeof createDshBackend>): void {
         if (typeof backend.setSessionInfoUpdateListener === 'function') {
             registerAcpSessionTitleSync(backend, this.session.client)
         }
@@ -71,6 +77,112 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             this.session.sendSessionEvent({ type: 'message', message: error.message })
             this.messageBuffer.addMessage(error.message, 'status')
         })
+        if (typeof backend.onTransportClose === 'function') {
+            backend.onTransportClose((error) => {
+                if (this.backend !== backend || this.shouldExit) return
+                this.transportState = 'exited'
+                const detail = error?.message || 'DSH ACP 子进程意外退出'
+                logger.warn('[dsh-acp] child transport closed', { detail, activePromptInFlight: this.activePromptInFlight })
+                if (this.activePromptInFlight) {
+                    this.session.sendSessionEvent({
+                        type: 'error',
+                        message: `DeepSeek Harness 子进程在回合中意外退出：${detail}`
+                    })
+                }
+            })
+        }
+    }
+
+    private isBackendTransportClosed(backend: ReturnType<typeof createDshBackend> | null): boolean {
+        if (!backend) return true
+        return typeof backend.isTransportClosed === 'function' ? backend.isTransportClosed() : false
+    }
+
+    private async restoreOrResumeAcpSession(
+        backend: ReturnType<typeof createDshBackend>,
+        resumeSessionId: string
+    ): Promise<string> {
+        if (backend.supportsSessionResume()) {
+            return await backend.resumeSession({
+                sessionId: resumeSessionId,
+                cwd: this.session.path,
+                mcpServers: []
+            })
+        }
+        const maybeLoad = (backend as unknown as {
+            loadSession?: (params: { sessionId: string; cwd: string; mcpServers: unknown[] }) => Promise<string>
+        }).loadSession
+        if (typeof maybeLoad === 'function') {
+            const loaded = await maybeLoad.call(backend, {
+                sessionId: resumeSessionId,
+                cwd: this.session.path,
+                mcpServers: []
+            })
+            return typeof loaded === 'string' && loaded ? loaded : resumeSessionId
+        }
+        throw new Error('DSH ACP server does not advertise session/resume or session/load')
+    }
+
+    private async ensureBackendConnected(): Promise<{ backend: ReturnType<typeof createDshBackend>; acpSessionId: string }> {
+        if (
+            this.backend
+            && this.activeAcpSessionId
+            && this.transportState === 'ready'
+            && !this.isBackendTransportClosed(this.backend)
+        ) {
+            return { backend: this.backend, acpSessionId: this.activeAcpSessionId }
+        }
+        const targetSessionId = this.activeAcpSessionId ?? this.session.sessionId
+        if (!targetSessionId) {
+            throw new Error('DSH session id missing; cannot reconnect exited process')
+        }
+        this.transportState = 'reconnecting'
+        const previous = this.backend
+        if (previous) {
+            try { await previous.disconnect() } catch { /* ignore stale child cleanup */ }
+        }
+        const factory = this.opts.backendFactory ?? createDshBackend
+        const nextBackend = factory(process.env, targetSessionId)
+        this.backend = nextBackend
+        this.attachBackendListeners(nextBackend)
+        try {
+            await nextBackend.initialize()
+            const resumedId = await this.restoreOrResumeAcpSession(nextBackend, targetSessionId)
+            this.activeAcpSessionId = resumedId
+            this.configuration = new DshRuntimeConfiguration(nextBackend, resumedId)
+            if (this.lastAppliedMode.model !== undefined || this.lastAppliedMode.effort !== undefined) {
+                const reapplied = await this.applyConfiguration(this.lastAppliedMode)
+                if (reapplied.error) {
+                    logger.warn('[dsh-acp] reconnect config reapply warning', { error: reapplied.error })
+                }
+            }
+            await this.permissionHandler?.cancelAll('DSH reconnecting')
+            this.permissionHandler = new AcpPermissionHandler(
+                this.session.client,
+                nextBackend,
+                () => undefined,
+                { oneShotOnly: true }
+            )
+            this.transportState = 'ready'
+            logger.info('[dsh-acp] automatically reconnected DSH subprocess and resumed session', { sessionId: resumedId })
+            return { backend: nextBackend, acpSessionId: resumedId }
+        } catch (error) {
+            this.transportState = 'exited'
+            const detail = error instanceof Error ? error.message : String(error)
+            this.session.sendSessionEvent({
+                type: 'error',
+                message: `DeepSeek Harness 自动重连续接失败：${detail}`
+            })
+            throw error
+        }
+    }
+
+    protected async runMainLoop(): Promise<void> {
+        const rpc = this.session.client.rpcHandlerManager
+        const factory = this.opts.backendFactory ?? createDshBackend
+        const backend = factory(process.env, this.session.sessionId)
+        this.backend = backend
+        this.attachBackendListeners(backend)
 
         // Register the catalog RPC before initialization: a client that opens
         // the model picker while initialize/session/new is still pending
@@ -95,7 +207,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 const message = error instanceof Error ? error.message : String(error)
                 return { success: false, error: `DSH session is not available: ${message}` }
             }
-            const metadata = backend.getSessionModelsMetadata(acpSessionId)
+            const activeBackend = this.backend ?? backend
+            const metadata = activeBackend.getSessionModelsMetadata(this.activeAcpSessionId ?? acpSessionId)
             if (!metadata) {
                 return { success: false, error: 'DSH model metadata is not available' }
             }
@@ -115,13 +228,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 const message = error instanceof Error ? error.message : String(error)
                 return { success: false, error: `DSH session is not available: ${message}` }
             }
-            const metadata = backend.getSessionModelsMetadata(acpSessionId)
+            const activeBackend = this.backend ?? backend
+            const activeId = this.activeAcpSessionId ?? acpSessionId
+            const metadata = activeBackend.getSessionModelsMetadata(activeId)
             return await getDshCapabilities({
                 availableModels: metadata?.availableModels,
                 currentModelId: this.currentBackendModel ?? metadata?.currentModelId ?? null,
                 currentEffort: this.configuration?.actual.effort ?? null,
                 effortOptions: this.configuration?.effortOptions,
-                configOptions: backend.getSessionConfigOptions(acpSessionId)
+                configOptions: activeBackend.getSessionConfigOptions(activeId)
             })
         })
 
@@ -132,24 +247,14 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             const resumeSessionId = this.session.sessionId
             if (resumeSessionId) {
                 try {
-                    // DSH's current ACP profile exposes the non-standard
-                    // `session/resume` method rather than ACP's `session/load`.
-                    // It restores model context but intentionally emits no history;
-                    // HAPI's Hub remains the transcript source for the UI.
-                    if (!backend.supportsSessionResume()) {
-                        throw new Error('DSH ACP server does not advertise session/resume')
-                    }
-                    acpSessionId = await backend.resumeSession({
-                        sessionId: resumeSessionId,
-                        cwd: this.session.path,
-                        mcpServers: []
-                    })
+                    acpSessionId = await this.restoreOrResumeAcpSession(backend, resumeSessionId)
                 } catch (error) {
                     this.queueControl.markContextReset()
                     logger.warn('[dsh-acp] resume failed; original session preserved', error)
+                    const detail = error instanceof Error ? error.message : String(error)
                     this.session.sendSessionEvent({
-                        type: 'message',
-                        message: 'DSH resume failed. The original session and queued input were preserved; no new context was created.'
+                        type: 'error',
+                        message: `DeepSeek Harness 恢复会话失败：${detail}`
                     })
                     throw error
                 }
@@ -161,8 +266,17 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     mcpServers: []
                 })
             }
+            this.activeAcpSessionId = acpSessionId
+            this.transportState = 'ready'
             this.session.onSessionFound(acpSessionId)
         } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            if (!this.session.sessionId) {
+                this.session.sendSessionEvent({
+                    type: 'error',
+                    message: `DeepSeek Harness 启动失败：${detail}`
+                })
+            }
             markFailed(error)
             throw error
         }
@@ -191,6 +305,15 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             onSwitch: () => this.handleExitFromUi()
         })
 
+        this.idleSleepMonitor = startIdleSleepMonitor({
+            logTag: 'dsh-acp',
+            isBusy: () => this.activePromptInFlight || this.session.thinking || this.session.queue.size() > 0,
+            onIdleSleep: () => {
+                this.shouldExit = true
+                this.abortController.abort()
+            }
+        })
+
         while (!this.shouldExit) {
             const batch = await this.session.queue.waitForMessagesAndGetAsString(this.abortController.signal, async mode => {
                 try {
@@ -210,17 +333,29 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // A stop can arrive while a model switch is awaiting the server.
                 // That batch already crossed dequeue, but must not start a prompt.
                 if (this.queueControl.isTurnCancelled()) continue
+                this.idleSleepMonitor?.touch()
                 this.session.onThinkingChange(true)
                 this.messageBuffer.addMessage(batch.message, 'user')
                 const prompt: PromptContent[] = [{ type: 'text', text: batch.message }]
+                this.activePromptInFlight = true
                 try {
-                    await backend.prompt(acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+                    const live = await this.ensureBackendConnected()
+                    await live.backend.prompt(live.acpSessionId, prompt, (message) => this.handleAgentMessage(message))
                 } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error)
+                    const stderr = (error as { stderr?: string } | null)?.stderr
+                    const baseMessage = error instanceof Error ? error.message : String(error)
+                    const message = stderr && !baseMessage.includes(stderr)
+                        ? `${baseMessage}\nstderr: ${stderr}`
+                        : baseMessage
                     logger.warn('[dsh-acp] prompt failed', { message })
-                    this.session.sendSessionEvent({ type: 'message', message: `DSH prompt failed: ${message}` })
+                    if (this.isBackendTransportClosed(this.backend)) {
+                        this.transportState = 'exited'
+                    }
+                    this.session.sendSessionEvent({ type: 'error', message: `DSH prompt failed: ${message}` })
                     this.messageBuffer.addMessage(`DSH prompt failed: ${message}`, 'status')
                 } finally {
+                    this.activePromptInFlight = false
+                    this.idleSleepMonitor?.touch()
                     this.session.onThinkingChange(false)
                     await this.permissionHandler?.cancelAll('Prompt finished')
                     if (this.session.queue.size() === 0 && !this.shouldExit) {
@@ -234,6 +369,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.idleSleepMonitor?.stop()
+        this.idleSleepMonitor = null
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.QueueControl, () => { throw new Error('DSH runtime has ended') })
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.QueueSnapshot, () => { throw new Error('DSH runtime has ended') })
         this.session.queue.onBatchDequeued = null
@@ -303,6 +440,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async applyConfiguration(request: DshMode): Promise<DshConfigurationResult> {
+        this.idleSleepMonitor?.touch()
+        if (this.transportState === 'exited' && this.activeAcpSessionId && !this.shouldExit) {
+            await this.ensureBackendConnected()
+        }
         this.session.client.updateMetadata(metadata => ({ ...metadata,
             runtimeConfiguration: { status: 'applying', observedAt: Date.now() },
         }))
@@ -310,6 +451,10 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             const result = await this.configuration!.apply(request)
             this.configurationStatus = result.status
             this.currentBackendModel = result.applied.model ?? null
+            this.lastAppliedMode = {
+                model: result.applied.model ?? request.model,
+                effort: result.applied.effort ?? request.effort
+            }
             const effortOptions = this.configuration!.effortOptions.map(option => ({ ...option }))
             this.session.client.updateMetadata(metadata => ({ ...metadata,
                 dshSelectedModel: result.applied.model ?? undefined,

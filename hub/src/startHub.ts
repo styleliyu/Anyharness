@@ -150,7 +150,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const jwtSecret = await getOrCreateJwtSecret()
 
     visibilityTracker = new VisibilityTracker()
-    sseManager = new SSEManager(30_000, visibilityTracker)
+    sseManager = new SSEManager(undefined, visibilityTracker)
     const liveStreamBuffer = new LiveStreamBuffer()
 
     const socketServer = createSocketServer({

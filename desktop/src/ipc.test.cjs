@@ -7,7 +7,8 @@ const {
     validateCdpPort,
     buildAntigravityBridgeArgs,
     isAntigravityProcessRunning,
-    launchAntigravityWithBridge
+    launchAntigravityWithBridge,
+    relaunchAntigravityWithBridge
 } = require('./services/antigravityBridge.cjs');
 
 describe('desktop ipc.cjs launcher hygiene', () => {
@@ -161,5 +162,116 @@ describe('Antigravity Desktop CDP bridge launcher & single-instance lock guard (
             '--disable-renderer-backgrounding',
             'D:\\AIdeas\\AnyHarness'
         ]);
+    });
+
+    test('relaunchAntigravityWithBridge enforces confirmation, toggle, port 9222 ban, active turn block, graceful close, and optional force cleanup (RL-4)', async () => {
+        // 1. Missing confirmation
+        const unconfirmed = await relaunchAntigravityWithBridge({ confirmed: false });
+        expect(unconfirmed).toMatchObject({ ok: false, httpStatus: 400, code: 'confirmation_required' });
+
+        // 2. Remote relaunch disabled in desktop settings
+        const disabled = await relaunchAntigravityWithBridge({ confirmed: true, allowRemote: false });
+        expect(disabled).toMatchObject({ ok: false, httpStatus: 403, code: 'remote_relaunch_disabled' });
+
+        // 3. Forbidden Chrome port 9222
+        const badPort = await relaunchAntigravityWithBridge({ confirmed: true, port: 9222 });
+        expect(badPort).toMatchObject({ ok: false, httpStatus: 400, code: 'invalid_port' });
+
+        // 4. Active AGY desktop turn blocks unprotected restart
+        const activeTurn = await relaunchAntigravityWithBridge({ confirmed: true, port: 9333, hasActiveAgyTurn: true });
+        expect(activeTurn).toMatchObject({ ok: false, httpStatus: 409, code: 'agy_turn_active' });
+
+        // 5. Running process refuses graceful exit -> returns requiresForceConfirm without calling /F
+        const killCalls = [];
+        const hungExec = (cmd, args, _opts, cb) => {
+            if (cmd === 'tasklist.exe') {
+                cb(null, '"Antigravity.exe","1234","Console","1","100,000 K"\r\n');
+                return;
+            }
+            if (cmd === 'taskkill.exe') {
+                killCalls.push(args);
+                cb(null, 'SUCCESS');
+                return;
+            }
+            cb(new Error('unexpected'));
+        };
+        const offlineFetch = async () => { throw new Error('ECONNREFUSED'); };
+
+        const timeoutRes = await relaunchAntigravityWithBridge({
+            confirmed: true,
+            port: 9333,
+            platform: 'win32',
+            gracefulTimeoutMs: 20,
+            pollIntervalMs: 5,
+            sleepFn: async () => {},
+            execFileFn: hungExec,
+            fetchImpl: offlineFetch,
+            spawnFn: async () => {}
+        });
+        expect(timeoutRes).toMatchObject({
+            ok: false,
+            httpStatus: 409,
+            code: 'graceful_exit_timeout',
+            requiresForceConfirm: true
+        });
+        expect(killCalls).toEqual([['/IM', 'Antigravity.exe']]);
+
+        // 6. Explicit forceHungTray=true escalates to /F /T, then relaunches with 9333 and verifies Electron host
+        let running = true;
+        let launched = false;
+        const escalatedCalls = [];
+        const spawned = [];
+        const forceExec = (cmd, args, _opts, cb) => {
+            if (cmd === 'tasklist.exe') {
+                cb(null, running ? '"Antigravity.exe","1234","Console","1","100,000 K"\r\n' : 'INFO: No tasks');
+                return;
+            }
+            if (cmd === 'taskkill.exe') {
+                escalatedCalls.push(args);
+                if (args.includes('/F')) running = false;
+                cb(null, 'SUCCESS');
+                return;
+            }
+            cb(new Error('unexpected'));
+        };
+        const recoverFetch = async (url) => {
+            if (!launched) throw new Error('ECONNREFUSED');
+            if (String(url).endsWith('/json/version')) {
+                return { ok: true, status: 200, json: async () => ({ Browser: 'Electron/35.0.0' }) };
+            }
+            return { ok: true, status: 200, json: async () => [{ id: 'p1', type: 'page', url: 'http://127.0.0.1:4000/c/abc' }] };
+        };
+
+        const recovered = await relaunchAntigravityWithBridge({
+            confirmed: true,
+            forceHungTray: true,
+            port: 9333,
+            platform: 'win32',
+            gracefulTimeoutMs: 15,
+            forceTimeoutMs: 50,
+            pollTimeoutMs: 100,
+            pollIntervalMs: 5,
+            sleepFn: async () => {},
+            execFileFn: forceExec,
+            fetchImpl: recoverFetch,
+            existsSyncFn: () => false,
+            spawnFn: async (cmd, args) => {
+                launched = true;
+                spawned.push({ cmd, args });
+            }
+        });
+        expect(recovered).toMatchObject({
+            ok: true,
+            httpStatus: 200,
+            ready: true,
+            port: 9333,
+            forcedCleanupUsed: true
+        });
+        expect(escalatedCalls).toEqual([
+            ['/IM', 'Antigravity.exe'],
+            ['/F', '/T', '/IM', 'Antigravity.exe']
+        ]);
+        expect(spawned[0].args).toContain('--remote-debugging-port=9333');
+        expect(spawned[0].args).toContain('--remote-debugging-address=127.0.0.1');
     });
 });

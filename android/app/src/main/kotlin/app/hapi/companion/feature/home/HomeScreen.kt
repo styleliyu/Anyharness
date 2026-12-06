@@ -114,6 +114,7 @@ fun HomeScreen(
     }
     val hostOnline = remember(machines) { machines.any { it.active } }
     val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
+    val selectedFlavors by HarnessPrefsRuntime.selectedAgentFlavors.collectAsState()
     val islandTarget by app.hapi.companion.feature.taskwatch.TaskWatchRuntime.target.collectAsState()
     val islandActive = islandEnabled && islandTarget != null
     val homeContext = LocalContext.current
@@ -358,6 +359,7 @@ fun HomeScreen(
             initialMachineId = newWindowRequest?.machineId,
             initialDirectory = newWindowRequest?.path,
             initialDisplayName = newWindowRequest?.displayName,
+            initialAgent = selectedFlavors.singleOrNull(),
             onDismiss = { showQuickNewWindow = false; newWindowRequest = null },
             onCreated = onOpenSession,
             onOpenAdvancedForm = onNewSession,

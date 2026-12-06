@@ -1,14 +1,18 @@
 import { dirname } from 'node:path'
-import type {
-    ListLocalAgentSessionsRpcResponse,
-    LoadLocalAgentSessionMessagesRpcResponse,
-    LocalAgentSessionFlavor,
-    LocalAgentSessionSummary,
-    Metadata
+import {
+    sanitizeAgyUserText,
+    sanitizeDshUserText,
+    type ListLocalAgentSessionsRpcResponse,
+    type LoadLocalAgentSessionMessagesRpcResponse,
+    type LocalAgentSessionFlavor,
+    type LocalAgentSessionSummary,
+    type Metadata
 } from '@hapi/protocol'
 import type { Store } from '../store'
-import { truncateOversizedMessageContent } from '../store/contentCodec'
+import { hashLocalUserMessage } from '../store/sessions'
 import type { Machine, Session } from './syncEngine'
+
+export const TOMBSTONE_REVIVE_MTIME_SKEW_MS = 60_000
 
 export type LocalSessionSyncResult = {
     synced: number
@@ -53,17 +57,26 @@ function sessionLookupKey(flavor: LocalAgentSessionFlavor, nativeSessionId: stri
     return `${flavor}:${nativeSessionId}`
 }
 
+function sanitizeLocalSummaryText(flavor: LocalAgentSessionFlavor, text: string | null | undefined): string {
+    if (!text) return ''
+    if (flavor === 'agy') return sanitizeAgyUserText(text)
+    if (flavor === 'dsh') return sanitizeDshUserText(text)
+    return text.trim()
+}
+
 function buildMirrorMetadata(
     local: LocalAgentSessionSummary,
     machine: Machine,
     existing: Metadata | null
 ): Metadata {
     const field = nativeIdFieldByFlavor[local.flavor]
-    const summaryText = local.lastUserMessage?.trim() || local.title
+    const cleanTitle = sanitizeLocalSummaryText(local.flavor, local.title) || local.title
+    const cleanLastUser = sanitizeLocalSummaryText(local.flavor, local.lastUserMessage)
+    const summaryText = cleanLastUser || cleanTitle
     const existingMirror = existing?.localSessionMirror
     const resolvedName = existing?.titleLocked && existing.name
         ? existing.name
-        : (local.title || existing?.name)
+        : (cleanTitle || existing?.name)
     const trimmedCwd = local.cwd?.trim() || ''
     const isScratch = local.workspaceKind === 'scratch' || !trimmedCwd
     const resolvedPath = isScratch
@@ -149,6 +162,10 @@ export class LocalSessionSynchronizer {
             }
         }
 
+        const tombstones = typeof host.store?.sessions?.getDeletedLocalSessionTombstones === 'function'
+            ? host.store.sessions.getDeletedLocalSessionTombstones(namespace)
+            : null
+
         let created = 0
         let updated = 0
         let skipped = 0
@@ -164,10 +181,11 @@ export class LocalSessionSynchronizer {
 
             if (existing) {
                 const prevMirror = existing.metadata?.localSessionMirror
+                const cleanTitle = sanitizeLocalSummaryText(local.flavor, local.title) || local.title
                 const needsMetaRefresh = !existing.active && (
                     !prevMirror
                     || prevMirror.modifiedAt < local.modifiedAt
-                    || (!existing.metadata?.titleLocked && existing.metadata?.name !== local.title)
+                    || (!existing.metadata?.titleLocked && existing.metadata?.name !== cleanTitle)
                 )
                 if (needsMetaRefresh) {
                     const nextMetadata = buildMirrorMetadata(local, machine, existing.metadata)
@@ -182,6 +200,20 @@ export class LocalSessionSynchronizer {
                     skipped += 1
                 }
                 continue
+            }
+
+            const tombstone = tombstones?.get(key)
+            if (tombstone) {
+                const cleanLastUser = sanitizeLocalSummaryText(local.flavor, local.lastUserMessage)
+                const hasGenuineNewUserMessage = Boolean(cleanLastUser)
+                    && local.modifiedAt > tombstone.nativeModifiedAt + TOMBSTONE_REVIVE_MTIME_SKEW_MS
+                    && hashLocalUserMessage(cleanLastUser) !== tombstone.lastUserMessageHash
+                if (!hasGenuineNewUserMessage) {
+                    skipped += 1
+                    continue
+                }
+                host.store.sessions.removeDeletedLocalSessionTombstone(namespace, local.flavor, local.nativeSessionId)
+                tombstones?.delete(key)
             }
 
             const metadata = buildMirrorMetadata(local, machine, null)

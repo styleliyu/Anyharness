@@ -6,6 +6,8 @@ import { promisify } from 'node:util'
 import { zstdDecompress } from 'node:zlib'
 import {
     AGENT_MESSAGE_PAYLOAD_TYPE,
+    sanitizeAgyUserText,
+    sanitizeDshUserText,
     type LocalAgentSessionFlavor,
     type Metadata,
     type Session
@@ -531,7 +533,7 @@ export class NativeTranscriptReader {
             const localId = `local:agy:${conversationId}:${stepIndex}`
 
             if (type === 'USER_INPUT') {
-                const text = content.trim()
+                const text = sanitizeAgyUserText(content)
                 if (!text) continue
                 pendingToolCalls = []
                 seq += 1
@@ -639,7 +641,8 @@ export class NativeTranscriptReader {
             const createdAt = parseIsoOrEpochMs(record.time, Date.now() - (lines.length - index) * 1000)
 
             if (type === 'user/message') {
-                const { text } = extractDshContentParts(data.content)
+                const { text: rawText } = extractDshContentParts(data.content)
+                const text = sanitizeDshUserText(rawText)
                 if (!text) continue
                 const localId = `local:dsh:${sessionId}:${nativeSeq}`
                 seq += 1

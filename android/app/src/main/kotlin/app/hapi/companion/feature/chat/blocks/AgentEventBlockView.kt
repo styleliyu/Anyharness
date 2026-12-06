@@ -120,16 +120,14 @@ fun AgentEventBlockView(block: AgentEventBlock, modifier: Modifier = Modifier) {
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
         ) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SelectionContainer {
-                    Text(
-                        text = fullMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        maxLines = if (expanded) Int.MAX_VALUE else 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = fullMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -144,9 +142,11 @@ fun AgentEventBlockView(block: AgentEventBlock, modifier: Modifier = Modifier) {
                     )
                     TextButton(
                         onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Error", fullMessage))
-                            Toast.makeText(context, "已复制错误信息", Toast.LENGTH_SHORT).show()
+                            runCatching {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("Error", fullMessage))
+                                Toast.makeText(context, "已复制错误信息", Toast.LENGTH_SHORT).show()
+                            }
                         },
                     ) {
                         Text("复制错误", color = MaterialTheme.colorScheme.error)

@@ -7,7 +7,7 @@ const { buildEnvironment, validateConfig } = require('./config.cjs');
 const { LanIngress, detectLanIpv4Candidates, isPrivateIpv4 } = require('./network/lan-ingress.cjs');
 const { TunnelIngress } = require('./network/tunnel-ingress.cjs');
 const { IngressManager } = require('./network/ingress-manager.cjs');
-const { classifyLatency, probeEndpoint } = require('./health/endpoint-probe.cjs');
+const { classifyLatency, probeEndpoint, resolveFetchForUrl, directHttpFetch } = require('./health/endpoint-probe.cjs');
 const { Controller } = require('./controller.cjs');
 
 describe('Stage 1 · multi-user zero-config network ingress & health monitor', () => {
@@ -236,5 +236,68 @@ describe('Stage 1 · multi-user zero-config network ingress & health monitor', (
         expect(enabledStatus.ready).toBe(true);
         expect(enabledStatus.candidates.map(c => c.interfaceName)).toEqual(['Tailscale', 'wg0']);
         expect(enabledStatus.candidates.every(c => c.overlayVpn === true)).toBe(true);
+    });
+
+    test('resolveFetchForUrl bypasses system proxy for loopback and private LAN HTTP only', () => {
+        expect(resolveFetchForUrl('http://127.0.0.1:62546/health', fetch)).toBe(directHttpFetch);
+        expect(resolveFetchForUrl('http://localhost:62546/health', fetch)).toBe(directHttpFetch);
+        expect(resolveFetchForUrl('http://192.168.31.88:62546/health', fetch)).toBe(directHttpFetch);
+        expect(resolveFetchForUrl('https://hub.example.com/health', fetch)).toBe(fetch);
+        const customFetch = async () => ({ ok: true });
+        expect(resolveFetchForUrl('http://127.0.0.1:62546/health', customFetch)).toBe(customFetch);
+    });
+
+    test('HealthMonitor surfaces cloudflared.exe Direct proxy hint only after 2 consecutive >800ms public probes', async () => {
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-slow-remote-'));
+        const originalNow = Date.now;
+        try {
+            const controller = new Controller(home, 'hapi.exe');
+            controller.port = 62546;
+            controller.phase = 'running';
+            controller.publicUrl = 'https://relay.example.com';
+
+            let fakeNow = 10_000;
+            Date.now = () => fakeNow;
+            const slowFetch = async () => {
+                fakeNow += 950;
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => 'application/json' },
+                    json: async () => ({ status: 'ok', protocolVersion: 1 })
+                };
+            };
+
+            // 1st slow probe -> no proxy hint yet
+            await controller.health.probePublic('https://relay.example.com', slowFetch);
+            expect(controller.health.networkSummary().remoteHighLatencyProxyHint).toBeNull();
+
+            // 2nd consecutive slow probe -> emits cloudflared.exe Direct guidance in diagnostics
+            await controller.health.probePublic('https://relay.example.com', slowFetch);
+            const summary = controller.health.networkSummary();
+            expect(summary.remoteHighLatencyProxyHint).toContain('cloudflared.exe');
+            expect(summary.remoteHighLatencyProxyHint).toContain('Direct');
+
+            const diag = await controller.diagnostics();
+            const remoteItem = diag.items.find(i => i.id === 'remote');
+            expect(remoteItem.hint).toContain('cloudflared.exe');
+            expect(remoteItem.hint).toContain('950ms');
+
+            // Fast recovery probe resets consecutive counter
+            const fastFetch = async () => {
+                fakeNow += 120;
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => 'application/json' },
+                    json: async () => ({ status: 'ok', protocolVersion: 1 })
+                };
+            };
+            await controller.health.probePublic('https://relay.example.com', fastFetch);
+            expect(controller.health.networkSummary().remoteHighLatencyProxyHint).toBeNull();
+        } finally {
+            Date.now = originalNow;
+            fs.rmSync(home, { recursive: true, force: true });
+        }
     });
 });

@@ -85,6 +85,73 @@ export function isIndeterminateError(error: unknown): boolean {
         && (error as Record<symbol, unknown>)[INDETERMINATE_SYMBOL] === true;
 }
 
+function extractUserItemText(item: Record<string, unknown>): string {
+    if (typeof item.text === 'string') return item.text.trim();
+    const content = Array.isArray(item.content) ? item.content : Array.isArray(item.input) ? item.input : [];
+    const parts: string[] = [];
+    for (const part of content) {
+        if (!part || typeof part !== 'object') continue;
+        const p = part as Record<string, unknown>;
+        if (typeof p.text === 'string' && p.text.trim()) {
+            parts.push(p.text.trim());
+        }
+    }
+    return parts.join('\n').trim();
+}
+
+/**
+ * Pure matcher inspecting Codex `thread/read` turns (newest-first) to check if an
+ * indeterminate user submission already landed by `clientUserMessageId` or exact latest user text.
+ */
+export function matchUserMessageInThreadTurns(
+    thread: unknown,
+    candidate: { clientUserMessageId?: string | null; text?: string | null }
+): { found: boolean; turnId: string | null; turnStatus: string | null } {
+    if (!thread || typeof thread !== 'object') {
+        return { found: false, turnId: null, turnStatus: null };
+    }
+    const turns = (thread as { turns?: unknown }).turns;
+    if (!Array.isArray(turns) || turns.length === 0) {
+        return { found: false, turnId: null, turnStatus: null };
+    }
+    const targetId = candidate.clientUserMessageId?.trim() || '';
+    const targetText = candidate.text?.replace(/\s+/g, ' ').trim() || '';
+    let checkedLatestUserText = false;
+
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+        const turn = turns[i];
+        if (!turn || typeof turn !== 'object') continue;
+        const turnRec = turn as Record<string, unknown>;
+        const turnId = typeof turnRec.id === 'string' ? turnRec.id : null;
+        const turnStatus = typeof turnRec.status === 'string' ? turnRec.status : null;
+        const items = Array.isArray(turnRec.items) ? turnRec.items : [];
+        for (let j = items.length - 1; j >= 0; j -= 1) {
+            const rawItem = items[j];
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const item = rawItem as Record<string, unknown>;
+            const type = typeof item.type === 'string' ? item.type : '';
+            if (type !== 'userMessage' && type !== 'user_message' && item.role !== 'user') continue;
+
+            const itemClientId = typeof item.clientUserMessageId === 'string'
+                ? item.clientUserMessageId.trim()
+                : typeof item.id === 'string'
+                    ? item.id.trim()
+                    : '';
+            if (targetId && itemClientId && itemClientId === targetId) {
+                return { found: true, turnId, turnStatus };
+            }
+            if (!checkedLatestUserText && targetText) {
+                checkedLatestUserText = true;
+                const itemText = extractUserItemText(item).replace(/\s+/g, ' ').trim();
+                if (itemText && itemText === targetText) {
+                    return { found: true, turnId, turnStatus };
+                }
+            }
+        }
+    }
+    return { found: false, turnId: null, turnStatus: null };
+}
+
 type CodexAppServerClientOptions = {
     cwd?: string;
     /** An independently owned shared server. Disconnect only detaches this client. */
@@ -531,6 +598,37 @@ export class CodexAppServerClient extends JsonLineParser {
             timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
         });
         return response as ThreadReadResponse;
+    }
+
+    /**
+     * FR-1.5: After a transport disconnect raises an `INDETERMINATE_SYMBOL` error,
+     * call `thread/read` to verify whether the pending user turn already landed before
+     * re-submitting, preventing duplicate command execution or double billing.
+     */
+    async reconcileIndeterminateUserTurn(
+        params: {
+            threadId: string;
+            clientUserMessageId?: string | null;
+            text?: string | null;
+        },
+        options?: { signal?: AbortSignal }
+    ): Promise<{
+        found: boolean;
+        turnId: string | null;
+        turnStatus: string | null;
+        shouldRetry: boolean;
+    }> {
+        const response = await this.readThread({ threadId: params.threadId, includeTurns: true }, options);
+        const match = matchUserMessageInThreadTurns(
+            (response as { thread?: unknown } | null)?.thread ?? response,
+            { clientUserMessageId: params.clientUserMessageId, text: params.text }
+        );
+        return {
+            found: match.found,
+            turnId: match.turnId,
+            turnStatus: match.turnStatus,
+            shouldRetry: !match.found
+        };
     }
 
     async startTurn(params: TurnStartParams, options?: { signal?: AbortSignal }): Promise<TurnStartResponse> {

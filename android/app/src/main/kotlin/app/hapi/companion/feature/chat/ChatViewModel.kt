@@ -227,6 +227,7 @@ class ChatViewModel(
     val queueBusy: MutableStateFlow<Boolean> get() = queueController.queueBusy
     val queueControl: StateFlow<QueueControl?> get() = queueController.queueControl
     val bridgeMismatch: StateFlow<BridgeMismatchState?> get() = queueController.bridgeMismatch
+    val agyBridgeOffline: StateFlow<AgyBridgeOfflineState?> get() = queueController.agyBridgeOffline
     val config: StateFlow<SessionConfigUi> get() = capabilityController.config
 
     // Pipeline memo state — touched only inside the single uiState map stage.
@@ -711,6 +712,14 @@ class ChatViewModel(
 
     fun dismissBridgeMismatch() {
         queueController.dismissBridgeMismatch()
+    }
+
+    fun dismissAgyBridgeOffline() {
+        queueController.dismissAgyBridgeOffline()
+    }
+
+    fun relaunchAgyBridge(forceHungTray: Boolean = false) {
+        queueController.relaunchAgyBridge(forceHungTray)
     }
 
     fun fallbackToHeadlessCli() {

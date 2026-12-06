@@ -213,6 +213,7 @@ export const MetadataSchema = z.object({
     dshDesiredConfiguration: z.object({ model: z.string().nullable().optional(), effort: z.string().nullable().optional() }).optional(),
     agyExecutionMode: AgyExecutionModeSchema.optional(),
     agySandbox: z.boolean().optional(),
+    agySelectedModel: z.string().optional(),
     runtimeConfiguration: z.object({
         status: z.enum(['applying', 'applied', 'partial', 'unknown']),
         observedAt: z.number(),

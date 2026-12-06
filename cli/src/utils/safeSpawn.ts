@@ -14,6 +14,7 @@ export interface ResolvedCommand {
     command: string;
     args: string[];
     needsShell: boolean;
+    env?: Record<string, string>;
 }
 
 /**
@@ -35,6 +36,34 @@ export function resolveWindowsCmdShim(command: string, args: readonly string[]):
     try {
         const shimDir = dirname(command);
         const content = readFileSync(command, 'utf8');
+
+        // Match Electron-as-Node CLI shims (e.g. DeepSeek Harness `dsh.cmd`):
+        //   set "ELECTRON_RUN_AS_NODE=1"
+        //   "%~dp0..\..\..\..\DeepSeek Harness.exe" --expose-internals "%~dp0..\..\..\app.asar\...\cli.js" %*
+        if (/set\s+"?ELECTRON_RUN_AS_NODE=1"?/i.test(content)) {
+            const electronLineMatch = content.match(
+                /"(?:%~?dp0%?\\?)([^"\r\n]+\.exe)"\s+([^\r\n]*?)"(?:%~?dp0%?\\?)([^"\r\n]+\.(?:[cm]?js))"\s+%\*/i
+            );
+            if (electronLineMatch?.[1] && electronLineMatch[3]) {
+                const exePath = resolve(shimDir, electronLineMatch[1]);
+                const scriptPath = resolve(shimDir, electronLineMatch[3]);
+                const middleFlags = (electronLineMatch[2] ?? '')
+                    .trim()
+                    .split(/\s+/)
+                    .filter(Boolean);
+                if (existsSync(exePath)) {
+                    return {
+                        command: exePath,
+                        args: [...middleFlags, scriptPath, ...args],
+                        needsShell: false,
+                        env: { ELECTRON_RUN_AS_NODE: '1' }
+                    };
+                }
+            }
+            // Never strip ELECTRON_RUN_AS_NODE or fixed args from an unrecognized Electron shim.
+            return { command, args: [...args], needsShell: true };
+        }
+
         // Match standard npm-generated shims: "%dp0%\node_modules\...\cli.js" %*
         const jsMatch = content.match(/"(?:%~?dp0%?\\?)([^"\r\n]+\.(?:[cm]?js))"/i);
         if (jsMatch?.[1]) {
@@ -49,10 +78,11 @@ export function resolveWindowsCmdShim(command: string, args: readonly string[]):
                 };
             }
         }
-        // Match direct .exe wrapper shims: "%~dp0\..\bin\tool.exe" %*
-        const exeMatch = content.match(/"(?:%~?dp0%?\\?)([^"\r\n]+\.exe)"/i);
-        if (exeMatch?.[1]) {
-            const exePath = resolve(shimDir, exeMatch[1]);
+        // Match direct .exe wrapper shims ONLY when there are no extra fixed args between .exe and %*:
+        // e.g. `"%~dp0\..\bin\tool.exe" %*`
+        const directExeMatch = content.match(/"(?:%~?dp0%?\\?)([^"\r\n]+\.exe)"\s+%\*\s*(?:\r?\n|$)/i);
+        if (directExeMatch?.[1]) {
+            const exePath = resolve(shimDir, directExeMatch[1]);
             if (existsSync(exePath)) {
                 return {
                     command: exePath,
@@ -79,6 +109,17 @@ export function withHiddenWindowsOptions<T extends object>(
     } as T & { windowsHide?: boolean };
 }
 
+function mergeResolvedEnv(
+    baseEnv: NodeJS.ProcessEnv | undefined,
+    extraEnv: Record<string, string> | undefined
+): NodeJS.ProcessEnv | undefined {
+    if (!extraEnv) return baseEnv;
+    return {
+        ...(baseEnv ?? process.env),
+        ...extraEnv
+    };
+}
+
 export function spawnHidden(
     command: string,
     args: readonly string[] = [],
@@ -87,6 +128,7 @@ export function spawnHidden(
     const resolved = resolveWindowsCmdShim(command, args);
     const finalOptions: SpawnOptions = {
         ...options,
+        ...(resolved.env ? { env: mergeResolvedEnv(options.env, resolved.env) } : {}),
         ...(process.platform === 'win32' ? { windowsHide: true } : {}),
         ...(resolved.needsShell && options.shell === undefined ? { shell: true } : {})
     };
@@ -102,6 +144,7 @@ export function execFileHidden(
     const resolved = resolveWindowsCmdShim(file, args);
     const finalOptions: ExecFileOptions = {
         ...withHiddenWindowsOptions(options ?? {}),
+        ...(resolved.env ? { env: mergeResolvedEnv(options?.env, resolved.env) } : {}),
         ...(resolved.needsShell && options?.shell === undefined ? { shell: true } : {})
     };
     if (callback) {
@@ -118,6 +161,7 @@ export function execFileSyncHidden(
     const resolved = resolveWindowsCmdShim(file, args);
     const finalOptions: ExecFileSyncOptions = {
         ...withHiddenWindowsOptions(options ?? {}),
+        ...(resolved.env ? { env: mergeResolvedEnv(options?.env, resolved.env) } : {}),
         ...(resolved.needsShell && options?.shell === undefined ? { shell: true } : {})
     };
     return execFileSync(resolved.command, resolved.args, finalOptions);

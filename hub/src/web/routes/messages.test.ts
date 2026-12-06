@@ -28,7 +28,7 @@ function createApp(opts: {
         | { type: 'ok'; sessionId?: string }
         | { type: 'error'; code: string; message: string }
     >
-    sendMessage?: (sessionId: string, payload: unknown) => Promise<void>
+    sendMessage?: (sessionId: string, payload: unknown) => Promise<{ sessionId: string; deduplicated: boolean } | void>
     getMessagesPage?: GetMessagesPage
     getMessageContext?: GetMessageContext
     getQueuedState?: (sessionId: string, localIds: string[]) => {
@@ -525,8 +525,44 @@ describe('POST /api/sessions/:id/messages — inactive session response shape', 
         })
 
         expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true, sessionId: 'session-1' })
         expect(resumedIds).toEqual(['session-1'])
         expect(sentMessages).toHaveLength(1)
+    })
+
+    it('routes delivery to resumed.sessionId when auto-resume supersedes the session and surfaces deduplicated', async () => {
+        const delivered: Array<{ sessionId: string; localId?: string }> = []
+        const seenLocalIds = new Set<string>()
+        const { app } = createApp({
+            active: false,
+            resumeSession: async () => ({ type: 'ok', sessionId: 'session-new-42' }),
+            sendMessage: async (sessionId, payload) => {
+                const localId = (payload as { localId?: string }).localId
+                if (localId && seenLocalIds.has(`${sessionId}:${localId}`)) {
+                    return { sessionId, deduplicated: true }
+                }
+                if (localId) seenLocalIds.add(`${sessionId}:${localId}`)
+                delivered.push({ sessionId, localId })
+                return { sessionId, deduplicated: false }
+            }
+        })
+
+        const first = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'hello new', localId: 'loc-1' })
+        })
+        expect(first.status).toBe(200)
+        expect(await first.json()).toEqual({ ok: true, sessionId: 'session-new-42' })
+
+        const retry = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'hello new', localId: 'loc-1' })
+        })
+        expect(retry.status).toBe(200)
+        expect(await retry.json()).toEqual({ ok: true, sessionId: 'session-new-42', deduplicated: true })
+        expect(delivered).toEqual([{ sessionId: 'session-new-42', localId: 'loc-1' }])
     })
 })
 

@@ -24,6 +24,7 @@ import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.ResumeSessionResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.SendMessageRequest
+import app.hapi.protocol.wire.SendMessageResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.MessagesPage
@@ -171,7 +172,8 @@ private open class FakeMessagesApi : ChatSessionApi {
         QueuedStateResponse(queuedLocalIds = emptyList(), invokedLocalMessages = emptyList())
 
     // Interaction endpoints are exercised by ChatViewModelInteractionTest.
-    override suspend fun sendMessage(sessionId: String, message: SendMessageRequest) {}
+    override suspend fun sendMessage(sessionId: String, message: SendMessageRequest): SendMessageResponse =
+        SendMessageResponse(ok = true, sessionId = sessionId)
     override suspend fun cancelMessage(sessionId: String, messageId: String): CancelMessageResponse =
         CancelMessageResponse(status = "cancelled", localId = messageId)
     override suspend fun retryIndeterminateMessage(sessionId: String, messageId: String): RetryIndeterminateMessageResponse =

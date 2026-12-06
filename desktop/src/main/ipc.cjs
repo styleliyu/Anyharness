@@ -18,7 +18,8 @@ const {
 const { probeCodexDaemonStatus } = require('../services/codexDaemonProbe.cjs');
 const {
     inspectAntigravityBridgeStatus,
-    launchAntigravityWithBridge
+    launchAntigravityWithBridge,
+    relaunchAntigravityWithBridge
 } = require('../services/antigravityBridge.cjs');
 
 const ALLOWED_DEV_TOOLS = new Set(['vscode', 'antigravity', 'terminal']);
@@ -431,6 +432,23 @@ function registerIpcHandlers({
         }
         return result;
     });
+    handle('relaunch-antigravity-bridge', async (payload = {}) => {
+        const rawDir = typeof payload?.directory === 'string' && payload.directory.trim()
+            ? controller.resolveAllowedDirectory(payload.directory)
+            : '';
+        return await relaunchAntigravityWithBridge({
+            directory: rawDir,
+            port: payload?.port,
+            confirmed: payload?.confirmed === true,
+            forceHungTray: payload?.forceHungTray === true,
+            allowInterruptActive: payload?.allowInterruptActive === true,
+            disableBackgroundThrottle: payload?.disableBackgroundThrottle !== false,
+            allowRemote: true,
+            controller,
+            spawnFn: spawnDetached
+        });
+    });
+    handle('hot-swap-backend', async (payload = {}) => controller.hotSwapBackend(payload));
 }
 
 module.exports = { registerIpcHandlers, spawnDetached };

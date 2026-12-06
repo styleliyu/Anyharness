@@ -378,6 +378,7 @@ internal class SessionCapabilityController(
         val model = when (flavor) {
             "pi" -> detail?.metadata?.piSelectedModel?.let { "${it.provider}/${it.modelId}" } ?: detail?.model
             "dsh" -> detail?.metadata?.dshSelectedModel ?: detail?.model
+            "agy" -> detail?.metadata?.agySelectedModel ?: detail?.model ?: loadedCatalog?.currentModel
             else -> detail?.model ?: loadedCatalog?.currentModel
         }
         val modelOptions: List<CatalogOption>?

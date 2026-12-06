@@ -38,6 +38,20 @@ const EVENT_BUFFER_CAPACITY = 256
  */
 const EVENT_BUFFER_MAX_BYTES = 2 * 1024 * 1024
 
+/** Default SSE heartbeat interval (20s) to stay under Cloudflare Tunnel / NAT idle cutoffs. */
+export const DEFAULT_SSE_HEARTBEAT_MS = 20_000
+
+function resolveDefaultHeartbeatMs(): number {
+    const raw = process.env.HAPI_SSE_HEARTBEAT_MS
+    if (raw !== undefined && raw.trim() !== '') {
+        const parsed = Number(raw)
+        if (Number.isFinite(parsed) && parsed >= 0) {
+            return Math.floor(parsed)
+        }
+    }
+    return DEFAULT_SSE_HEARTBEAT_MS
+}
+
 export class SSEManager {
     private readonly connections: Map<string, SSEConnection> = new Map()
     private heartbeatTimer: NodeJS.Timeout | null = null
@@ -61,13 +75,17 @@ export class SSEManager {
     private readonly diagnostics: DiagnosticsRegistry
 
     constructor(
-        heartbeatMs = 30_000,
+        heartbeatMs = resolveDefaultHeartbeatMs(),
         visibilityTracker: VisibilityTracker,
         diagnostics: DiagnosticsRegistry = defaultDiagnosticsRegistry
     ) {
         this.heartbeatMs = heartbeatMs
         this.visibilityTracker = visibilityTracker
         this.diagnostics = diagnostics
+    }
+
+    getHeartbeatMs(): number {
+        return this.heartbeatMs
     }
 
     getActiveConnectionCount(): number {

@@ -11,7 +11,9 @@ const Manifest = z.object({
     sha256: z.string().regex(/^[a-f0-9]{64}$/),
     buildType: z.enum(['debug', 'release']),
     taskProtocol: z.number().int().positive(),
-    apkPath: z.literal('/anyharness/android.apk')
+    apkPath: z.literal('/anyharness/android.apk'),
+    builtAt: z.string().datetime().optional(),
+    notes: z.string().max(500).optional()
 }).strict()
 
 /** Deliberately outside task auth/version negotiation; the directory is computer-owned. */

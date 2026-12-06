@@ -583,9 +583,10 @@ export class SessionLifecycleService {
         if (this.host.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
+        const resumeKey = `${namespace}:${sessionId}`
         const isPty = this.isPtySession(sessionId, namespace)
         if (!isPty) {
-            const existing = this.resumeTails.get(sessionId)
+            const existing = this.resumeTails.get(resumeKey)
             if (existing) return await existing
         }
         if (this.host.historyActionsInFlight.has(sessionId)) {
@@ -598,10 +599,10 @@ export class SessionLifecycleService {
                 return await this.resumeSessionUnlocked(sessionId, namespace, opts)
             } finally {
                 this.host.historyActionsInFlight.delete(sessionId)
-                this.resumeTails.delete(sessionId)
+                this.resumeTails.delete(resumeKey)
             }
         })()
-        if (!isPty) this.resumeTails.set(sessionId, promise)
+        if (!isPty) this.resumeTails.set(resumeKey, promise)
         return await promise
     }
 
@@ -1004,7 +1005,7 @@ export class SessionLifecycleService {
         if (!isPty) {
             const existing = this.reopenTails.get(sessionId)
             if (existing) return await existing
-            const existingResume = this.resumeTails.get(sessionId)
+            const existingResume = this.resumeTails.get(`${namespace}:${sessionId}`)
             if (existingResume) {
                 const result = await existingResume
                 return result.type === 'error'

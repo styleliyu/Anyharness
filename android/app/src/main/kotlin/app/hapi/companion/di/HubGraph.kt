@@ -127,7 +127,10 @@ class HubGraph(
         }
     }
 
-    init { configureReadState() }
+    init {
+        configureReadState()
+        endpointRouter.startLanUpgradeLoop(scope = scope, isWifiProvider = { lastRouteIsWifi })
+    }
 
     val messageWindows: MessageWindowStores = MessageWindowStores(
         api = session.api,

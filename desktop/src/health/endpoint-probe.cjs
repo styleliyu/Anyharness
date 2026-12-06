@@ -1,4 +1,103 @@
+const http = require('node:http');
 const { isPrivateIpv4 } = require('../network/lan-ingress.cjs');
+
+function isLoopbackHost(hostname) {
+    const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+function isLoopbackOrPrivateHost(hostname) {
+    return isLoopbackHost(hostname) || isPrivateIpv4(hostname);
+}
+
+/**
+ * Direct HTTP request via node:http that strictly bypasses HTTP_PROXY / HTTPS_PROXY /
+ * Chromium system proxies for loopback and RFC1918 private LAN targets.
+ */
+function directHttpFetch(url, options = {}) {
+    return new Promise((resolve, reject) => {
+        const parsed = new URL(url);
+        const signal = options.signal;
+        if (signal?.aborted) {
+            const abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+            return;
+        }
+        const headers = options.headers ? { ...options.headers } : {};
+        const hasBody = options.body !== undefined && options.body !== null;
+        const bodyBuf = hasBody
+            ? (Buffer.isBuffer(options.body) ? options.body : Buffer.from(String(options.body), 'utf8'))
+            : null;
+        if (bodyBuf && !Object.keys(headers).some(k => k.toLowerCase() === 'content-length')) {
+            headers['Content-Length'] = String(bodyBuf.byteLength);
+        }
+
+        const req = http.request({
+            protocol: parsed.protocol,
+            hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
+            port: parsed.port || 80,
+            path: `${parsed.pathname}${parsed.search}`,
+            method: options.method || 'GET',
+            headers,
+            agent: false
+        }, res => {
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('end', () => {
+                cleanup();
+                const raw = Buffer.concat(chunks).toString('utf8');
+                const status = res.statusCode || 0;
+                resolve({
+                    ok: status >= 200 && status < 300,
+                    status,
+                    headers: {
+                        get(name) {
+                            const val = res.headers[String(name || '').toLowerCase()];
+                            if (Array.isArray(val)) return val.join(', ');
+                            return val === undefined ? null : String(val);
+                        }
+                    },
+                    text: async () => raw,
+                    json: async () => JSON.parse(raw)
+                });
+            });
+            res.on('error', err => {
+                cleanup();
+                reject(err);
+            });
+        });
+
+        const onAbort = () => {
+            const reason = signal?.reason;
+            const err = reason instanceof Error ? reason : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+            req.destroy(err);
+            cleanup();
+            reject(err);
+        };
+        const cleanup = () => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+        };
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        req.on('error', err => {
+            cleanup();
+            reject(err);
+        });
+        if (bodyBuf) req.write(bodyBuf);
+        req.end();
+    });
+}
+
+function resolveFetchForUrl(url, fetchImpl) {
+    if (fetchImpl !== fetch) return fetchImpl;
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol === 'http:' && isLoopbackOrPrivateHost(parsed.hostname)) {
+            return directHttpFetch;
+        }
+    } catch { /* fall through */ }
+    return fetchImpl;
+}
 
 function classifyLatency(ok, latencyMs) {
     if (!ok || typeof latencyMs !== 'number' || !Number.isFinite(latencyMs)) return 'offline';
@@ -67,8 +166,10 @@ async function probeEndpoint(targetUrl, {
 
     const origin = parsed.origin;
     const started = Date.now();
+    const healthUrl = `${origin}/health`;
+    const activeFetch = resolveFetchForUrl(healthUrl, fetchImpl);
     try {
-        const response = await fetchImpl(`${origin}/health`, {
+        const response = await activeFetch(healthUrl, {
             method: 'GET',
             headers: { Accept: 'application/json' },
             signal: AbortSignal.timeout(timeoutMs)
@@ -179,4 +280,11 @@ async function probeEndpoint(targetUrl, {
     }
 }
 
-module.exports = { probeEndpoint, classifyLatency };
+module.exports = {
+    probeEndpoint,
+    classifyLatency,
+    isLoopbackHost,
+    isLoopbackOrPrivateHost,
+    directHttpFetch,
+    resolveFetchForUrl
+};

@@ -4,13 +4,18 @@
 
 This workspace develops **AnyHarness** (mobile-first multi-CLI agent workbench + Windows minimal host) on top of HAPI in a **local-only Git repository** (no GitHub/remote push; `anyharness/v0.4.0` marks the released & archived v0.4.0 baseline; `archive/v0.3.0-pi` preserves the prior Pi snapshot; `base/hapi-upstream` marks the upstream fork point).
 
-- **Docs Index & Trigger Protocol**: Start at [docs/anyharness/README.md](docs/anyharness/README.md) and [docs/anyharness/ROADMAP.md](docs/anyharness/ROADMAP.md). The 3-round roadmap (`v0.11.0` → `v0.12.0` → `v0.13.0`, with full red-team mitigations #1–#10 and unified Windows + Android `v0.13.0` packaging) is now completed & archived alongside `v0.4.0`–`v0.10.0` under `docs/anyharness/versions/`:
-  - Archived latest rounds: **「开始 v0.13.0」** ([EXECUTION.md](docs/anyharness/versions/v0.13.0/EXECUTION.md) — generic loopback-only `ElectronCdpTransport` on default port `9333`, Antigravity Desktop 2.0 opt-in live sync, and unified `v0.11.0`–`v0.13.0` Windows + Android packaging), **「开始 v0.12.0」**, and **「开始 v0.11.0」**. Historical archived triggers: **「开始第一轮」** (`v0.7.0`), **「开始第二轮」** (`v0.8.0`), **「开始第三轮」** (`v0.9.0`), plus delivered `v0.10.0`.
+- **Docs Index & Trigger Protocol**: Start at [docs/anyharness/README.md](docs/anyharness/README.md) and [docs/anyharness/ROADMAP.md](docs/anyharness/ROADMAP.md).
+  - **Latest Delivered & Archived Version**: **`v0.14.0`** ([EXECUTION.md](docs/anyharness/versions/v0.14.0/EXECUTION.md) — full-pipeline stability hardening, single-source-of-truth bidirectional sync, deletion tombstones, guarded remote Antigravity `9333` bridge relaunch, fast incremental hot-update + LAN/fingerprint Android OTA, and mobile UX polish; delivered for Windows + Android `versionCode = 14`).
+  - **Archived Versions** (`v0.4.0`–`v0.14.0` under `docs/anyharness/versions/`): **「开始 v0.14.0」** ([EXECUTION.md](docs/anyharness/versions/v0.14.0/EXECUTION.md)), **「开始 v0.13.0」** ([EXECUTION.md](docs/anyharness/versions/v0.13.0/EXECUTION.md)), **「开始 v0.12.0」**, **「开始 v0.11.0」**, plus delivered `v0.10.0` and historical **「开始第一轮」**–**「开始第三轮」** (`v0.7.0`–`v0.9.0`).
 - **Implementation First Standard**: For any active version, always start at that version's `EXECUTION.md` and inspect **only** the currently active `Stage`.
 - **Slice-Only Reading**: Load only the `#anchor` slices of that version's `PRD.md` and `DESIGN.md` listed in the active stage (always including Technical Red Lines `#rl-all`). Do not preload other stages or archived version specs.
 - **Stage Exit Gate & Memory Pruning**: Complete the active stage's Exit Gate checks, record the Handoff Snapshot in `EXECUTION.md`, and archive the version's `PRD.md` / `DESIGN.md` / `EXECUTION.md` as read-only upon sign-off.
 - **User-Facing Steps Language**: Always write user-facing live step checklists (`update_steps`) and status focus labels (`update_focus`) in concise Chinese.
-- **Post-Round Delivery Routine**: After completing each build/release round, automatically sync the newly packaged Windows desktop app into `D:\Tools\AnyHarnessDesktop` (refreshing the Desktop shortcut `C:\Users\11476\Desktop\AnyHarness.lnk` with Medium integrity), clean up redundant intermediate byproducts (`desktop/.runtime/`, `desktop/dist/`, `cli/dist-exe/`, `.blockmap`, stale temp builds), and surface the clickable Android APK path directly in the response.
+- **Post-Round Delivery Routine (Mandatory After Every Build/Release)**: After completing each build/release round, ALWAYS execute all steps automatically without waiting to be reminded:
+  1. Sync the newly packaged Windows desktop app into `D:\Tools\AnyHarnessDesktop` and replace/refresh the Desktop shortcut `C:\Users\11476\Desktop\AnyHarness.lnk` (Medium integrity, pointing to `D:\Tools\AnyHarnessDesktop\AnyHarness.exe`).
+  2. Clean up all redundant intermediate byproducts (`desktop/.runtime/`, `desktop/dist/`, `cli/dist-exe/`, `.blockmap`, stale `%TEMP%\AnyHarness-desktop-package` builds, and any temporary smoke-test data).
+  3. Review `git status` / `git diff --stat` and create a clean **local-only `git commit`** on `main` (never `git push`).
+  4. Prominently surface the clickable Android APK path ([app-debug.apk](android/app/build/outputs/apk/debug/app-debug.apk) + note that it is also embedded in `D:\Tools\AnyHarnessDesktop\resources\updates\android.apk` for in-app LAN/HTTPS OTA) in the final response.
 
 HAPI is a local-first headless platform for running coding agents with remote control via native mobile clients.
 CLI wraps agents → headless hub (Socket.IO) → Windows desktop manager + Android native client (REST + SSE).
@@ -20,7 +25,7 @@ CLI wraps agents → headless hub (Socket.IO) → Windows desktop manager + Andr
 - Complete the requested deliverable and relevant verification; do not stop at the first implementation unless the user requested a review checkpoint.
 - Fix causes within the task's scope. Report unrelated problems rather than turning them into refactors or additional features.
 - Make reasonable, reversible choices and continue. Ask when missing information materially affects correctness, an action needs additional authorization, or progress requires overwriting someone else's changes. Continue unaffected work.
-- Preserve existing user/agent changes. Editing or generating files does not imply permission to commit, push, or release.
+- Preserve existing user/agent changes. Never push to any remote or create external releases; only commit locally as part of the completed Post-Round Delivery Routine or when explicitly requested.
 - Keep communication concise and clear; report results, checks performed, and remaining limitations.
 
 ## Find context when needed

@@ -247,3 +247,83 @@ export function createModeChangeHandler(session: ApiSessionClient): (mode: 'loca
         setControlledByUser(session, mode)
     }
 }
+
+/** FR-1.6: Default idle sleep threshold for runner-managed CLI wrapper processes (30 minutes). */
+export const DEFAULT_RUNNER_IDLE_SLEEP_MS = 30 * 60 * 1000
+
+/** Parse `HAPI_RUNNER_IDLE_SLEEP_MS` (`0` disables idle sleep). */
+export function resolveRunnerIdleSleepMs(env: NodeJS.ProcessEnv = process.env): number {
+    const raw = env.HAPI_RUNNER_IDLE_SLEEP_MS?.trim()
+    if (raw !== undefined && raw !== '') {
+        const parsed = Number(raw)
+        if (Number.isFinite(parsed) && parsed >= 0) {
+            return Math.floor(parsed)
+        }
+    }
+    return DEFAULT_RUNNER_IDLE_SLEEP_MS
+}
+
+export type IdleSleepMonitor = {
+    touch: () => void
+    stop: () => void
+    getLastActivityAt: () => number
+}
+
+/**
+ * Periodically checks whether a runner-spawned CLI session wrapper has been idle
+ * (no active turn, empty queue, no pending approvals/streams) longer than `idleMs`,
+ * and triggers graceful hibernation so native history stays intact for fast wake.
+ */
+export function startIdleSleepMonitor(options: {
+    idleMs?: number
+    checkIntervalMs?: number
+    isBusy: () => boolean
+    onIdleSleep: () => Promise<void> | void
+    now?: () => number
+    logTag?: string
+}): IdleSleepMonitor {
+    const now = options.now ?? Date.now
+    const idleMs = options.idleMs ?? resolveRunnerIdleSleepMs()
+    let lastActivityAt = now()
+    let stopped = false
+    let triggered = false
+    let timer: ReturnType<typeof setInterval> | null = null
+
+    const stop = () => {
+        stopped = true
+        if (timer) {
+            clearInterval(timer)
+            timer = null
+        }
+    }
+
+    const touch = () => {
+        lastActivityAt = now()
+    }
+
+    if (idleMs > 0) {
+        const intervalMs = options.checkIntervalMs ?? Math.min(Math.max(Math.floor(idleMs / 4), 1_000), 60_000)
+        timer = setInterval(() => {
+            if (stopped || triggered) return
+            if (options.isBusy()) {
+                lastActivityAt = now()
+                return
+            }
+            if (now() - lastActivityAt >= idleMs) {
+                triggered = true
+                stop()
+                if (options.logTag) {
+                    logger.info(`[${options.logTag}] Idle for ${idleMs}ms; hibernating wrapper process to save memory`)
+                }
+                void options.onIdleSleep()
+            }
+        }, intervalMs)
+        timer.unref?.()
+    }
+
+    return {
+        touch,
+        stop,
+        getLastActivityAt: () => lastActivityAt
+    }
+}

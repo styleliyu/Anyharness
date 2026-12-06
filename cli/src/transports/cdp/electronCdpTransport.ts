@@ -18,6 +18,7 @@ import {
 
 export const BRIDGE_UI_MISMATCH_CODE = 'BRIDGE_UI_MISMATCH' as const
 export const DEFAULT_MUTATION_THROTTLE_MS = 120
+export const DEFAULT_CDP_RECONNECT_DELAYS_MS = [300, 1_000, 3_000] as const
 
 export type BridgeUiMismatchKind =
     | 'selector_not_found'
@@ -89,11 +90,30 @@ export interface UniqueElementAssertionResult {
 }
 
 export type ElectronCdpStreamEvent =
-    | { type: 'assistant_delta'; delta: string; fullText: string; messageIndex: number; timestamp: number }
+    | { type: 'assistant_delta'; delta: string; fullText: string; mode: 'replace'; messageIndex: number; timestamp: number }
     | { type: 'user_message'; text: string; messageIndex: number; timestamp: number }
     | { type: 'thinking_state'; thinking: boolean; timestamp: number }
     | { type: 'approval_state'; visible: boolean; timestamp: number }
     | { type: 'ui_mismatch'; error: ReturnType<BridgeUiMismatchError['toPayload']>; timestamp: number }
+    | { type: 'reconnected'; target: CdpTargetInfo; attempt: number; timestamp: number }
+
+export interface CreateDesktopConversationOptions {
+    /** Optional project id/name/href fragment when creating inside a project. */
+    projectId?: string | null
+    /** Optional first message to inject so Antigravity navigates to `/c/<uuid>`. */
+    prompt?: string
+    submitMode?: 'button' | 'enter'
+    waitTimeoutMs?: number
+    pollIntervalMs?: number
+}
+
+export interface CreateDesktopConversationResult {
+    ok: boolean
+    conversationId: string | null
+    pathname?: string | null
+    buttonSelector?: string | null
+    reason?: string
+}
 
 export interface ElectronCdpTransportOptions {
     vendor: string
@@ -106,6 +126,9 @@ export interface ElectronCdpTransportOptions {
     homeDir?: string
     overridePath?: string
     mutationThrottleMs?: number
+    autoReconnect?: boolean
+    reconnectDelaysMs?: readonly number[]
+    sleepImpl?: (ms: number) => Promise<void>
     fetchImpl?: typeof fetch
     clientFactory?: () => CdpClientLike
 }
@@ -237,6 +260,8 @@ function buildReadActiveConversationScript(
     return `(() => {
         const selectors = ${JSON.stringify(titleSelectors)};
         const idAttr = ${JSON.stringify(idAttr ?? 'data-conversation-id')};
+        const urlMatch = /^\\/c\\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\\/|$)/i.exec(window.location.pathname || '');
+        const urlConversationId = urlMatch ? urlMatch[1] : null;
         const isVisible = (el) => {
             if (!el || !(el instanceof Element)) return false;
             const style = window.getComputedStyle(el);
@@ -251,9 +276,15 @@ function buildReadActiveConversationScript(
             if (visible.length !== 1) continue;
             const el = visible[0];
             const idEl = el.hasAttribute(idAttr) ? el : el.closest('[' + idAttr + ']');
-            const conversationId = idEl ? idEl.getAttribute(idAttr) : null;
-            const title = (el.textContent || '').replace(/\\s+/g, ' ').trim() || null;
+            const conversationId = (idEl ? idEl.getAttribute(idAttr) : null) || urlConversationId;
+            const rawText = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+            const rawAria = (el.getAttribute('aria-label') || '').replace(/^Conversation:\\s*/i, '').replace(/\\s+/g, ' ').trim();
+            const title = rawText || rawAria || null;
             return { conversationId, title, selectorMatched: sel };
+        }
+        if (urlConversationId) {
+            const docTitle = (document.title || '').replace(/\\s*-\\s*Antigravity\\s*$/i, '').trim() || null;
+            return { conversationId: urlConversationId, title: docTitle, selectorMatched: 'location.pathname' };
         }
         return null;
     })()`
@@ -266,7 +297,7 @@ function buildSafeSwitchConversationScript(
 ): string {
     return `(() => {
         const selectors = ${JSON.stringify(itemSelectors)};
-        const expectedId = ${JSON.stringify(expected.conversationId?.trim() || '')};
+        const expectedId = ${JSON.stringify(expected.conversationId?.trim().toLowerCase() || '')};
         const expectedTitle = ${JSON.stringify(normalizeLabel(expected.title))};
         const idAttr = ${JSON.stringify(idAttr ?? 'data-conversation-id')};
         const isVisible = (el) => {
@@ -281,9 +312,14 @@ function buildSafeSwitchConversationScript(
             let nodes;
             try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
             for (const el of nodes.filter(isVisible)) {
-                const itemId = (el.getAttribute(idAttr) || '').trim();
-                const itemTitle = (el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-                if ((expectedId && itemId === expectedId) || (expectedTitle && itemTitle === expectedTitle)) {
+                const attrId = (el.getAttribute(idAttr) || '').trim().toLowerCase();
+                const href = (el.getAttribute('href') || '').trim();
+                const hrefMatch = /^\\/c\\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[\\/?#]|$)/i.exec(href);
+                const itemId = attrId || (hrefMatch ? hrefMatch[1].toLowerCase() : '');
+                const itemText = (el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                const itemAria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                const titleMatched = Boolean(expectedTitle && (itemText === expectedTitle || itemAria === expectedTitle));
+                if ((expectedId && itemId && itemId === expectedId) || titleMatched) {
                     matches.push(el);
                 }
             }
@@ -315,13 +351,45 @@ function buildDomSnapshotScript(selectors: ElectronChatSelectorMap): string {
             }
             return { root: null, count: 0 };
         };
-        const queryTexts = (scope, sels) => {
+        const extractCleanText = (node, stripAgentNoise) => {
+            if (!stripAgentNoise) {
+                return (node.innerText || node.textContent || '').trim();
+            }
+            const clone = node.cloneNode(true);
+            if (clone instanceof Element) {
+                const noiseSelectors = [
+                    '.sr-only',
+                    '[data-testid="worked-for-collapsible"]',
+                    '[data-testid="tool-group-collapsible"]',
+                    '[data-testid*="thinking-timer"]',
+                    '[aria-hidden="true"]'
+                ];
+                for (const nSel of noiseSelectors) {
+                    try {
+                        clone.querySelectorAll(nSel).forEach(el => el.remove());
+                    } catch { /* ignore */ }
+                }
+            }
+            const raw = (clone.textContent || '').replace(/\\r\\n/g, '\\n');
+            const lines = raw
+                .split('\\n')
+                .map(line => line.replace(/[ \\t]+$/g, ''))
+                .filter(line => {
+                    const t = line.trim();
+                    if (!t) return true;
+                    if (/^正在思考\\s*\\d+\\s*s$/i.test(t)) return false;
+                    if (/^Thought for\\s+\\d+\\s*(?:s|sec|seconds?|m)?$/i.test(t)) return false;
+                    return true;
+                });
+            return lines.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+        };
+        const queryTexts = (scope, sels, stripAgentNoise = false) => {
             for (const sel of sels) {
                 let nodes;
                 try { nodes = Array.from(scope.querySelectorAll(sel)); } catch { continue; }
                 const visible = nodes.filter(isVisible);
                 if (visible.length > 0) {
-                    return visible.map(n => (n.innerText || n.textContent || '').trim()).filter(Boolean);
+                    return visible.map(n => extractCleanText(n, stripAgentNoise)).filter(Boolean);
                 }
             }
             return [];
@@ -341,8 +409,8 @@ function buildDomSnapshotScript(selectors: ElectronChatSelectorMap): string {
         return {
             ok: true,
             rootMatchCount: 1,
-            assistantMessages: queryTexts(root, ${JSON.stringify(selectors.assistantMessage)}),
-            userMessages: queryTexts(root, ${JSON.stringify(selectors.userMessage)}),
+            assistantMessages: queryTexts(root, ${JSON.stringify(selectors.assistantMessage)}, true),
+            userMessages: queryTexts(root, ${JSON.stringify(selectors.userMessage)}, false),
             thinking: hasVisible(document, ${JSON.stringify(selectors.thinkingIndicator)}),
             approvalVisible: hasVisible(document, ${JSON.stringify(selectors.approvalAllowButton)}),
         };
@@ -376,8 +444,28 @@ function buildInstallMutationObserverScript(
             if (timer !== null) return;
             timer = setTimeout(emit, ${throttleMs});
         };
+        const findObserveRoot = (sels) => {
+            for (const sel of sels) {
+                let nodes;
+                try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                const visible = nodes.filter(el => {
+                    if (!el || !(el instanceof Element)) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
+                if (visible.length === 1) return visible[0];
+            }
+            return null;
+        };
+        const observeRoot = findObserveRoot(${JSON.stringify(selectors.messageListRoot)});
+        if (!observeRoot) {
+            return { ok: false, rootMatchCount: 0, assistantMessages: [], userMessages: [], thinking: false, approvalVisible: false };
+        }
         const observer = new MutationObserver(schedule);
-        observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+        // RL-3 / FR-2.1: Strictly scope MutationObserver to [data-testid="conversation-view"] (never document.body).
+        observer.observe(observeRoot, { childList: true, subtree: true, characterData: true });
         window.__anyharnessCdpObserver = {
             disconnect: () => {
                 if (timer !== null) clearTimeout(timer);
@@ -405,6 +493,9 @@ export class ElectronCdpTransport {
     private readonly homeDir?: string
     private readonly overridePath?: string
     private readonly mutationThrottleMs: number
+    private readonly autoReconnect: boolean
+    private readonly reconnectDelaysMs: readonly number[]
+    private readonly sleepImpl: (ms: number) => Promise<void>
     private readonly fetchImpl?: typeof fetch
     private readonly clientFactory: () => CdpClientLike
 
@@ -414,6 +505,10 @@ export class ElectronCdpTransport {
     private connectedVersion: CdpVersionInfo | null = null
     private readonly streamListeners = new Set<(event: ElectronCdpStreamEvent) => void>()
     private unsubscribeBinding: (() => void) | null = null
+    private unsubscribeClose: (() => void) | null = null
+    private activeObserverBindingName: string | null = null
+    private manualDisconnect = false
+    private reconnectPromise: Promise<DiscoverElectronTargetResult> | null = null
 
     // Incremental snapshot state for MutationObserver diffing (zero SQLite writes - RL-7)
     private lastAssistantMessages: string[] = []
@@ -432,6 +527,9 @@ export class ElectronCdpTransport {
         this.homeDir = options.homeDir
         this.overridePath = options.overridePath
         this.mutationThrottleMs = options.mutationThrottleMs ?? DEFAULT_MUTATION_THROTTLE_MS
+        this.autoReconnect = options.autoReconnect !== false
+        this.reconnectDelaysMs = options.reconnectDelaysMs ?? DEFAULT_CDP_RECONNECT_DELAYS_MS
+        this.sleepImpl = options.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
         this.fetchImpl = options.fetchImpl
         this.clientFactory = options.clientFactory ?? (() => new CdpClient({ timeoutMs: this.timeoutMs }))
 
@@ -484,6 +582,7 @@ export class ElectronCdpTransport {
 
     /** Discover and connect to the verified loopback Electron page target. */
     async connect(timeoutMs = this.timeoutMs): Promise<DiscoverElectronTargetResult> {
+        this.manualDisconnect = false
         const discovery = await this.probe(timeoutMs)
         if (!discovery.ok || !discovery.target?.webSocketDebuggerUrl) {
             return discovery
@@ -493,19 +592,119 @@ export class ElectronCdpTransport {
         if (client instanceof CdpClient) {
             await client.connect(discovery.target.webSocketDebuggerUrl, timeoutMs)
         }
+        this.bindClientLifecycle(client)
         this.client = client
         this.connectedTarget = discovery.target
         this.connectedVersion = discovery.version ?? null
         return discovery
     }
 
+    /** Exponential backoff reconnect (`300ms -> 1s -> 3s`, max 3 retries) with `/json/list` target rediscovery. */
+    async reconnectWithBackoff(timeoutMs = this.timeoutMs): Promise<DiscoverElectronTargetResult> {
+        if (this.reconnectPromise) {
+            return await this.reconnectPromise
+        }
+        const task = (async (): Promise<DiscoverElectronTargetResult> => {
+            const observerBinding = this.activeObserverBindingName
+            let lastDiscovery: DiscoverElectronTargetResult = {
+                ok: false,
+                host: this.host,
+                port: this.port,
+                errorCode: 'CDP_UNREACHABLE',
+                reason: 'CDP 重连未执行',
+            }
+            for (let i = 0; i < this.reconnectDelaysMs.length; i += 1) {
+                if (this.manualDisconnect) {
+                    return {
+                        ok: false,
+                        host: this.host,
+                        port: this.port,
+                        errorCode: 'CDP_UNREACHABLE',
+                        reason: 'CDP 已主动断开',
+                    }
+                }
+                const delayMs = this.reconnectDelaysMs[i]!
+                if (delayMs > 0) {
+                    await this.sleepImpl(delayMs)
+                }
+                if (this.manualDisconnect) {
+                    return lastDiscovery
+                }
+                try {
+                    const discovery = await this.connect(timeoutMs)
+                    lastDiscovery = discovery
+                    if (discovery.ok && discovery.target) {
+                        if (observerBinding) {
+                            try {
+                                await this.startStreamObserver(observerBinding)
+                            } catch {
+                                // Best-effort re-mount; caller can still interact on reconnect.
+                            }
+                        }
+                        this.emit({
+                            type: 'reconnected',
+                            target: discovery.target,
+                            attempt: i + 1,
+                            timestamp: Date.now(),
+                        })
+                        return discovery
+                    }
+                } catch (error) {
+                    lastDiscovery = {
+                        ok: false,
+                        host: this.host,
+                        port: this.port,
+                        errorCode: 'CDP_UNREACHABLE',
+                        reason: error instanceof Error ? error.message : String(error),
+                    }
+                }
+            }
+            return lastDiscovery
+        })()
+        this.reconnectPromise = task
+        try {
+            return await task
+        } finally {
+            if (this.reconnectPromise === task) {
+                this.reconnectPromise = null
+            }
+        }
+    }
+
+    private bindClientLifecycle(client: CdpClientLike): void {
+        if (this.unsubscribeClose) {
+            this.unsubscribeClose()
+            this.unsubscribeClose = null
+        }
+        if (typeof client.onClose === 'function') {
+            this.unsubscribeClose = client.onClose(({ manual }) => {
+                if (this.client === client) {
+                    this.client = null
+                    this.connectedTarget = null
+                    this.connectedVersion = null
+                }
+                if (!manual && !this.manualDisconnect && this.autoReconnect) {
+                    void this.reconnectWithBackoff()
+                }
+            })
+        }
+    }
+
     /** Attach a pre-connected/mock CDP client directly (useful for testing or shared connections). */
     attachClient(client: CdpClientLike, target?: CdpTargetInfo): void {
+        this.manualDisconnect = false
+        this.bindClientLifecycle(client)
         this.client = client
         this.connectedTarget = target ?? null
     }
 
     async disconnect(): Promise<void> {
+        this.manualDisconnect = true
+        this.activeObserverBindingName = null
+        if (this.unsubscribeClose) {
+            this.unsubscribeClose()
+            this.unsubscribeClose = null
+        }
         await this.stopStreamObserver()
         if (this.client) {
             this.client.close()
@@ -581,6 +780,37 @@ export class ElectronCdpTransport {
         )
     }
 
+    /** FR-3.3: Read active desktop model label from `[data-testid="model-selector-trigger"]`. */
+    async readActiveModelLabel(): Promise<string | null> {
+        if (!this.client?.connected) return null
+        try {
+            const label = await this.client.evaluate<string | null>(`(() => {
+                const selectors = [
+                    '[data-testid="model-selector-trigger"]',
+                    'button[aria-label*="Model" i]',
+                    '[data-model-label]'
+                ];
+                for (const sel of selectors) {
+                    let nodes = [];
+                    try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                    for (const el of nodes) {
+                        if (!(el instanceof Element)) continue;
+                        const st = window.getComputedStyle(el);
+                        if (!st || st.display === 'none' || st.visibility === 'hidden') continue;
+                        const attr = (el.getAttribute('data-model-label') || '').trim();
+                        if (attr) return attr;
+                        const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+                        if (txt) return txt;
+                    }
+                }
+                return null;
+            })()`)
+            return typeof label === 'string' && label.trim() ? label.trim() : null
+        } catch {
+            return null
+        }
+    }
+
     /**
      * FR-0.3 & RL-5: Strongly verify that the currently active desktop conversation matches
      * the mobile target conversation before injecting any prompt.
@@ -605,13 +835,22 @@ export class ElectronCdpTransport {
                 )
             )
             if (switchRes?.switched) {
-                const waitMs = options.switchWaitMs ?? 150
-                if (waitMs > 0) {
-                    await new Promise((r) => setTimeout(r, waitMs))
-                }
-                const afterSwitch = await this.readActiveConversation()
-                if (conversationMatchesTarget(afterSwitch, expected)) {
-                    return afterSwitch!
+                const waitMs = options.switchWaitMs ?? 600
+                if (waitMs <= 0) {
+                    const afterSwitch = await this.readActiveConversation()
+                    if (conversationMatchesTarget(afterSwitch, expected)) {
+                        return afterSwitch!
+                    }
+                } else {
+                    const deadline = Date.now() + waitMs
+                    while (Date.now() <= deadline) {
+                        const afterSwitch = await this.readActiveConversation()
+                        if (conversationMatchesTarget(afterSwitch, expected)) {
+                            return afterSwitch!
+                        }
+                        if (Date.now() + 80 > deadline) break
+                        await new Promise((r) => setTimeout(r, 80))
+                    }
                 }
             }
         }
@@ -667,6 +906,8 @@ export class ElectronCdpTransport {
                 type: 'keyDown',
                 key: 'Enter',
                 code: 'Enter',
+                text: '\r',
+                unmodifiedText: '\r',
                 windowsVirtualKeyCode: 13,
                 nativeVirtualKeyCode: 13,
             })
@@ -689,6 +930,160 @@ export class ElectronCdpTransport {
             activeConversation,
             composerSelector: composer.matchedSelector,
             submitSelector,
+        }
+    }
+
+    /**
+     * Create a new conversation inside Antigravity Desktop via CDP:
+     * - Free/scratch conversation: clicks `[data-testid="new-conversation-button"]` (`href="/"`).
+     * - Project conversation: clicks `a[aria-label="项目内新建对话"]` (narrowed by optional `projectId`).
+     * Optionally injects the initial prompt via `Input.insertText` and polls `window.location.pathname`
+     * to extract `/c/<uuid>`.
+     */
+    async createConversation(options: CreateDesktopConversationOptions = {}): Promise<CreateDesktopConversationResult> {
+        const client = this.requireClient()
+        this.reloadSelectors()
+        const projectId = options.projectId?.trim() || ''
+        const clickResult = await client.evaluate<{
+            ok: boolean
+            selector: string | null
+            matchCount: number
+            reason?: string
+        }>(`(() => {
+            const projectId = ${JSON.stringify(projectId.toLowerCase())};
+            const isVisible = (el) => {
+                if (!el || !(el instanceof Element)) return false;
+                const style = window.getComputedStyle(el);
+                if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            };
+            const tryClickUnique = (sel, filterFn) => {
+                let nodes = [];
+                try { nodes = Array.from(document.querySelectorAll(sel)); } catch { return null; }
+                const visible = nodes.filter(el => isVisible(el) && (!filterFn || filterFn(el)));
+                if (visible.length === 0) return null;
+                if (visible.length > 1) return { ok: false, selector: sel, matchCount: visible.length, reason: 'ambiguous' };
+                visible[0].click();
+                return { ok: true, selector: sel, matchCount: 1 };
+            };
+            if (projectId) {
+                const scoped = tryClickUnique('a[aria-label="项目内新建对话"], a[aria-label*="New conversation in" i]', (el) => {
+                    const href = (el.getAttribute('href') || '').toLowerCase();
+                    const container = el.closest('[data-project-id], [data-testid*="project"], section, li, div');
+                    const containerId = (container?.getAttribute?.('data-project-id') || '').toLowerCase();
+                    const containerText = (container?.textContent || '').toLowerCase();
+                    return href.includes(projectId) || containerId === projectId || containerText.includes(projectId);
+                });
+                if (scoped) return scoped;
+                const fallbackProj = tryClickUnique('a[aria-label="项目内新建对话"], a[aria-label*="New conversation in" i]');
+                if (fallbackProj) return fallbackProj;
+                return { ok: false, selector: 'a[aria-label="项目内新建对话"]', matchCount: 0, reason: 'not_found' };
+            }
+            const selectors = [
+                '[data-testid="new-conversation-button"]',
+                'a[data-testid="new-conversation-button"][href="/"]',
+                'a[href="/"][aria-label*="New" i]',
+                'button[aria-label*="新建对话"]'
+            ];
+            for (const sel of selectors) {
+                const hit = tryClickUnique(sel);
+                if (hit) return hit;
+            }
+            return { ok: false, selector: selectors[0], matchCount: 0, reason: 'not_found' };
+        })()`)
+
+        if (!clickResult || !clickResult.ok) {
+            const matchCount = clickResult?.matchCount ?? 0
+            const mismatchKind: BridgeUiMismatchKind = matchCount > 1 ? 'selector_ambiguous' : 'selector_not_found'
+            const error = new BridgeUiMismatchError(
+                matchCount > 1
+                    ? `桌面新建对话按钮不唯一（命中 ${matchCount} 个），已中止点击以防误触`
+                    : `未在桌面窗口中找到可见的新建对话按钮（${clickResult?.selector ?? 'new-conversation-button'}）`,
+                {
+                    mismatchKind,
+                    matchedSelector: clickResult?.selector ?? undefined,
+                    matchCount,
+                }
+            )
+            this.emit({ type: 'ui_mismatch', error: error.toPayload(), timestamp: Date.now() })
+            throw error
+        }
+
+        const waitTimeoutMs = options.waitTimeoutMs ?? 5_000
+        const pollIntervalMs = Math.max(20, options.pollIntervalMs ?? 120)
+
+        const promptText = options.prompt?.trim() ? options.prompt : ''
+        if (promptText) {
+            // Wait briefly for the fresh composer to become visible after navigation.
+            const composerDeadline = Date.now() + Math.min(waitTimeoutMs, 2_000)
+            let composerFocused = false
+            while (!composerFocused) {
+                try {
+                    await this.assertUniqueVisible('composerInput', {
+                        requireEditable: true,
+                        action: 'focus',
+                    })
+                    composerFocused = true
+                } catch (err) {
+                    if (Date.now() >= composerDeadline) throw err
+                    await this.sleepImpl(pollIntervalMs)
+                }
+            }
+            await client.insertText(promptText)
+            if (options.submitMode === 'button') {
+                await this.assertUniqueVisible('sendButton', { requireClickable: true, action: 'click' })
+            } else {
+                await client.send('Input.dispatchKeyEvent', {
+                    type: 'keyDown',
+                    key: 'Enter',
+                    code: 'Enter',
+                    text: '\r',
+                    unmodifiedText: '\r',
+                    windowsVirtualKeyCode: 13,
+                    nativeVirtualKeyCode: 13,
+                })
+                await client.send('Input.dispatchKeyEvent', {
+                    type: 'keyUp',
+                    key: 'Enter',
+                    code: 'Enter',
+                    windowsVirtualKeyCode: 13,
+                    nativeVirtualKeyCode: 13,
+                })
+            }
+        }
+
+        const deadline = Date.now() + waitTimeoutMs
+        let lastPathname: string | null = null
+        while (Date.now() <= deadline) {
+            const loc = await client.evaluate<{ pathname: string; conversationId: string | null }>(`(() => {
+                const pathname = window.location.pathname || '';
+                const match = /^\\/c\\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\\/|$)/i.exec(pathname);
+                return { pathname, conversationId: match ? match[1] : null };
+            })()`)
+            lastPathname = loc?.pathname ?? null
+            if (loc?.conversationId) {
+                return {
+                    ok: true,
+                    conversationId: loc.conversationId,
+                    pathname: loc.pathname,
+                    buttonSelector: clickResult.selector,
+                }
+            }
+            if (!promptText) {
+                // Without an initial prompt, Antigravity may stay on `/` until the first message is sent.
+                break
+            }
+            if (Date.now() + pollIntervalMs > deadline) break
+            await this.sleepImpl(pollIntervalMs)
+        }
+
+        return {
+            ok: !promptText,
+            conversationId: null,
+            pathname: lastPathname,
+            buttonSelector: clickResult.selector,
+            reason: promptText ? '已点击新建并发送首条消息，但未在超时内捕获到 /c/<uuid>' : undefined,
         }
     }
 
@@ -756,6 +1151,7 @@ export class ElectronCdpTransport {
         }
 
         // Seed baseline so existing historical messages do not replay as fake live deltas
+        this.activeObserverBindingName = bindingName
         this.lastAssistantMessages = [...initial.assistantMessages]
         this.lastUserMessageCount = initial.userMessages.length
         this.lastThinkingState = initial.thinking
@@ -818,25 +1214,21 @@ export class ElectronCdpTransport {
             this.lastUserMessageCount = snapshot.userMessages.length
         }
 
-        // 2. Incremental assistant text deltas
+        // 2. Full clean assistant snapshots (mode: 'replace' — RL-3 forbids prev + delta concatenation)
         for (let i = 0; i < snapshot.assistantMessages.length; i += 1) {
             const nextText = snapshot.assistantMessages[i]!
             const prevText = this.lastAssistantMessages[i] ?? ''
-            if (nextText !== prevText) {
-                const delta = nextText.startsWith(prevText)
-                    ? nextText.slice(prevText.length)
-                    : nextText
-                if (delta) {
-                    const ev: ElectronCdpStreamEvent = {
-                        type: 'assistant_delta',
-                        delta,
-                        fullText: nextText,
-                        messageIndex: i,
-                        timestamp: now,
-                    }
-                    emitted.push(ev)
-                    this.emit(ev)
+            if (nextText !== prevText && nextText.trim()) {
+                const ev: ElectronCdpStreamEvent = {
+                    type: 'assistant_delta',
+                    delta: nextText,
+                    fullText: nextText,
+                    mode: 'replace',
+                    messageIndex: i,
+                    timestamp: now,
                 }
+                emitted.push(ev)
+                this.emit(ev)
             }
         }
         this.lastAssistantMessages = [...snapshot.assistantMessages]

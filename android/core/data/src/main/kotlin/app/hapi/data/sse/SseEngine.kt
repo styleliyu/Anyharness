@@ -179,14 +179,17 @@ class SseEngine(
         }
     }
 
-    /** Seamlessly reconnects active SSE streams onto the updated preferred endpoint, preserving cursors. */
-    fun switchEndpoint() {
+    /** Seamlessly reconnects all active SSE streams while preserving per-key resume cursors. */
+    fun requestReconnectAll() {
         synchronized(lock) {
             subscriptions.values.filter { it.job?.isActive == true }.forEach { sub ->
                 sub.reconnectRevision.value += 1
             }
         }
     }
+
+    /** Seamlessly reconnects active SSE streams onto the updated preferred endpoint, preserving cursors. */
+    fun switchEndpoint() = requestReconnectAll()
 
     /** Starts the connection loop for [key]. No-op when already running. */
     @OptIn(ExperimentalCoroutinesApi::class)

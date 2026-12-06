@@ -71,6 +71,8 @@ internal class ChatQueueController(
         .stateIn(scope, SharingStarted.Eagerly, null)
     private val _bridgeMismatch = MutableStateFlow<BridgeMismatchState?>(null)
     val bridgeMismatch: StateFlow<BridgeMismatchState?> = _bridgeMismatch.asStateFlow()
+    private val _agyBridgeOffline = MutableStateFlow<AgyBridgeOfflineState?>(null)
+    val agyBridgeOffline: StateFlow<AgyBridgeOfflineState?> = _agyBridgeOffline.asStateFlow()
 
     fun dismissBridgeMismatch() {
         _bridgeMismatch.value = null
@@ -78,6 +80,78 @@ internal class ChatQueueController(
 
     fun reportBridgeMismatch(mismatch: BridgeMismatchState) {
         _bridgeMismatch.value = mismatch
+    }
+
+    fun dismissAgyBridgeOffline() {
+        _agyBridgeOffline.value = null
+    }
+
+    fun relaunchAgyBridge(forceHungTray: Boolean = false) {
+        val current = _agyBridgeOffline.value ?: return
+        if (current.relaunching) return
+        val machineId = current.machineId?.takeIf { it.isNotBlank() }
+            ?: capability.currentDetail()?.metadata?.machineId?.takeIf { it.isNotBlank() }
+        if (machineId == null) {
+            _agyBridgeOffline.value = current.copy(
+                statusHint = "缺少目标电脑标识，请在电脑端以直连模式手动重启 Antigravity。",
+            )
+            return
+        }
+        _agyBridgeOffline.value = current.copy(
+            relaunching = true,
+            requiresForceConfirm = false,
+            statusHint = if (forceHungTray) "正在强制清理托盘残留并重挂 ${current.port} 调试端口…" else "正在优雅重启电脑端 Antigravity 并重挂 ${current.port} 调试端口…",
+        )
+        scope.launch {
+            try {
+                val res = api.relaunchAgyBridge(
+                    machineId = machineId,
+                    confirmed = true,
+                    forceHungTray = forceHungTray,
+                    port = current.port,
+                )
+                when {
+                    res.ok && res.ready -> {
+                        _agyBridgeOffline.value = null
+                        sessionStore.scheduleRefresh()
+                        emitEvent(
+                            ChatEvent.Notice(
+                                ChatNotice.AgyBridgeRelaunched(
+                                    res.message?.takeIf { it.isNotBlank() }
+                                        ?: "Antigravity ${res.port ?: current.port} 调试端口已就绪，草稿已保留可直接发送",
+                                ),
+                            ),
+                        )
+                    }
+                    res.requiresForceConfirm -> {
+                        _agyBridgeOffline.value = current.copy(
+                            relaunching = false,
+                            requiresForceConfirm = true,
+                            statusHint = res.error ?: res.message ?: "优雅退出超时，检测到托盘驻留进程，需二次确认强制清理。",
+                        )
+                    }
+                    else -> {
+                        val err = res.error ?: res.message ?: "远程重挂失败，请在电脑端手动重启 Antigravity。"
+                        _agyBridgeOffline.value = current.copy(
+                            relaunching = false,
+                            requiresForceConfirm = false,
+                            statusHint = err,
+                        )
+                        emitEvent(ChatEvent.Notice(ChatNotice.AgyBridgeRelaunchFailed(err)))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val err = error.message ?: "远程重挂请求失败"
+                _agyBridgeOffline.value = current.copy(
+                    relaunching = false,
+                    requiresForceConfirm = false,
+                    statusHint = err,
+                )
+                emitEvent(ChatEvent.Notice(ChatNotice.AgyBridgeRelaunchFailed(err)))
+            }
+        }
     }
 
     var pendingQueueRequest: QueueControlRequest? = null
@@ -321,16 +395,44 @@ internal class ChatQueueController(
                 scheduledAt = scheduledAt,
                 deliveryMode = deliveryMode,
             )
+            val wasActive = capability.currentDetail()?.active == true
             try {
-                api.sendMessage(sessionId, request)
+                val response = api.sendMessage(sessionId, request)
                 _bridgeMismatch.value = null
+                _agyBridgeOffline.value = null
                 composer.finishQueuedEditAfterSend()
-                store.updateStatus(localId, successStatus())
+                val resolvedSessionId = response.sessionId?.takeIf { it.isNotBlank() } ?: sessionId
+                if (resolvedSessionId != sessionId) {
+                    val optimisticRow = store.state.value.messages.firstOrNull { it.localId == localId }
+                    messageWindows.seed(sessionId, resolvedSessionId)
+                    val targetStore = messageWindows.open(resolvedSessionId)
+                    if (optimisticRow != null) {
+                        targetStore.appendOptimistic(optimisticRow)
+                        store.removeMessage(localId)
+                    }
+                    drafts?.let { runCatching { it.move(sessionId, resolvedSessionId) } }
+                    targetStore.updateStatus(localId, successStatus())
+                    sessionStore.updateDetailLocal(sessionId) { it.copy(active = true) }
+                    sessionStore.scheduleRefresh()
+                    emitEvent(ChatEvent.SessionSuperseded(resolvedSessionId))
+                } else {
+                    store.updateStatus(localId, successStatus())
+                    if (!wasActive) {
+                        sessionStore.updateDetailLocal(sessionId) { it.copy(active = true) }
+                        sessionStore.scheduleRefresh()
+                    }
+                }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
+                val agyOffline = error.parseAgyBridgeOffline(capability.currentDetail()?.metadata?.machineId)
                 val mismatch = error.parseBridgeMismatch()
                 when {
+                    agyOffline != null -> {
+                        store.removeMessage(localId)
+                        composer.restoreUnsettledInput(text, attachments)
+                        _agyBridgeOffline.value = agyOffline
+                    }
                     mismatch != null -> {
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
@@ -343,7 +445,10 @@ internal class ChatQueueController(
                         emitEvent(ChatEvent.Notice(ChatNotice.AbortFailed("Queue control is not yet confirmed; input retained.")))
                     }
                     error.isSessionInactive() -> resumeAndRetry(store, request, localId)
-                    else -> store.updateStatus(localId, MessageStatus.Failed)
+                    else -> {
+                        store.updateStatus(localId, MessageStatus.Failed)
+                        emitEvent(ChatEvent.Notice(ChatNotice.SendFailed(error.userReadableSendError())))
+                    }
                 }
             }
         } finally {
@@ -363,9 +468,9 @@ internal class ChatQueueController(
             api.resumeSession(sessionId, capability.currentDetail()?.permissionMode).sessionId
         } catch (cancellation: CancellationException) {
             throw cancellation
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             store.updateStatus(localId, MessageStatus.Failed)
-            emitEvent(ChatEvent.Notice(ChatNotice.ResumeFailed))
+            emitEvent(ChatEvent.Notice(ChatNotice.ResumeFailed(error.userReadableSendError())))
             return
         }
 
@@ -389,8 +494,9 @@ internal class ChatQueueController(
             targetStore.updateStatus(localId, successStatus())
         } catch (cancellation: CancellationException) {
             throw cancellation
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             targetStore.updateStatus(localId, MessageStatus.Failed)
+            emitEvent(ChatEvent.Notice(ChatNotice.SendFailed(error.userReadableSendError())))
         }
         if (targetSessionId != sessionId) {
             emitEvent(ChatEvent.SessionSuperseded(targetSessionId))
@@ -572,6 +678,21 @@ internal class ChatQueueController(
         fun Exception.isSessionInactive(): Boolean =
             this is ApiError && status == 409 && code == "session_inactive"
 
+        fun Exception.userReadableSendError(): String? {
+            if (this is ApiError) {
+                val msg = message?.trim().orEmpty()
+                val codeSuffix = code?.trim()?.takeIf { it.isNotEmpty() && !msg.contains(it, ignoreCase = true) }
+                return when {
+                    msg.isNotEmpty() && codeSuffix != null -> "发送失败（HTTP $status · $codeSuffix）：$msg"
+                    msg.isNotEmpty() -> "发送失败（HTTP $status）：$msg"
+                    codeSuffix != null -> "发送失败（HTTP $status · $codeSuffix）"
+                    else -> "发送失败（HTTP $status）"
+                }
+            }
+            val detail = message?.trim().orEmpty()
+            return if (detail.isNotEmpty()) "发送失败：$detail" else null
+        }
+
         fun Exception.parseBridgeMismatch(): BridgeMismatchState? {
             val apiError = this as? ApiError ?: return null
             val rawCode = apiError.code.orEmpty()
@@ -595,6 +716,34 @@ internal class ChatQueueController(
                 code = rawCode.ifBlank { "BRIDGE_UI_MISMATCH" },
                 message = message,
                 isConversationMismatch = isConvMismatch,
+            )
+        }
+
+        fun Exception.parseAgyBridgeOffline(fallbackMachineId: String? = null): AgyBridgeOfflineState? {
+            val apiError = this as? ApiError ?: return null
+            val rawCode = apiError.code.orEmpty()
+            val rawBody = apiError.body.orEmpty()
+            val rawMsg = apiError.message.orEmpty()
+            val matched = rawCode.equals("AGY_DESKTOP_BRIDGE_OFFLINE", ignoreCase = true) ||
+                rawBody.contains("AGY_DESKTOP_BRIDGE_OFFLINE", ignoreCase = true) ||
+                rawMsg.contains("AGY_DESKTOP_BRIDGE_OFFLINE", ignoreCase = true)
+            if (!matched) return null
+
+            val parsedObj = runCatching {
+                HapiJson.parseToJsonElement(rawBody).objOrNull
+            }.getOrNull()
+            val port = parsedObj?.get("port")?.let { runCatching { it.toString().toInt() }.getOrNull() } ?: 9333
+            val processRunning = parsedObj?.get("processRunning")?.toString() == "true"
+            val machineId = parsedObj?.get("machineId").stringOrNull?.takeIf { it.isNotBlank() } ?: fallbackMachineId
+            val detail = parsedObj?.get("error").stringOrNull
+                ?: parsedObj?.get("reason").stringOrNull
+                ?: rawMsg.takeIf { it.isNotBlank() }
+                ?: "Antigravity 桌面调试端口（$port）未就绪，已保留原桌面会话身份与输入草稿。"
+            return AgyBridgeOfflineState(
+                port = port,
+                processRunning = processRunning,
+                machineId = machineId,
+                message = detail,
             )
         }
     }

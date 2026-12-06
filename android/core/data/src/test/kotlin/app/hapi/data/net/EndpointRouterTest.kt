@@ -3,7 +3,11 @@ package app.hapi.data.net
 import app.hapi.data.auth.HubUrls
 import app.hapi.protocol.pairing.BindLink
 import java.io.IOException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertSame
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -162,5 +166,72 @@ class EndpointRouterTest {
         assertEquals(EndpointProbeResult(ok = true, rttMs = 92L), pub)
         // Active route remains unchanged until selectBestEndpoint is called
         assertEquals(EndpointChannel.PUBLIC, router.state.value.channel)
+    }
+
+    @Test
+    fun `defaultProbe clients reuse shared OkHttp ConnectionPool and Dispatcher`() {
+        val lanClient = EndpointRouter.probeClientForTimeout(EndpointRouter.LAN_PROBE_TIMEOUT_MS)
+        val pubClient = EndpointRouter.probeClientForTimeout(EndpointRouter.PUBLIC_PROBE_TIMEOUT_MS)
+        assertSame(EndpointRouter.sharedProbeClient.connectionPool, lanClient.connectionPool)
+        assertSame(EndpointRouter.sharedProbeClient.connectionPool, pubClient.connectionPool)
+        assertSame(EndpointRouter.sharedProbeClient.dispatcher, lanClient.dispatcher)
+        assertSame(EndpointRouter.sharedProbeClient.dispatcher, pubClient.dispatcher)
+        assertEquals(EndpointRouter.LAN_PROBE_TIMEOUT_MS.toInt(), lanClient.connectTimeoutMillis)
+        assertEquals(EndpointRouter.PUBLIC_PROBE_TIMEOUT_MS.toInt(), pubClient.connectTimeoutMillis)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `startLanUpgradeLoop backs off on misses and requires 2 consecutive hits before promoting PUBLIC to LAN`() = runTest {
+        val probeOutcomes = ArrayDeque(listOf(false, true, false, true, true))
+        var probeCount = 0
+        val switches = mutableListOf<EndpointRouteState>()
+        val isWifi = true
+        val router = EndpointRouter(
+            primaryUrl = "https://relay.example.com",
+            lanUrl = "http://192.168.31.88:62546",
+            probe = { _, _ ->
+                probeCount += 1
+                val ok = probeOutcomes.removeFirstOrNull() ?: true
+                EndpointProbeResult(ok = ok, rttMs = if (ok) 5L else null)
+            },
+            onRouteSwitched = { switches += it },
+            nowMs = { testScheduler.currentTime },
+        )
+        val job = router.startLanUpgradeLoop(
+            scope = this,
+            isWifiProvider = { isWifi },
+            backoffScheduleMs = listOf(30_000L, 60_000L, 120_000L),
+            confirmHits = 2,
+            confirmDelayMs = 200L,
+            minDwellMs = 15_000L,
+        )
+
+        // First probe at 30s -> miss (1) -> backs off to 60s
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(1, probeCount)
+        assertEquals(EndpointChannel.PUBLIC, router.state.value.channel)
+
+        // Still idle before 30s + 60s
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(1, probeCount)
+
+        // At 90s -> first hit succeeds, second confirm hit fails -> stays PUBLIC (no ping-pong)
+        advanceTimeBy(30_200L)
+        runCurrent()
+        assertEquals(3, probeCount)
+        assertEquals(EndpointChannel.PUBLIC, router.state.value.channel)
+        assertEquals(0, switches.size)
+
+        // Next probe after 120s backoff -> two consecutive hits -> promotes to LAN
+        advanceTimeBy(120_200L)
+        runCurrent()
+        assertEquals(5, probeCount)
+        assertEquals(EndpointChannel.LAN, router.state.value.channel)
+        assertEquals(1, switches.size)
+        assertEquals("http://192.168.31.88:62546", switches.single().activeUrl)
+        job.cancel()
     }
 }

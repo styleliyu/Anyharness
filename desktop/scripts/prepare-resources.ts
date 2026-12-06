@@ -30,6 +30,7 @@ if (!element || metadata.applicationId !== 'run.hapi.companion') {
 }
 const data = readFileSync(apk)
 cpSync(apk, join(destination, 'updates/android.apk'))
+const notes = process.env.ANYHARNESS_UPDATE_NOTES?.trim()
 writeFileSync(
     join(destination, 'updates/manifest.json'),
     JSON.stringify(
@@ -43,6 +44,8 @@ writeFileSync(
             buildType: metadata.variantName === 'debug' ? 'debug' : 'release',
             taskProtocol: PROTOCOL_VERSION,
             apkPath: '/anyharness/android.apk',
+            builtAt: new Date().toISOString(),
+            ...(notes ? { notes: notes.slice(0, 500) } : {}),
         },
         null,
         2,
