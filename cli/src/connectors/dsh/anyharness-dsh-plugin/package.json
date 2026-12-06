@@ -1,0 +1,16 @@
+{
+  "name": "anyharness-dsh-bridge",
+  "version": "0.12.0",
+  "description": "AnyHarness local-only loopback bridge plugin for DeepSeek Harness Desktop (Fail-Safe Cordis plugin)",
+  "type": "module",
+  "main": "index.mjs",
+  "files": [
+    "index.mjs",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

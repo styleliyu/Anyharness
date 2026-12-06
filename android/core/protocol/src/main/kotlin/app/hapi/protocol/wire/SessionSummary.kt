@@ -58,6 +58,8 @@ data class SessionSummaryMetadata(
     val hapiMcpUrl: String? = null,
     val sessionOrigin: String? = null,
     val workspaceKind: String? = null,
+    val bridgeChannel: String? = null,
+    val bridgeTarget: String? = null,
 )
 
 @Serializable

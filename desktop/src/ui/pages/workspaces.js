@@ -12,12 +12,26 @@ import {
 } from '../store.js';
 import { sessionDisplayStatus } from '../logic.js';
 
-const FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
+const BUILTIN_FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
 const FILTER_STORAGE_KEY = 'anyharness.desktop.selectedFlavors.v1';
+
+function availableFlavorOrder() {
+    const list = [...BUILTIN_FLAVOR_ORDER];
+    for (const custom of state.customAcpAgents ?? []) {
+        const id = String(custom?.id || '').toLowerCase();
+        if (id && !list.includes(id)) list.push(id);
+    }
+    for (const sess of state.sessions ?? []) {
+        const f = String(sess?.flavor || '').toLowerCase();
+        if (f && f !== 'unknown' && !list.includes(f)) list.push(f);
+    }
+    return list;
+}
 
 function loadSelectedFlavors() {
     if (state.selectedFlavors instanceof Set) return state.selectedFlavors;
     const restored = new Set();
+    const allowed = new Set(availableFlavorOrder());
     try {
         const raw = localStorage.getItem(FILTER_STORAGE_KEY);
         if (raw) {
@@ -25,7 +39,7 @@ function loadSelectedFlavors() {
             if (Array.isArray(arr)) {
                 for (const item of arr) {
                     const f = String(item || '').toLowerCase();
-                    if (FLAVOR_ORDER.includes(f)) restored.add(f);
+                    if (allowed.has(f)) restored.add(f);
                 }
             }
         }
@@ -44,11 +58,12 @@ function renderFilterChips(selectedFlavors) {
     const filterEl = $('ws-agent-filter');
     if (!filterEl) return;
     const allActive = selectedFlavors.size === 0;
+    const flavorOrder = availableFlavorOrder();
     const chips = [
         `<button type="button" class="btn ${allActive ? 'btn-primary' : 'btn-secondary'} btn-xs" data-flavor-chip="all" aria-pressed="${allActive}">全部 Agent</button>`,
-        ...FLAVOR_ORDER.map(flavor => {
+        ...flavorOrder.map(flavor => {
             const active = selectedFlavors.has(flavor);
-            return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-secondary'} btn-xs" data-flavor-chip="${flavor}" aria-pressed="${active}">${escapeHtml(agentShortLabel(flavor))}</button>`;
+            return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-secondary'} btn-xs" data-flavor-chip="${escapeHtml(flavor)}" aria-pressed="${active}">${escapeHtml(agentShortLabel(flavor))}</button>`;
         })
     ];
     setHtmlIfChanged(filterEl, chips.join(''));
@@ -64,9 +79,10 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
         if (!grouped.has(key)) grouped.set(key, []);
         grouped.get(key).push(sess);
     }
+    const flavorOrder = availableFlavorOrder();
     const sortedGroups = Array.from(grouped.entries()).sort(([a], [b]) => {
-        const ia = FLAVOR_ORDER.indexOf(a);
-        const ib = FLAVOR_ORDER.indexOf(b);
+        const ia = flavorOrder.indexOf(a);
+        const ib = flavorOrder.indexOf(b);
         return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
     const expandedSet = state.expandedSessionGroups || (state.expandedSessionGroups = new Set());
@@ -91,6 +107,9 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
                     metadata: { lifecycleState: sess.lifecycleState }
                 });
                 const dotCls = status.tone === 'warn' ? 'error' : status.tone === 'ok' ? 'ok' : '';
+                const syncBadge = sess.bridgeChannel === 'desktop-bridge'
+                    ? `<span class="origin-tag" style="color:var(--sage);border-color:var(--sage);" title="与桌面应用双向实时同步">桌面实时同步</span>`
+                    : (sess.active ? `<span class="origin-tag" title="后台无头 CLI 运行">后台运行</span>` : '');
                 return `
                     <div class="session-item" data-session-id="${escapeHtml(sess.id)}" title="点击复制会话 ID：${escapeHtml(sess.id)}">
                         <span class="status-dot ${dotCls}" style="margin-top:5px"></span>
@@ -98,6 +117,7 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
                             <div class="session-item-title">${escapeHtml(sess.title)}</div>
                             <div class="session-item-meta">
                                 <span class="origin-tag">${escapeHtml(originLabel(sess.origin))}</span>
+                                ${syncBadge}
                                 <span>${escapeHtml(status.label)}</span>
                                 <span>${escapeHtml(formatRelativeTime(sess.updatedAt))}</span>
                             </div>
@@ -264,7 +284,7 @@ export function bindWorkspacesEvents({ switchPage, refreshWorkspacesAndSessions 
         const selected = loadSelectedFlavors();
         if (flavor === 'all') {
             selected.clear();
-        } else if (FLAVOR_ORDER.includes(flavor)) {
+        } else if (availableFlavorOrder().includes(flavor)) {
             if (selected.has(flavor)) selected.delete(flavor);
             else selected.add(flavor);
         }

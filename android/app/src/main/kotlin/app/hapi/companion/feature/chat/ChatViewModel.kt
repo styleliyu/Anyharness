@@ -1095,6 +1095,8 @@ class ChatViewModel(
         val branch = (detail?.metadata?.worktree ?: summary?.metadata?.worktree)
             ?.branch?.takeIf { it.isNotBlank() }
         val sessionOrigin = detail?.metadata?.sessionOrigin ?: summary?.metadata?.sessionOrigin
+        val bridgeChannel = detail?.metadata?.bridgeChannel ?: summary?.metadata?.bridgeChannel
+        val bridgeTarget = detail?.metadata?.bridgeTarget ?: summary?.metadata?.bridgeTarget
         val meta = detail?.metadata
         val nativeSessionId = listOfNotNull(
             meta?.agySessionId,
@@ -1124,6 +1126,8 @@ class ChatViewModel(
             branch = branch,
             sessionOrigin = sessionOrigin,
             nativeSessionId = nativeSessionId,
+            bridgeChannel = bridgeChannel,
+            bridgeTarget = bridgeTarget,
         )
     }
 

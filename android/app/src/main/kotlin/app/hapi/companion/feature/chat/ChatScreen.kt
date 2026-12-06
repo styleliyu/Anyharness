@@ -514,7 +514,14 @@ internal fun ChatScreen(
                         }
                     }
                     if (!state.header.active && !state.isInitialLoading && !state.loadFailed) {
-                        InactiveSessionBar(onReopen = viewModel::reopenSession)
+                        if (state.header.bridgeChannel == "desktop-bridge") {
+                            BridgeDisconnectedBar(
+                                target = state.header.bridgeTarget,
+                                onFallbackCli = viewModel::reopenSession,
+                            )
+                        } else {
+                            InactiveSessionBar(onReopen = viewModel::reopenSession)
+                        }
                     }
                     val scheduledCooldownRows = remember(queuedRows) { queuedRows.filter { it.scheduledAt != null } }
                     val regularQueuedRows = remember(queuedRows) { queuedRows.filter { it.scheduledAt == null } }
@@ -985,6 +992,37 @@ private fun WindowStatusPopover(
                     )
                 }
             }
+            val bridgeLabel = when {
+                header.bridgeChannel == "desktop-bridge" && header.active -> "已同步至桌面"
+                header.bridgeChannel == "desktop-bridge" && !header.active -> "桌面直连已断开"
+                header.active -> "后台运行"
+                else -> null
+            }
+            if (bridgeLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (header.bridgeChannel == "desktop-bridge" && header.active) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                ) {
+                    Text(
+                        text = if (header.bridgeTarget != null && header.bridgeChannel == "desktop-bridge") {
+                            "$bridgeLabel · ${header.bridgeTarget}"
+                        } else {
+                            bridgeLabel
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (header.bridgeChannel == "desktop-bridge" && header.active) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
             header.fullPath?.takeIf { it.isNotBlank() }?.let { fullPath ->
                 Text(
                     text = fullPath,
@@ -1165,6 +1203,33 @@ private fun compactPermissionLabel(mode: PermissionMode): String = when (mode.wi
  * (B-M3ab), Reopen is the explicit restart without a message.
  */
 @Composable
+private fun BridgeDisconnectedBar(target: String?, onFallbackCli: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (!target.isNullOrBlank()) "桌面端（$target）已断开，消息不会静默丢失" else "桌面直连已断开，消息不会静默丢失",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onFallbackCli) {
+                Text("转后台 CLI 继续聊", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
 private fun InactiveSessionBar(onReopen: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1225,6 +1290,29 @@ private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boole
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (!flavor.isNullOrBlank() && !reconnecting) {
                 AgentFlavorBadge(flavor)
+            }
+            if (!reconnecting && header.active) {
+                val syncTag = if (header.bridgeChannel == "desktop-bridge") "已同步至桌面" else "后台运行"
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (header.bridgeChannel == "desktop-bridge") {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f)
+                    },
+                ) {
+                    Text(
+                        text = syncTag,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (header.bridgeChannel == "desktop-bridge") {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
             }
             val metaText = when {
                 reconnecting -> stringResource(R.string.chat_reconnecting_retry)

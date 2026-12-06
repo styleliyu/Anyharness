@@ -60,6 +60,8 @@ data class SessionMetadata(
     val harnessTask: HarnessTaskIdentity? = null,
     val sessionOrigin: String? = null,
     val workspaceKind: String? = null,
+    val bridgeChannel: String? = null,
+    val bridgeTarget: String? = null,
 )
 
 @Serializable

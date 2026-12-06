@@ -76,6 +76,7 @@ data class UsageSummaryResponse(
     val sourceMode: String? = null,
     val dshBilling: DshBillingSnapshot? = null,
     val contextWindowByAgent: Map<String, Long>? = null,
+    val unreportedAgents: List<String>? = null,
 )
 
 /** `GET /api/storage/sqlite` — hub database file sizes & legacy message cache metrics. */

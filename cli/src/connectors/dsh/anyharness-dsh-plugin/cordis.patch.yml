@@ -1,0 +1,5 @@
+# AnyHarness DSH Desktop single-entry Cordis plugin patch (v0.12.0)
+# RL-5: Never register this entry in both package.json bundles and cordis.patch.yml simultaneously.
+- insert:
+    - id: anyharness-dsh-bridge
+      name: anyharness-dsh-bridge

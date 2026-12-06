@@ -229,6 +229,8 @@ export const MetadataSchema = z.object({
     }).optional(),
     sessionOrigin: z.enum(['remote', 'local-cli', 'local-gui']).optional(),
     workspaceKind: z.enum(['project', 'scratch']).optional(),
+    bridgeChannel: z.enum(['desktop-bridge', 'cli-headless']).optional(),
+    bridgeTarget: z.string().optional(),
     localSessionMirror: z.object({
         file: z.string().optional(),
         modifiedAt: z.number(),

@@ -1,9 +1,11 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import WebSocket from 'ws';
 import { logger } from '@/ui/logger';
 import { JsonLineParser } from '@/utils/jsonLineParser';
 import { killProcessByChildProcess } from '@/utils/process';
+import { execFileSyncHidden, spawnHidden } from '@/utils/safeSpawn';
 import { CODEX_WEBSOCKET_MAX_PAYLOAD } from './websocketLimits';
 import { resolveModelCatalogArgs } from './utils/modelCatalog';
 import { resolveSelectedCodexCommand } from './utils/codexExecutable';
@@ -88,6 +90,12 @@ type CodexAppServerClientOptions = {
     /** An independently owned shared server. Disconnect only detaches this client. */
     endpoint?: string;
     token?: string;
+    /** `'daemon-proxy'` attaches to running Codex Desktop shared daemon via `codex app-server proxy`. */
+    transportMode?: 'standalone' | 'daemon-proxy';
+    /** Optional `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` value for shared daemon attribution. */
+    originator?: string;
+    /** Optional explicit codex executable path (used by tests or daemon bridge). */
+    codexCommand?: string;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -109,7 +117,7 @@ type CodexCommandCandidate = {
     version: number[] | null;
 };
 
-function parseCodexVersion(output: string): number[] | null {
+export function parseCodexVersion(output: string): number[] | null {
     const match = /(\d+)\.(\d+)\.(\d+)(?:[-+][^\s]+)?/u.exec(output);
     if (!match) return null;
     return [Number(match[1]), Number(match[2]), Number(match[3])];
@@ -117,18 +125,18 @@ function parseCodexVersion(output: string): number[] | null {
 
 function getCodexVersion(command: string): number[] | null {
     try {
-        const output = execFileSync(command, ['--version'], {
+        const output = execFileSyncHidden(command, ['--version'], {
             encoding: 'utf8',
             timeout: 3_000,
             stdio: ['ignore', 'pipe', 'ignore']
         });
-        return parseCodexVersion(output);
+        return parseCodexVersion(String(output));
     } catch {
         return null;
     }
 }
 
-function compareVersion(a: number[] | null, b: number[] | null): number {
+export function compareCodexVersion(a: number[] | null, b: number[] | null): number {
     if (!a && !b) return 0;
     if (a && !b) return 1;
     if (!a && b) return -1;
@@ -139,32 +147,107 @@ function compareVersion(a: number[] | null, b: number[] | null): number {
     return 0;
 }
 
-export function resolveCodexAppServerCommand(): string {
-    if (process.env.HAPI_CODEX_APP_SERVER_BIN) {
-        return process.env.HAPI_CODEX_APP_SERVER_BIN;
+export interface ResolveCodexCommandDeps {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    exists?: (filePath: string) => boolean;
+    readDir?: (dirPath: string) => string[];
+    getVersion?: (command: string) => number[] | null;
+}
+
+/**
+ * Discover Windows Codex Desktop bundled `codex.exe` candidates (Pitfall #8).
+ * Covers both MSIX (`Program Files\WindowsApps\OpenAI.Codex_*`) and classic
+ * `%LOCALAPPDATA%\Programs\...` installations without spawning PowerShell.
+ */
+export function discoverWindowsCodexDesktopBinaries(deps: Pick<ResolveCodexCommandDeps, 'env' | 'exists' | 'readDir'> = {}): string[] {
+    const env = deps.env ?? process.env;
+    const exists = deps.exists ?? existsSync;
+    const readDir = deps.readDir ?? ((dir: string) => {
+        try { return readdirSync(dir); } catch { return []; }
+    });
+
+    const found: string[] = [];
+    const seen = new Set<string>();
+    const pushIfExists = (candidate: string | undefined) => {
+        if (!candidate) return;
+        const key = candidate.toLowerCase();
+        if (seen.has(key)) return;
+        if (exists(candidate)) {
+            seen.add(key);
+            found.push(candidate);
+        }
+    };
+
+    const programFiles = env.ProgramFiles || env.PROGRAMFILES || 'C:\\Program Files';
+    const windowsAppsDir = join(programFiles, 'WindowsApps');
+    const appxEntries = readDir(windowsAppsDir)
+        .filter(name => /^OpenAI\.Codex_/i.test(name))
+        .sort()
+        .reverse();
+    for (const entry of appxEntries) {
+        pushIfExists(join(windowsAppsDir, entry, 'app', 'resources', 'codex.exe'));
+        pushIfExists(join(windowsAppsDir, entry, 'resources', 'codex.exe'));
+    }
+
+    const localAppData = env.LOCALAPPDATA;
+    if (localAppData) {
+        const staticCandidates = [
+            join(localAppData, 'Programs', 'OpenAI Codex', 'resources', 'codex.exe'),
+            join(localAppData, 'Programs', 'OpenAI Codex', 'resources', 'app', 'bin', 'codex.exe'),
+            join(localAppData, 'Programs', 'OpenAI Codex', 'bin', 'codex.exe'),
+            join(localAppData, 'Programs', 'OpenAI', 'Codex', 'resources', 'codex.exe'),
+            join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
+            join(localAppData, 'Programs', 'Codex', 'resources', 'codex.exe'),
+            join(localAppData, 'Programs', 'Codex', 'bin', 'codex.exe'),
+        ];
+        for (const candidate of staticCandidates) {
+            pushIfExists(candidate);
+        }
+    }
+
+    return found;
+}
+
+export function resolveCodexAppServerCommand(deps: ResolveCodexCommandDeps = {}): string {
+    const env = deps.env ?? process.env;
+    const platform = deps.platform ?? process.platform;
+    const exists = deps.exists ?? existsSync;
+    const readVersion = deps.getVersion ?? getCodexVersion;
+
+    if (env.HAPI_CODEX_APP_SERVER_BIN) {
+        return env.HAPI_CODEX_APP_SERVER_BIN;
     }
 
     const candidates: CodexCommandCandidate[] = [{
         command: 'codex',
         source: 'path',
-        version: getCodexVersion('codex')
+        version: readVersion('codex')
     }];
 
-    if (process.platform === 'darwin') {
+    if (platform === 'darwin') {
         const desktopCodex = '/Applications/Codex.app/Contents/Resources/codex';
-        if (existsSync(desktopCodex)) {
+        if (exists(desktopCodex)) {
             candidates.push({
                 command: desktopCodex,
                 source: 'desktop',
-                version: getCodexVersion(desktopCodex)
+                version: readVersion(desktopCodex)
+            });
+        }
+    } else if (platform === 'win32') {
+        for (const desktopCodex of discoverWindowsCodexDesktopBinaries({ env, exists, readDir: deps.readDir })) {
+            candidates.push({
+                command: desktopCodex,
+                source: 'desktop',
+                version: readVersion(desktopCodex)
             });
         }
     }
 
     // 中文注释：Codex Desktop 与 npm CLI 都可能写 thread-store；恢复时选择版本更新的 app-server，
-    // 避免旧 CLI 读取新 rollout 格式失败。版本相同优先 Desktop，和用户看到的 Codex.app 保持一致。
+    // 避免旧 CLI 读取新 rollout 格式失败。版本相同优先 Desktop，和用户看到的 Codex Desktop 保持一致。
     const best = candidates.sort((left, right) => {
-        const versionDiff = compareVersion(right.version, left.version);
+        const versionDiff = compareCodexVersion(right.version, left.version);
         if (versionDiff !== 0) return versionDiff;
         if (left.source === right.source) return 0;
         return left.source === 'desktop' ? -1 : 1;
@@ -257,20 +340,37 @@ export class CodexAppServerClient extends JsonLineParser {
             return;
         }
 
-        const codexCommand = resolveSelectedCodexCommand(resolveCodexAppServerCommand());
-        logger.debug(`[CodexAppServer] Starting ${codexCommand.command} app-server`);
-        const catalogArgs = resolveModelCatalogArgs();
-        const child = spawn(codexCommand.command, [...codexCommand.args, 'app-server', ...catalogArgs], {
-            cwd: this.options.cwd,
-            env: Object.keys(process.env).reduce((acc, key) => {
-                const value = process.env[key];
-                if (typeof value === 'string') acc[key] = value;
-                return acc;
-            }, {} as Record<string, string>),
-            stdio: ['pipe', 'pipe', 'pipe'],
-            shell: false,
-            windowsHide: process.platform === 'win32'
-        });
+        const codexCommand = resolveSelectedCodexCommand(
+            this.options.codexCommand || resolveCodexAppServerCommand()
+        );
+        const useDaemonProxy = this.options.transportMode === 'daemon-proxy';
+        const catalogArgs = useDaemonProxy ? [] : resolveModelCatalogArgs();
+        const spawnArgs = useDaemonProxy
+            ? [...codexCommand.args, 'app-server', 'proxy']
+            : [...codexCommand.args, 'app-server', ...catalogArgs];
+        logger.debug(`[CodexAppServer] Starting ${codexCommand.command} ${useDaemonProxy ? 'app-server proxy' : 'app-server'}`);
+        const env: Record<string, string> = Object.keys(process.env).reduce((acc, key) => {
+            const value = process.env[key];
+            if (typeof value === 'string') acc[key] = value;
+            return acc;
+        }, {} as Record<string, string>);
+        if (this.options.originator) {
+            env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE = this.options.originator;
+        }
+        const child = (useDaemonProxy
+            ? spawnHidden(codexCommand.command, spawnArgs, {
+                cwd: this.options.cwd,
+                env,
+                stdio: ['pipe', 'pipe', 'pipe'],
+                shell: false
+            })
+            : spawn(codexCommand.command, spawnArgs, {
+                cwd: this.options.cwd,
+                env,
+                stdio: ['pipe', 'pipe', 'pipe'],
+                shell: false,
+                windowsHide: process.platform === 'win32'
+            })) as ChildProcessWithoutNullStreams;
         this.process = child;
 
         child.stdin.on('error', (error) => {

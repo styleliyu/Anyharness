@@ -4,6 +4,18 @@ const { spawn } = require('node:child_process');
 const QRCode = require('qrcode');
 const { ipcMain, dialog, shell, clipboard } = require('electron');
 const { AGENTS } = require('../config.cjs');
+const {
+    loadCustomAcpAgents,
+    upsertCustomAcpAgent,
+    removeCustomAcpAgent
+} = require('../services/customAcpConfig.cjs');
+const {
+    inspectDshBridgeStatus,
+    installDshBridge,
+    uninstallDshBridge,
+    restoreDshBridgeBackup
+} = require('../services/dshBridgeInstaller.cjs');
+const { probeCodexDaemonStatus } = require('../services/codexDaemonProbe.cjs');
 
 const ALLOWED_DEV_TOOLS = new Set(['vscode', 'antigravity', 'terminal']);
 
@@ -374,6 +386,24 @@ function registerIpcHandlers({
         if (controller.phase !== 'running') throw new Error('后台服务未运行，请先启动连接服务');
         return controller.api('/api/storage/purge-legacy-messages', {});
     });
+    handle('get-custom-acp-agents', async () => ({
+        agents: loadCustomAcpAgents()
+    }));
+    handle('save-custom-acp-agent', async payload => ({
+        agents: upsertCustomAcpAgent(payload)
+    }));
+    handle('delete-custom-acp-agent', async id => ({
+        agents: removeCustomAcpAgent(id)
+    }));
+    handle('dsh-bridge-status', async () => inspectDshBridgeStatus());
+    handle('dsh-bridge-install', async () => installDshBridge({
+        hostOrigin: controller.origin || (controller.port ? `http://127.0.0.1:${controller.port}` : 'http://127.0.0.1:3006')
+    }));
+    handle('dsh-bridge-uninstall', async () => uninstallDshBridge());
+    handle('dsh-bridge-restore', async () => restoreDshBridgeBackup());
+    handle('codex-daemon-status', async () => probeCodexDaemonStatus({
+        openWorkspaces: controller.config?.workspaceRoots ?? []
+    }));
 }
 
 module.exports = { registerIpcHandlers };

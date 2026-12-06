@@ -31,6 +31,10 @@ data class ChatHeaderUi(
     val sessionOrigin: String? = null,
     /** Native agent resume handle (`claudeSessionId`, `codexSessionId`, `agySessionId`, `dshSessionId`, ...). */
     val nativeSessionId: String? = null,
+    /** `'desktop-bridge' | 'cli-headless'` (v0.12.0 live desktop sync badge). */
+    val bridgeChannel: String? = null,
+    /** Target desktop bridge name, e.g. `dsh-desktop` or `codex-daemon`. */
+    val bridgeTarget: String? = null,
 )
 
 /** Optimistic-permission UI state layered over the reduced blocks (M3b). */

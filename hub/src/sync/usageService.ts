@@ -3,6 +3,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { UsageSummaryBucket, UsageSummaryResponse } from '@hapi/protocol/apiTypes'
+import { readCustomAcpAgentsFromDisk } from '../web/routes/connectors'
 
 export type NativeUsageRange = 'today' | '7d' | '30d' | 'all'
 
@@ -37,6 +38,7 @@ export interface NativeUsageScanOptions {
     codexHome?: string
     agyHomes?: readonly string[]
     dshHomes?: readonly string[]
+    customAcpConfigPath?: string
 }
 
 interface CachedFileUsage {
@@ -514,6 +516,10 @@ export async function getNativeUsageSummary(
     const daily = Array.from(byDayMap.values()).sort((a, b) => a.key.localeCompare(b.key))
     const byAgent = Array.from(byAgentMap.values()).sort((a, b) => b.totalTokens - a.totalTokens)
     const byModel = Array.from(byModelMap.values()).sort((a, b) => b.totalTokens - a.totalTokens)
+    const reportedAgentKeys = new Set(byAgent.map(b => b.key))
+    const unreportedAgents = readCustomAcpAgentsFromDisk(options.customAcpConfigPath)
+        .filter(cfg => (cfg.usageReporting ?? 'unavailable') === 'unavailable' && !reportedAgentKeys.has(cfg.id))
+        .map(cfg => cfg.id)
 
     return {
         range: {
@@ -536,6 +542,7 @@ export async function getNativeUsageSummary(
         updatedAt: now,
         sourceMode: 'native',
         dshBilling: dshData.billing,
-        contextWindowByAgent
+        contextWindowByAgent,
+        ...(unreportedAgents.length > 0 ? { unreportedAgents } : {})
     }
 }

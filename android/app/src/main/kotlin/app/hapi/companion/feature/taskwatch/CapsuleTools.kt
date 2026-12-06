@@ -225,7 +225,7 @@ internal fun TaskSelector(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val chips = listOf(null to "全部", "agy" to "AGY", "codex" to "Codex", "dsh" to "DSH")
+            val chips = app.hapi.companion.feature.home.rememberDynamicFilterFlavors(hub = hub, sessions = sessions)
             chips.forEach { (key, label) ->
                 val active = if (key == null) selectedFlavors.isEmpty() else key in selectedFlavors
                 Surface(

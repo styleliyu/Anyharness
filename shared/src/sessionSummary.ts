@@ -71,6 +71,8 @@ export type SessionSummaryMetadata = {
     hapiMcpUrl?: string
     sessionOrigin?: 'remote' | 'local-cli' | 'local-gui'
     workspaceKind?: 'project' | 'scratch'
+    bridgeChannel?: 'desktop-bridge' | 'cli-headless'
+    bridgeTarget?: string
 }
 
 export type SessionSummary = {
@@ -240,7 +242,9 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         conversationHistory: metadata.capabilities?.conversationHistory,
         hapiMcpUrl: metadata.hapiMcpUrl ?? undefined,
         sessionOrigin: metadata.sessionOrigin,
-        workspaceKind: metadata.workspaceKind
+        workspaceKind: metadata.workspaceKind,
+        ...(metadata.bridgeChannel !== undefined ? { bridgeChannel: metadata.bridgeChannel } : {}),
+        ...(metadata.bridgeTarget !== undefined ? { bridgeTarget: metadata.bridgeTarget } : {})
     }
 }
 

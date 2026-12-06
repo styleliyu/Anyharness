@@ -8,8 +8,8 @@
 - **触发口令**：
   - **「开始 v0.12.0」** / **「开始第一批」**：执行 Stage 0–1（轻量 `ConnectorRegistry` + 完整 5 维契约 + 通用 ACP 新厂商配置化接入 + DSH Desktop 原生 Cordis 插件直连）
   - **「开始第二批」**：执行 Stage 2–3（Codex Desktop 共享 `app-server daemon` 直连 + 全仓回归与 `v0.12.0` 双端发版）
-- **状态**：Queued · 预规划就绪（待 `v0.11.0` 收官后启动）
-- **最近更新**：2026-12-05
+- **状态**：Archived · Read-Only（代码与必要测试已完工，双端打包顺延至 `v0.13.0` 后统一出包）
+- **最近更新**：2026-12-06
 - **渐进式阅读提示**：按 [EXECUTION.md](EXECUTION.md) 当前 Stage 的锚点索引切片读取，无需一次预载全篇。
 
 ---

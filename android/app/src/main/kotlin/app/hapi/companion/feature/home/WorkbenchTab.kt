@@ -268,7 +268,7 @@ internal fun WorkbenchTab(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val flavors = listOf(null to "全部", "agy" to "AGY", "codex" to "Codex", "dsh" to "DSH")
+                    val flavors = rememberDynamicFilterFlavors(hub = hub, sessions = sessions)
                     flavors.forEach { (key, label) ->
                         val chipSelected = if (key == null) filter.selectedFlavors.isEmpty() else key in filter.selectedFlavors
                         FilterChip(

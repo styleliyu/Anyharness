@@ -214,6 +214,12 @@
 
                 <div class="section-caption">主力原生 CLI（AGY · CODEX · DSH） · 支持直接配置新窗口默认模型与思考程度</div>
                 <div class="agent-primary-grid" id="agent-primary-grid"></div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;margin:22px 0 10px;gap:12px;">
+                    <div class="section-caption" style="margin:0;">自定义 ACP 扩展 Agent · 一行命令接入第 4~N 家开放标准 ACP CLI（主力保持原生协议不降级）</div>
+                    <button type="button" class="btn btn-primary btn-xs" id="add-custom-acp-btn">+ 添加自定义 ACP Agent</button>
+                </div>
+                <div class="agent-primary-grid" id="agent-custom-acp-grid"></div>
             </section>
 
             <!-- 04 · SETTINGS -->
@@ -475,6 +481,48 @@
                 <div class="modal-foot-right">
                     <button type="button" class="btn btn-secondary" id="agent-modal-cancel">取消</button>
                     <button type="button" class="btn btn-primary" id="agent-modal-save">保存并热更新 Runner</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Custom ACP Agent Modal (v0.12.0 FR-0.3 / FR-0.4) -->
+    <div class="modal-backdrop hidden" id="custom-acp-modal">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="custom-acp-modal-title">
+            <div class="modal-head">
+                <div>
+                    <h3 class="card-title" id="custom-acp-modal-title">添加自定义 ACP Agent</h3>
+                </div>
+                <button type="button" class="icon-btn" id="custom-acp-modal-close" aria-label="关闭">
+                    <svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="field-group">
+                    <label class="field-label" for="custom-acp-id-input">唯一标识 ID（小写字母/数字/短横线，如 opencode-acp）</label>
+                    <input type="text" id="custom-acp-id-input" class="text-input mono" placeholder="opencode-acp" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="field-group">
+                    <label class="field-label" for="custom-acp-name-input">显示名称</label>
+                    <input type="text" id="custom-acp-name-input" class="text-input" placeholder="OpenCode ACP" autocomplete="off">
+                </div>
+                <div class="field-group">
+                    <label class="field-label" for="custom-acp-cmd-input">可执行命令或路径</label>
+                    <div class="input-row">
+                        <input type="text" id="custom-acp-cmd-input" class="text-input mono" placeholder="例如 opencode 或 claude-agent-acp" autocomplete="off" spellcheck="false">
+                        <button type="button" class="btn btn-secondary" id="custom-acp-pick-cmd-btn">浏览…</button>
+                    </div>
+                </div>
+                <div class="field-group">
+                    <label class="field-label" for="custom-acp-args-input">启动参数（空格分隔，如 acp 或 --experimental-acp）</label>
+                    <input type="text" id="custom-acp-args-input" class="text-input mono" placeholder="acp" autocomplete="off" spellcheck="false">
+                </div>
+            </div>
+            <div class="modal-foot">
+                <span class="tiny-note">将写入 ~/.anyharness/custom-acp-agents.json；未上报用量的 ACP 手机端显示「未上报」。</span>
+                <div class="modal-foot-right">
+                    <button type="button" class="btn btn-secondary" id="custom-acp-modal-cancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="custom-acp-modal-save">保存配置</button>
                 </div>
             </div>
         </div>

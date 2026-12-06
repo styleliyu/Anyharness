@@ -19,6 +19,9 @@ export const APP_ERROR_CODES = {
     AGY_QUOTA_LIMITED: 'agy_quota_limited',
     AGY_CRASH: 'agy_crash',
     RESUME_FAILED: 'resume_failed',
+    BRIDGE_UNAVAILABLE: 'bridge_unavailable',
+    BRIDGE_DISCONNECTED: 'bridge_disconnected',
+    BRIDGE_SETUP_REQUIRED: 'bridge_setup_required',
 } as const
 
 export type AppErrorCode = typeof APP_ERROR_CODES[keyof typeof APP_ERROR_CODES]
@@ -47,4 +50,7 @@ export const APP_ERROR_MESSAGES_ZH: Record<AppErrorCode, string> = {
     agy_quota_limited: 'Antigravity 配额或频率受限，请稍后重试。',
     agy_crash: 'Antigravity 执行进程异常退出，请重试或查看诊断日志。',
     resume_failed: '唤醒休眠会话失败，请稍后重试。',
+    bridge_unavailable: '对应桌面应用当前未运行，已自动回落后台 CLI 模式。',
+    bridge_disconnected: '桌面直连已断开，可一键转后台 CLI 继续对话。',
+    bridge_setup_required: '尚未完成桌面直连桥接插件安装，请在电脑底座 Agent 环境页启用。',
 }

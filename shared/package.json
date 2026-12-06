@@ -24,7 +24,8 @@
         "./types": "./src/types.ts",
         "./usage": "./src/usage.ts",
         "./settingsFileLock": "./src/settingsFileLock.ts",
-        "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts"
+        "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts",
+        "./connectorContract": "./src/connectorContract.ts"
     },
     "sideEffects": false,
     "scripts": {

@@ -25,6 +25,7 @@ import { createAccessDeviceRoutes, createSelfAccessDeviceRoute } from './routes/
 import { createDiagnosticsRoutes } from './routes/diagnostics'
 import { createHubSettingsRoutes } from './routes/hubSettings'
 import { createAgentDefaultsRoutes } from './routes/agentDefaults'
+import { createConnectorsRoutes } from './routes/connectors'
 import { defaultDiagnosticsRegistry, type DiagnosticsRegistry } from '../diagnostics/diagnosticsRegistry'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -121,6 +122,7 @@ export function createWebApp(options: {
     app.route('/api', createStorageRoutes(configuration.dbPath, options.store))
     app.route('/api', createHubSettingsRoutes(configuration.dataDir))
     app.route('/api', createAgentDefaultsRoutes(configuration.dataDir))
+    app.route('/api', createConnectorsRoutes())
     app.route('/api', createUsageRoutes())
     app.route('/api', createActivityRoutes(options.store))
     app.route('/api', createGitRoutes(options.getSyncEngine))

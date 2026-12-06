@@ -39,7 +39,15 @@ const ALLOWED_CHANNELS = [
     'save-agent-defaults',
     'get-capabilities-catalog',
     'get-storage-status',
-    'purge-legacy-messages'
+    'purge-legacy-messages',
+    'get-custom-acp-agents',
+    'save-custom-acp-agent',
+    'delete-custom-acp-agent',
+    'dsh-bridge-status',
+    'dsh-bridge-install',
+    'dsh-bridge-uninstall',
+    'dsh-bridge-restore',
+    'codex-daemon-status'
 ];
 
 const bridge = Object.fromEntries(ALLOWED_CHANNELS.map(name => [name, call(name)]));

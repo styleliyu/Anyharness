@@ -153,6 +153,10 @@ object SummaryPatching {
             agentSessionId = summaryAgentSessionId(metadata),
             lifecycleState = metadata.lifecycleState,
             hapiMcpUrl = metadata.hapiMcpUrl,
+            sessionOrigin = metadata.sessionOrigin,
+            workspaceKind = metadata.workspaceKind,
+            bridgeChannel = metadata.bridgeChannel,
+            bridgeTarget = metadata.bridgeTarget,
         )
     }
 
@@ -292,6 +296,8 @@ object SummaryPatching {
             && current.flavor == next.flavor
             && current.agentSessionId == next.agentSessionId
             && current.lifecycleState == next.lifecycleState
+            && current.bridgeChannel == next.bridgeChannel
+            && current.bridgeTarget == next.bridgeTarget
             && current.worktree?.basePath == next.worktree?.basePath
             && current.worktree?.branch == next.worktree?.branch
             && current.worktree?.name == next.worktree?.name

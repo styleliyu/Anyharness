@@ -6,6 +6,10 @@ export const state = {
     readiness: null,
     diagnostics: null,
     agents: [],
+    customAcpAgents: [],
+    customAcpLoaded: false,
+    dshBridgeStatus: null,
+    codexDaemonStatus: null,
     workspaces: [],
     sessions: [],
     devices: [],
@@ -88,14 +92,19 @@ export function isWithinDir(targetPath, rootPath) {
 }
 
 export function agentShortLabel(flavor) {
-    switch (String(flavor || '').toLowerCase()) {
+    const key = String(flavor || '').toLowerCase();
+    switch (key) {
         case 'agy': return 'AGY';
         case 'codex': return 'Codex';
         case 'dsh': return 'DSH';
         case 'claude': return 'Claude';
         case 'cursor': return 'Cursor';
         case 'opencode': return 'OpenCode';
-        default: return String(flavor || 'Agent').toUpperCase();
+        default: {
+            const custom = (state.customAcpAgents ?? []).find(a => a.id === key);
+            if (custom) return custom.shortLabel || custom.displayName || key.toUpperCase();
+            return String(flavor || 'Agent').toUpperCase();
+        }
     }
 }
 

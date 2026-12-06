@@ -11,6 +11,7 @@ import app.hapi.protocol.wire.AuthRequest
 import app.hapi.protocol.wire.AuthResponse
 import app.hapi.protocol.wire.CancelMessageResponse
 import app.hapi.protocol.wire.CapabilitiesCatalogResponse
+import app.hapi.protocol.wire.ConnectorCatalogResponse
 import app.hapi.protocol.wire.MessageFullOutputResponse
 import app.hapi.protocol.wire.PurgeLegacyMessagesResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
@@ -791,6 +792,10 @@ class HapiApi internal constructor(
             })
         }
     }
+
+    /** `GET /api/connectors` — connector manifests & health snapshots (v0.12.0). */
+    suspend fun getConnectors(): ConnectorCatalogResponse =
+        request("GET", url("api", "connectors").build())
 
     /** `POST /api/sessions/:id/upload/delete`. */
     override suspend fun deleteUpload(sessionId: String, path: String): DeleteUploadResponse =

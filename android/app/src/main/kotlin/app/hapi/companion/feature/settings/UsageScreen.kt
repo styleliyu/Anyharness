@@ -165,7 +165,7 @@ internal fun UsageSummaryContent(
         }
 
         UsageSection(title = stringResource(R.string.settings_usage_by_agent)) {
-            UsageBarList(rows = summary.byAgent)
+            UsageBarList(rows = summary.byAgent, unreportedAgents = summary.unreportedAgents.orEmpty())
         }
         UsageSection(title = stringResource(R.string.settings_usage_by_model)) {
             UsageBarList(rows = summary.byModel)
@@ -320,12 +320,15 @@ private fun EmptyHint() {
  * like the web.
  */
 @Composable
-internal fun UsageBarList(rows: List<UsageSummaryBucket>) {
-    if (rows.isEmpty()) {
+internal fun UsageBarList(
+    rows: List<UsageSummaryBucket>,
+    unreportedAgents: List<String> = emptyList(),
+) {
+    if (rows.isEmpty() && unreportedAgents.isEmpty()) {
         EmptyHint()
         return
     }
-    val maxTokens = max(rows.first().totalTokens, 1L)
+    val maxTokens = max(rows.firstOrNull()?.totalTokens ?: 1L, 1L)
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         rows.take(MAX_BUCKET_ROWS).forEach { row ->
             Column(modifier = Modifier.padding(vertical = 6.dp)) {
@@ -356,6 +359,33 @@ internal fun UsageBarList(rows: List<UsageSummaryBucket>) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
                 )
+            }
+        }
+        unreportedAgents.forEach { agentId ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+            ) {
+                Text(
+                    text = agentId,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                ) {
+                    Text(
+                        text = "未上报",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
     }

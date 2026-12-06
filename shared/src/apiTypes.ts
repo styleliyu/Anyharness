@@ -1188,6 +1188,8 @@ export type UsageSummaryResponse = {
     byAgent: UsageSummaryBucket[]
     byModel: UsageSummaryBucket[]
     updatedAt: number
+    /** Agent ids whose transport/adapter does not report token usage (e.g. custom ACP). */
+    unreportedAgents?: string[]
 }
 
 /** A stretch an agent was working: from `thinking` turning on to it turning

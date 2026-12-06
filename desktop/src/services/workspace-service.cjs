@@ -313,6 +313,8 @@ class WorkspaceService {
                 inWorkspace,
                 origin: meta.sessionOrigin || 'remote',
                 agentSessionId: meta.agentSessionId || null,
+                bridgeChannel: meta.bridgeChannel || null,
+                bridgeTarget: meta.bridgeTarget || null,
                 hasConversationContent: Boolean(session.hasConversationContent)
             };
         }).sort((a, b) => {
