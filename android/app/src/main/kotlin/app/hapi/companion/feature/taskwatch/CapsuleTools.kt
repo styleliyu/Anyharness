@@ -41,9 +41,14 @@ internal suspend fun createDirectoryTask(context: android.content.Context, hub: 
     val storage = (context.applicationContext as HapiApp).appGraph.newSessionPrefs
     val stored = storage.readPrefs()
     val launch = app.hapi.companion.feature.newsession.NewSessionLogic.resolvePreferredLaunchSettings(agent, stored.launchSettings[choice.machine]?.get(agent))
+    val hubDefault = runCatching { hub.session.api.getAgentDefaults().defaults[agent] }.getOrNull()
+    val resolvedModel = (prefs.model(agent) ?: launch.model).ifBlank { hubDefault?.model.orEmpty() }
+    val resolvedEffort = launch.effort.ifBlank { hubDefault?.effort.orEmpty() }
+    val resolvedReasoning = launch.modelReasoningEffort.ifBlank { if (agent == "codex") hubDefault?.effort.orEmpty() else "" }
+    val resolvedPerm = (launch.permissionMode ?: hubDefault?.permissionMode ?: "default")
     val form = app.hapi.companion.feature.newsession.NewSessionForm(machineId = choice.machine, directory = choice.path,
-        agent = agent, model = prefs.model(agent) ?: launch.model, effort = launch.effort,
-        modelReasoningEffort = launch.modelReasoningEffort, permissionMode = launch.permissionMode ?: "default")
+        agent = agent, model = resolvedModel, effort = resolvedEffort,
+        modelReasoningEffort = resolvedReasoning, permissionMode = resolvedPerm)
     val result = hub.session.api.spawnSession(choice.machine, app.hapi.companion.feature.newsession.NewSessionLogic.buildSpawnRequest(form, false))
     val id = result.sessionId
     check(result.type == "success" && id != null) { result.message ?: "Cannot create task" }
@@ -98,6 +103,8 @@ internal fun TaskSelector(
     var archive by remember { mutableStateOf<SessionSummary?>(null) }
     var search by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    val selectedFlavors by HarnessPrefsRuntime.selectedAgentFlavors.collectAsState()
+    LaunchedEffect(context) { HarnessPrefsRuntime.syncFrom(context) }
     fun archiveTask(row: SessionSummary) {
         scope.launch {
             try { hub.sessionStore.archiveSession(row.id) }
@@ -119,10 +126,13 @@ internal fun TaskSelector(
         catch (failure: Exception) { error = failure.message }
     }
 
-    val allSortedSessions = remember(sessions, search) {
+    val allSortedSessions = remember(sessions, search, selectedFlavors) {
         val q = search.trim()
         sessions
             .filter { it.metadata?.lifecycleState != "archived" }
+            .filter {
+                selectedFlavors.isEmpty() || it.metadata?.flavor?.lowercase() in selectedFlavors
+            }
             .filter {
                 q.isEmpty() ||
                     sessionShortTitle(it).contains(q, true) ||
@@ -208,7 +218,40 @@ internal fun TaskSelector(
                 ?: machines.firstOrNull { it.id == mId }?.metadata?.host ?: "工作电脑"
             "$dirName · $host"
         } ?: "跨目录活跃与最近窗口"
-        Text(subtitle, color = Color(0xFF94A3B8), fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+        Text(subtitle, color = Color(0xFF94A3B8), fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val chips = listOf(null to "全部", "agy" to "AGY", "codex" to "Codex", "dsh" to "DSH")
+            chips.forEach { (key, label) ->
+                val active = if (key == null) selectedFlavors.isEmpty() else key in selectedFlavors
+                Surface(
+                    onClick = {
+                        val next = if (key == null) emptySet()
+                        else if (key in selectedFlavors) selectedFlavors - key
+                        else selectedFlavors + key
+                        prefs.setSelectedAgentFlavors(next)
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = if (active) AnyHarnessColors.GlassSelectedCard else AnyHarnessColors.GlassCard,
+                    border = BorderStroke(
+                        1.dp,
+                        if (active) AnyHarnessColors.IceBlue.copy(alpha = 0.55f) else Color(0x1EFFFFFF),
+                    ),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) Color(0xFFF8FAFC) else Color(0xFF94A3B8),
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
 
         error?.let { Text(it, color = AnyHarnessColors.CoralRed, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp)) }
 
@@ -306,7 +349,10 @@ internal fun TaskSelector(
             } else {
                 val selected = directory
                 if (selected == null) {
-                    items(directories, key = { "${it.first}:${it.second}" }) { item ->
+                    val visibleDirectories = if (selectedFlavors.isEmpty()) directories else directories.filter { item ->
+                        allSortedSessions.any { it.metadata?.machineId.orEmpty() == item.first && it.metadata?.path?.trim() == item.second }
+                    }
+                    items(visibleDirectories, key = { "${it.first}:${it.second}" }) { item ->
                         val dirName = item.second.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { item.second }
                         val dirSessions = allSortedSessions.filter {
                             it.metadata?.machineId.orEmpty() == item.first && it.metadata?.path?.trim() == item.second

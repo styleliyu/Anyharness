@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { configuration } from '@/configuration'
-import type { RawJSONLines } from '@/claude/types'
+import type { RawJSONLines } from '@/api/rawRecordTypes'
 
 // Transcript messages must forward the
 // transcript entry's own `timestamp` (converted to epoch ms) as `createdAt` on

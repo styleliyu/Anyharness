@@ -142,6 +142,7 @@ internal fun UnifiedSettingsTab(
     var cacheClearedHint by remember { mutableStateOf(false) }
     var diagCopiedHint by remember { mutableStateOf(false) }
     var showNetworkDiagnostics by remember { mutableStateOf(false) }
+    var hubDiagnosticsSummary by remember(activeHubUrl) { mutableStateOf<String?>(null) }
 
     fun refreshSystemPermissions() {
         overlayGranted = Settings.canDrawOverlays(context)
@@ -162,11 +163,21 @@ internal fun UnifiedSettingsTab(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeHubUrl, hubGraph) {
         HarnessPrefsRuntime.syncFrom(context)
         refreshSystemPermissions()
         cacheSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             AppCacheInventory.scan(context)
+        }
+        hubDiagnosticsSummary = hubGraph?.let { graphRef ->
+            runCatching {
+                val diag = graphRef.session.api.getDiagnostics()
+                val hostMode = diag["hostMode"]?.toString()?.trim('"') ?: "standalone"
+                val storageMode = diag["storageMode"]?.toString()?.trim('"') ?: "native-first"
+                val liveBuf = diag["liveStreamBuffer"] as? kotlinx.serialization.json.JsonObject
+                val activeStreams = liveBuf?.get("activeSessions")?.toString() ?: "0"
+                "宿主模式：$hostMode · 存储：$storageMode · 活跃缓冲：$activeStreams"
+            }.getOrNull()
         }
     }
 
@@ -652,9 +663,26 @@ internal fun UnifiedSettingsTab(
 
         // 6. Diagnostics, About & Companion App Update
         EditorialSettingsGroup(eyebrow = "06 · 诊断与关于") {
+            hubDiagnosticsSummary?.let { summary ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("电脑宿主实时诊断（/api/diagnostics）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+                SettingsCardDivider()
+            }
             EditorialActionRow(
                 title = "复制脱敏诊断包",
-                subtitle = "导出网络通道、最近运行日志与崩溃堆栈（自动脱敏所有 Token 与密钥）",
+                subtitle = "导出网络通道、宿主诊断、最近运行日志与崩溃堆栈（自动脱敏所有 Token 与密钥）",
                 trailingText = if (diagCopiedHint) "已复制" else "一键导出",
                 onClick = {
                     val bundle = AppDiagnosticsLog.exportRedactedBundle(
@@ -667,6 +695,7 @@ internal fun UnifiedSettingsTab(
                             "rttMs" to (routeState?.rttMs?.toString() ?: "n/a"),
                             "activeUrl" to (routeState?.activeUrl ?: activeHubUrl),
                             "health" to (healthSummary ?: "n/a"),
+                            "hubDiagnostics" to (hubDiagnosticsSummary ?: "n/a"),
                         ),
                     )
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

@@ -3,6 +3,7 @@ package app.hapi.companion.feature.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -56,6 +60,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.taskwatch.HarnessPrefs
+import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.data.store.LastSeenStore
 import app.hapi.protocol.wire.HarnessProject
@@ -92,6 +98,10 @@ internal fun DirectoriesTab(
     val machines by hub.machineStore.machines.collectAsState()
     val readState by hub.lastSeenStore.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val prefs = remember(context) { HarnessPrefs(context) }
+    val selectedFlavors by HarnessPrefsRuntime.selectedAgentFlavors.collectAsState()
+    LaunchedEffect(context) { HarnessPrefsRuntime.syncFrom(context) }
 
     var importing by rememberSaveable(hub.hubUrl) { mutableStateOf(false) }
     var importMachineId by rememberSaveable(hub.hubUrl) { mutableStateOf<String?>(null) }
@@ -224,14 +234,43 @@ internal fun DirectoriesTab(
                 },
             )
         } else if (selectedDir == null) {
-            val filteredDirs = remember(directoryItems, searchQuery) {
+            val filteredDirs = remember(directoryItems, sessionsByDir, searchQuery, selectedFlavors) {
                 val q = searchQuery.trim()
-                if (q.isEmpty()) directoryItems
-                else directoryItems.filter { it.displayName.contains(q, true) || it.path.contains(q, true) }
+                directoryItems.filter { dir ->
+                    val matchesQuery = q.isEmpty() || dir.displayName.contains(q, true) || dir.path.contains(q, true)
+                    if (!matchesQuery) return@filter false
+                    if (selectedFlavors.isEmpty()) return@filter true
+                    sessionsByDir[dir.key].orEmpty().any { row ->
+                        row.metadata?.flavor?.lowercase() in selectedFlavors
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val flavors = listOf(null to "全部", "agy" to "AGY", "codex" to "Codex", "dsh" to "DSH")
+                flavors.forEach { (key, label) ->
+                    val picked = if (key == null) selectedFlavors.isEmpty() else key in selectedFlavors
+                    FilterChip(
+                        selected = picked,
+                        onClick = {
+                            val next = if (key == null) emptySet()
+                            else if (key in selectedFlavors) selectedFlavors - key
+                            else selectedFlavors + key
+                            prefs.setSelectedAgentFlavors(next)
+                        },
+                        label = { Text(label, fontSize = 12.sp) },
+                    )
+                }
             }
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (filteredDirs.isEmpty() && !state.loading) {
@@ -243,23 +282,37 @@ internal fun DirectoriesTab(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("暂未同步到开放目录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "Windows 底座启动后会自动同步本机 AGY / Codex / DSH 的项目目录；也可手动补充一个电脑目录。",
+                                    if (selectedFlavors.isNotEmpty()) "当前筛选条件下暂无匹配目录" else "暂未同步到开放目录",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (selectedFlavors.isNotEmpty()) "可点按上方「全部」或调整 Agent 筛选条件查看全部工作目录。"
+                                    else "Windows 底座启动后会自动同步本机 AGY / Codex / DSH 的项目目录；也可手动补充一个电脑目录。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                TextButton(onClick = { importing = true; actionError = null; importingOperationId = null }) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("手动补充目录")
+                                if (selectedFlavors.isNotEmpty()) {
+                                    TextButton(onClick = { prefs.setSelectedAgentFlavors(emptySet()) }) {
+                                        Text("查看全部 Agent 目录")
+                                    }
+                                } else {
+                                    TextButton(onClick = { importing = true; actionError = null; importingOperationId = null }) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("手动补充目录")
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 items(filteredDirs, key = { it.key }) { dir ->
-                    val dirSessions = sessionsByDir[dir.key].orEmpty()
+                    val rawDirSessions = sessionsByDir[dir.key].orEmpty()
+                    val dirSessions = if (selectedFlavors.isEmpty()) rawDirSessions else rawDirSessions.filter {
+                        it.metadata?.flavor?.lowercase() in selectedFlavors
+                    }
                     val pendingCount = dirSessions.sumOf { if (it.active) it.pendingRequestsCount else 0 }
                     val runningCount = dirSessions.count { it.active && it.thinking }
                     val flavors = dirSessions.mapNotNull { it.metadata?.flavor?.lowercase() }.distinct()
@@ -331,7 +384,11 @@ internal fun DirectoriesTab(
                 }
             }
         } else {
-            val allDirSessions = sessionsByDir[selectedDir.key].orEmpty()
+            val rawDirSessions = sessionsByDir[selectedDir.key].orEmpty()
+            val allDirSessions = remember(rawDirSessions, selectedFlavors) {
+                if (selectedFlavors.isEmpty()) rawDirSessions
+                else rawDirSessions.filter { it.metadata?.flavor?.lowercase() in selectedFlavors }
+            }
             val q = (if (detailSearchExpanded) detailSearchQuery else searchQuery).trim()
             val matchingSessions = remember(allDirSessions, q) {
                 if (q.isEmpty()) allDirSessions

@@ -4,10 +4,15 @@ import app.hapi.protocol.wire.SessionReadStateRequest
 import app.hapi.protocol.wire.SessionReadStateResponse
 import app.hapi.data.auth.HubUrls
 import app.hapi.protocol.wire.AgentAvailabilityResponse
+import app.hapi.protocol.wire.AgentDefaultEntry
+import app.hapi.protocol.wire.AgentDefaultsResponse
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AuthRequest
 import app.hapi.protocol.wire.AuthResponse
 import app.hapi.protocol.wire.CancelMessageResponse
+import app.hapi.protocol.wire.CapabilitiesCatalogResponse
+import app.hapi.protocol.wire.MessageFullOutputResponse
+import app.hapi.protocol.wire.PurgeLegacyMessagesResponse
 import app.hapi.protocol.wire.RetryIndeterminateMessageResponse
 import app.hapi.protocol.wire.RestartRunnerResponse
 import app.hapi.protocol.wire.CodexModelsResponse
@@ -109,51 +114,6 @@ class HapiApi internal constructor(
     private val imageClient: OkHttpClient = client,
     private val authClient: OkHttpClient = client,
 ) : ChatSessionApi, AgentControlApi, HarnessApi {
-    override suspend fun getRoleDefinitions(machineId: String): kotlinx.serialization.json.JsonObject =
-        request("GET", url("api", "machines", machineId, "role-definitions").build())
-    override suspend fun refreshPiCatalog(sessionId: String): kotlinx.serialization.json.JsonObject =
-        request("POST", url("api", "sessions", sessionId, "pi-models", "refresh").build(), jsonBody(buildJsonObject {}))
-    override suspend fun cancelHarnessRestore(taskId: String, operationId: String): app.hapi.protocol.wire.HarnessOperationResponse =
-        request("POST", url("api", "tasks", taskId, "restore", "cancel").build(), jsonBody(buildJsonObject { put("operationId", operationId) }))
-    override suspend fun getTaskWorkerConfiguration(taskId: String): kotlinx.serialization.json.JsonObject =
-        request("GET", url("api", "tasks", taskId, "worker-configuration").build())
-    override suspend fun setTaskWorkerConfiguration(taskId: String, body: kotlinx.serialization.json.JsonObject): app.hapi.protocol.wire.HarnessOperationResponse =
-        request("PATCH", url("api", "tasks", taskId, "worker-configuration").build(), jsonBody(body))
-    override suspend fun confirmPiConfiguration(sessionId: String, body: kotlinx.serialization.json.JsonObject): app.hapi.protocol.wire.HarnessOperationResponse =
-        request("POST", url("api", "sessions", sessionId, "configuration", "confirm").build(), jsonBody(body))
-    override suspend fun restoreHarnessTask(taskId: String, operationId: String, revision: Long): app.hapi.protocol.wire.HarnessOperationResponse =
-        request("POST", url("api", "tasks", taskId, "restore").build(), jsonBody(kotlinx.serialization.json.buildJsonObject {
-            put("operationId", kotlinx.serialization.json.JsonPrimitive(operationId)); put("expectedRevision", kotlinx.serialization.json.JsonPrimitive(revision))
-        }))
-    override suspend fun getHarnessTaskControl(taskId: String): app.hapi.protocol.wire.HarnessTaskControlRead =
-        request("GET", url("api", "tasks", taskId, "control").build())
-    override suspend fun controlHarnessTask(taskId: String, request: app.hapi.protocol.wire.HarnessTaskControlRequest): app.hapi.protocol.wire.HarnessTaskControlResponse =
-        request("POST", url("api", "tasks", taskId, "control").build(), jsonBody(kotlinx.serialization.json.buildJsonObject {
-            put("operationId", kotlinx.serialization.json.JsonPrimitive(request.operationId))
-            put("action", kotlinx.serialization.json.JsonPrimitive(request.action))
-            put("expectedRevision", kotlinx.serialization.json.JsonPrimitive(request.expectedRevision))
-            put("expectedRuntimeId", kotlinx.serialization.json.JsonPrimitive(request.expectedRuntimeId))
-            put("expectedExecutionId", request.expectedExecutionId?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
-            put("bindingRevision", kotlinx.serialization.json.JsonPrimitive(request.bindingRevision))
-            put("expectedMainTurnId", request.expectedMainTurnId?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
-        }))
-    override suspend fun getHarnessConnections(machineId: String): app.hapi.protocol.wire.HarnessConnectionsResponse =
-        request("GET", url("api", "machines", machineId, "model-connections").build())
-    override suspend fun getHarnessConfiguration(scope: String, id: String): app.hapi.protocol.wire.HarnessConfigurationResponse =
-        request("GET", url("api", "configuration").addQueryParameter("scope", scope).addQueryParameter("id", id).build())
-    override suspend fun patchHarnessConfiguration(scope: String, id: String, body: JsonObject): app.hapi.protocol.wire.HarnessOperationResponse =
-        request("PATCH", url("api", "configuration").addQueryParameter("scope", scope).addQueryParameter("id", id).build(), jsonBody(body))
-    override suspend fun resolveHarnessConfiguration(body: JsonObject): app.hapi.protocol.wire.HarnessResolveResponse =
-        request("POST", url("api", "configuration", "resolve").build(), jsonBody(body))
-    override suspend fun previewHarnessConfiguration(body: JsonObject): app.hapi.protocol.wire.HarnessConfigurationPreview =
-        request("POST", url("api", "configuration", "preview").build(), jsonBody(body))
-    override suspend fun createHarnessTask(projectId: String, body: app.hapi.protocol.wire.HarnessTaskCreateRequest): app.hapi.protocol.wire.HarnessTaskCreateResponse =
-        request("POST", url("api", "projects", projectId, "tasks").build(), body.toJsonBody())
-    override suspend fun getHarnessOperation(operationId: String): app.hapi.protocol.wire.HarnessOperationResponse =
-        request("GET", url("api", "operations", operationId).build())
-    override suspend fun sendHarnessMessage(taskId: String, body: JsonObject) {
-        request<Unit>("POST", url("api", "tasks", taskId, "messages").build(), jsonBody(body))
-    }
     override suspend fun getProjects(cursor: String?): app.hapi.protocol.wire.HarnessProjectsResponse =
         request("GET", url("api", "projects").apply { cursor?.let { addQueryParameter("cursor", it) } }.build())
 
@@ -163,24 +123,8 @@ class HapiApi internal constructor(
     override suspend fun importProjects(request: app.hapi.protocol.wire.HarnessProjectImportRequest): app.hapi.protocol.wire.HarnessProjectImportResponse =
         request("POST", url("api", "projects", "import").build(), request.toJsonBody())
 
-    override suspend fun getProjectTasks(projectId: String, archived: Boolean, includeHistory: Boolean): app.hapi.protocol.wire.HarnessTasksResponse =
-        request("GET", url("api", "projects", projectId, "tasks").addQueryParameter("archived", archived.toString())
-            .addQueryParameter("history", includeHistory.toString()).build())
-
-    override suspend fun getHarnessTask(taskId: String): app.hapi.protocol.wire.HarnessTaskResponse =
-        request("GET", url("api", "tasks", taskId).build())
-
-    override suspend fun findHarnessTask(sessionId: String): app.hapi.protocol.wire.HarnessTaskResponse =
-        request("GET", url("api", "sessions", sessionId, "harness-task").build())
-
     override suspend fun patchProject(projectId: String, expectedRevision: Long, changes: kotlinx.serialization.json.JsonObject) {
         request<Unit>("PATCH", url("api", "projects", projectId).build(), jsonBody(buildJsonObject {
-            put("expectedRevision", expectedRevision); changes.forEach { (key, value) -> put(key, value) }
-        }))
-    }
-
-    override suspend fun patchTask(taskId: String, expectedRevision: Long, changes: kotlinx.serialization.json.JsonObject) {
-        request<Unit>("PATCH", url("api", "tasks", taskId).build(), jsonBody(buildJsonObject {
             put("expectedRevision", expectedRevision); changes.forEach { (key, value) -> put(key, value) }
         }))
     }
@@ -872,9 +816,49 @@ class HapiApi internal constructor(
         return request("GET", target.build())
     }
 
-    /** `GET /api/storage/sqlite` — hub db/wal/shm file sizes. */
+    /** `GET /api/storage/sqlite` — hub db/wal/shm file sizes & legacy cache metrics. */
     suspend fun getSqliteStorageUsage(): SqliteStorageUsageResponse =
         request("GET", url("api", "storage", "sqlite").build())
+
+    /** `POST /api/storage/purge-legacy-messages` — purge legacy cached history rows, preserving queues. */
+    suspend fun purgeLegacyMessages(): PurgeLegacyMessagesResponse =
+        request("POST", url("api", "storage", "purge-legacy-messages").build(), EMPTY_JSON)
+
+    /** `GET /api/capabilities/catalog` — machine-level cached capability catalog for dormant sessions. */
+    suspend fun getCapabilitiesCatalog(refresh: Boolean = false): CapabilitiesCatalogResponse {
+        val target = url("api", "capabilities", "catalog").apply {
+            if (refresh) addQueryParameter("refresh", "1")
+        }
+        return request("GET", target.build())
+    }
+
+    /** `GET /api/agent-defaults` — per-agent default model/effort/permission presets. */
+    suspend fun getAgentDefaults(): AgentDefaultsResponse =
+        request("GET", url("api", "agent-defaults").build())
+
+    /** `PUT /api/agent-defaults` — persist per-agent default model/effort/permission presets. */
+    suspend fun putAgentDefaults(defaults: Map<String, AgentDefaultEntry>): AgentDefaultsResponse =
+        request(
+            "PUT",
+            url("api", "agent-defaults").build(),
+            AgentDefaultsResponse(defaults = defaults).toJsonBody(),
+        )
+
+    /** `GET /api/diagnostics` — unified host/storage/liveStreamBuffer diagnostics snapshot. */
+    suspend fun getDiagnostics(): JsonObject =
+        request("GET", url("api", "diagnostics").build())
+
+    /** `GET /api/sessions/:id/messages/:messageId/full-output` — on-demand AGY full tool output. */
+    suspend fun getMessageFullOutput(
+        sessionId: String,
+        messageId: String,
+        stepIndex: Int? = null,
+    ): MessageFullOutputResponse {
+        val target = url("api", "sessions", sessionId, "messages", messageId, "full-output").apply {
+            if (stepIndex != null) addQueryParameter("stepIndex", stepIndex.toString())
+        }
+        return request("GET", target.build())
+    }
 
     // ------------------------------------------------------------- devices --
 

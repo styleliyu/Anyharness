@@ -22,7 +22,6 @@ import app.hapi.companion.feature.settings.ThemeMode
 import app.hapi.companion.feature.settings.ThemeSettings
 import app.hapi.companion.feature.share.parseSharedIntent
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
-import app.hapi.companion.push.PushBinding
 import app.hapi.companion.ui.markdown.LocalCodeWrapEnabled
 import app.hapi.companion.ui.components.LocalDiffSoftWrapEnabled
 import app.hapi.companion.ui.theme.HapiTheme
@@ -163,14 +162,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * POST_NOTIFICATIONS (API 33+) — asked only once a hub is actually
-     * paired (never on the pristine first open) and only when push can work
-     * at all ([PushBinding.isAvailable]). Waiting on the roster flow means a
-     * fresh pairing in this very session triggers the prompt right away.
+     * POST_NOTIFICATIONS (API 33+) — asked once a hub is paired so local SSE
+     * alerts and TaskWatch notifications can be shown without FCM.
      */
     private fun maybeRequestNotificationPermission() {
         if (Build.VERSION.SDK_INT < 33) return
-        if (!PushBinding.isAvailable(this)) return
         lifecycleScope.launch {
             appGraph.hubRegistry.state.first { it.hubs.isNotEmpty() }
             val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==

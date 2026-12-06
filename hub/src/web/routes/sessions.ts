@@ -225,7 +225,19 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         return c.json({ results, hasPotentiallyIncompleteResults })
     }
 
-    app.get('/sessions/search', (c) => {
+    app.get('/capabilities/catalog', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+        const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true'
+        const machineId = c.req.query('machineId')?.trim() || undefined
+        const catalog = await engine.getCapabilitiesCatalog(c.get('namespace'), { machineId, refresh })
+        c.header('Cache-Control', 'no-store')
+        return c.json({ success: true, ...catalog })
+    })
+
+    app.get('/sessions/search', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
             return engine
@@ -314,7 +326,33 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             })
         }
 
-        // 2. Full-text SQLite FTS5 content matches (namespace-isolated)
+        // 2. Layer-2 time-bounded (<= 1.5s) async native transcript scan + legacy SQLite FTS fallback
+        let scannedScope = '已匹配标题/摘要/目录'
+        if (typeof engine.searchNativeTranscripts === 'function') {
+            const nativeSearch = await engine.searchNativeTranscripts(filteredSessions, query, { budgetMs: 1_500, maxFiles: 25 })
+            scannedScope = nativeSearch.scannedScope
+            for (const hit of nativeSearch.hits) {
+                const session = sessionsById.get(hit.sessionId)
+                if (!session) continue
+                const bounded = buildBoundedSearchSnippet(hit.snippet, query, MAX_SEARCH_SNIPPET_LENGTH)
+                const existing = merged.get(session.id)
+                if (!existing || existing.source === 'metadata') {
+                    merged.set(session.id, {
+                        session,
+                        source: 'content',
+                        snippet: bounded.snippet,
+                        matchStart: bounded.matchStart,
+                        matchEnd: bounded.matchEnd,
+                        messageId: hit.localId,
+                        seq: null,
+                        role: hit.role === 'user' ? 'user' : 'assistant',
+                        score: existing ? existing.score + 120 : 220,
+                        matchedAt: Math.max(session.updatedAt, hit.createdAt)
+                    })
+                }
+            }
+        }
+
         const scopedIds = filteredSessions.length === namespaceSessions.length
             ? undefined
             : filteredSessions.map((session) => session.id)
@@ -371,7 +409,8 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             query,
             results,
             total: merged.size,
-            tookMs: Math.round(performance.now() - startedAt)
+            tookMs: Math.round(performance.now() - startedAt),
+            scannedScope
         })
     })
 
@@ -919,54 +958,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
 
         await engine.unarchiveSession(sessionResult.sessionId)
         return c.json({ ok: true })
-    })
-
-    app.post('/sessions/:id/migrate-to-acp', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        // Codex #34 P2 (round 13): `c.req.json().catch(() => ({}))` silently
-        // converts malformed JSON into an empty object — which then passes
-        // CursorMigrateToAcpRequestSchema (all fields optional) and runs
-        // the migration with DESTRUCTIVE defaults (keepSource defaults to
-        // remove-after-flip). An operator who intended `{"keepSource": true}`
-        // but sent a truncated body would see the legacy store removed
-        // anyway. Distinguish "no body at all" (defaults are fine) from
-        // "malformed JSON" (reject with 400).
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim().length > 0) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body ?? {})
-        if (!parsed.success) {
-            return c.json({ error: 'Invalid body', issues: parsed.error.issues }, 400)
-        }
-
-        const namespace = c.get('namespace')
-        const outcome = await engine.migrateLegacyCursorSession(
-            sessionResult.sessionId,
-            namespace,
-            parsed.data
-        )
-        const status = outcome.ok ? 200
-            : outcome.reason === 'already_acp' || outcome.reason === 'not_cursor_session' || outcome.reason === 'no_cursor_session_id' ? 409
-                : outcome.reason === 'running_refused' ? 409
-                    : outcome.reason === 'target_already_exists' ? 409
-                        : outcome.reason === 'no_legacy_store_on_disk' ? 404
-                            : 500
-        return c.json(outcome, status)
     })
 
     app.post('/sessions/:id/codex/plan/implement', async (c) => {
@@ -1842,9 +1833,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
     }
 
-    // --- Pi models ---
-    app.post('/sessions/:id/pi-models/refresh', c => withPiSession(c, async ({ sessionId, engine }) =>
-        c.json(await engine.refreshPiConfigurationCatalog(sessionId))))
+    // --- Pi models (deprecated) ---
     app.get('/sessions/:id/pi-models', (c) =>
         withPiSession(c, async ({ sessionId, engine }) =>
             c.json(await engine.callPiRpc(sessionId, RPC_METHODS.ListPiModels, {}, 120_000))

@@ -179,7 +179,8 @@ class ContextUsageTest {
         assertNull(ContextUsage.contextBudgetTokens("sonnet", null))
         assertNull(ContextUsage.contextBudgetTokens("sonnet", "opencode"))
         assertNull(ContextUsage.contextBudgetTokens("sonnet", "copilot"))
-        assertNull(ContextUsage.contextBudgetTokens("sonnet", "agy"))
+        assertEquals(990_000.0, ContextUsage.contextBudgetTokens("gemini-2.5-pro", "agy"))
+        assertEquals(121_072.0, ContextUsage.contextBudgetTokens("deepseek-chat", "dsh"))
     }
 
     // ---------------------------------------------------------- indicator --

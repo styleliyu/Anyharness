@@ -201,73 +201,11 @@ export class LocalSessionSynchronizer {
     }
 
     async hydrateMessagesIfNeeded(
-        host: LocalSessionSyncHost,
-        sessionId: string,
-        namespace: string
+        _host: LocalSessionSyncHost,
+        _sessionId: string,
+        _namespace: string
     ): Promise<void> {
-        const session = host.getSessionByNamespace(sessionId, namespace)
-        if (!session?.metadata?.localSessionMirror) return
-        const flavor = session.metadata.flavor
-        if (flavor !== 'agy' && flavor !== 'codex' && flavor !== 'dsh') return
-        const nativeSessionId = getNativeSessionId(session.metadata, flavor)
-        const machineId = session.metadata.machineId
-        if (!nativeSessionId || !machineId) return
-
-        const mirror = session.metadata.localSessionMirror
-        const hasMessages = host.store.messages.getMessages(sessionId, 1).length > 0
-        if (hasMessages && (mirror.hydratedModifiedAt ?? 0) >= mirror.modifiedAt) {
-            return
-        }
-
-        const inflight = this.hydrateLocks.get(sessionId)
-        if (inflight) return inflight
-
-        const work = (async () => {
-            const machine = host.getMachineByNamespace(machineId, namespace)
-            if (!machine || !machine.active) return
-
-            let loaded: LoadLocalAgentSessionMessagesRpcResponse
-            try {
-                loaded = await host.loadLocalAgentSessionMessagesForMachine(machineId, flavor, nativeSessionId)
-            } catch {
-                return
-            }
-            if (!loaded.success) return
-
-            for (const item of loaded.messages) {
-                try {
-                    host.store.messages.addImportedMessage(
-                        sessionId,
-                        truncateOversizedMessageContent(item.content),
-                        item.localId,
-                        item.createdAt
-                    )
-                } catch {
-                    // Ignore duplicate localId conflicts cleanly
-                }
-            }
-
-            const latest = host.getSessionByNamespace(sessionId, namespace)
-            if (latest?.metadata) {
-                const nextMetadata: Metadata = {
-                    ...latest.metadata,
-                    localSessionMirror: {
-                        file: loaded.session.file,
-                        modifiedAt: loaded.session.modifiedAt,
-                        hydratedModifiedAt: loaded.session.modifiedAt,
-                        resumable: loaded.session.resumable
-                    }
-                }
-                host.updateSessionMetadata(sessionId, nextMetadata, latest.metadataVersion, namespace)
-                host.refreshSessionInCache(sessionId)
-            }
-        })().finally(() => {
-            if (this.hydrateLocks.get(sessionId) === work) {
-                this.hydrateLocks.delete(sessionId)
-            }
-        })
-
-        this.hydrateLocks.set(sessionId, work)
-        return work
+        // v0.11.0 native-first: history is read asynchronously from native files
+        // by NativeTranscriptReader instead of bulk-hydrating Hub SQLite messages.
     }
 }

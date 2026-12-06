@@ -8,11 +8,9 @@ import { addMessage } from './messages'
 import { clearCachedStatements } from './statementCache'
 import { backfillLastUserMessageAt } from './sessionUserActivity'
 import type { StoredMessage } from './types'
-import { FcmStore } from './fcmStore'
 import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
 import { TurnStore } from './turnStore'
-import { UsageStore } from './usageStore'
 import { QueueControlStore } from './queueControlStore'
 import { createHarnessSchema, HarnessStore } from './harnessStore'
 import { AccessDeviceStore, createAccessDeviceSchema, ensureAccessDeviceColumns } from './accessDeviceStore'
@@ -36,14 +34,12 @@ export type {
 export type { CancelQueuedMessageResult, LookupQueuedMessageResult } from './messages'
 export { MachineStore } from './machineStore'
 export { MessageStore } from './messageStore'
-export { FcmStore } from './fcmStore'
 export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
 export { TurnStore } from './turnStore'
 export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
-export { UsageStore } from './usageStore'
 
-const SCHEMA_VERSION: number = 37
+const SCHEMA_VERSION: number = 39
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -53,22 +49,10 @@ const REQUIRED_TABLES = [
     'message_content_search_short',
     'message_epochs',
     'users',
-    'push_subscriptions',
-    'fcm_devices',
-    'session_scratchlist',
-    'usage_events',
-    'usage_scan_state',
     'events',
     'event_links',
     'session_turns',
     'harness_projects',
-    'harness_tasks',
-    'harness_members',
-    'harness_configuration',
-    'harness_operations',
-    'harness_connections',
-    'harness_auth_sessions',
-    'harness_config_snapshots',
     'access_devices',
     'pairing_grants'
 ] as const
@@ -85,8 +69,6 @@ export class Store {
     readonly machines: MachineStore
     readonly messages: MessageStore
     readonly users: UserStore
-    readonly fcm: FcmStore
-    readonly usage: UsageStore
     readonly turns: TurnStore
 
     /**
@@ -138,8 +120,6 @@ export class Store {
         this.machines = new MachineStore(this.db)
         this.messages = new MessageStore(this.db)
         this.users = new UserStore(this.db)
-        this.fcm = new FcmStore(this.db)
-        this.usage = new UsageStore(this.db)
         this.turns = new TurnStore(this.db)
         this.harness = new HarnessStore(this.db)
         this.accessDevices = new AccessDeviceStore(this.db)
@@ -381,6 +361,8 @@ export class Store {
             34: () => this.migrateFromV34ToV35(),
             35: () => createAccessDeviceSchema(this.db),
             36: () => ensureAccessDeviceColumns(this.db),
+            37: () => this.migrateFromV37ToV38(),
+            38: () => this.migrateFromV38ToV39(),
         })
 
         if (currentVersion === 0) {
@@ -423,6 +405,9 @@ export class Store {
             this.migrateFromV33ToV34()
             this.migrateFromV34ToV35()
             createAccessDeviceSchema(this.db)
+            ensureAccessDeviceColumns(this.db)
+            this.migrateFromV37ToV38()
+            this.migrateFromV38ToV39()
             this.setUserVersion(SCHEMA_VERSION)
             return
         }
@@ -553,75 +538,6 @@ export class Store {
             );
             CREATE INDEX IF NOT EXISTS idx_users_platform ON users(platform);
             CREATE INDEX IF NOT EXISTS idx_users_platform_namespace ON users(platform, namespace);
-
-            CREATE TABLE IF NOT EXISTS push_subscriptions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                namespace TEXT NOT NULL,
-                endpoint TEXT NOT NULL,
-                p256dh TEXT NOT NULL,
-                auth TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                UNIQUE(namespace, endpoint)
-            );
-            CREATE INDEX IF NOT EXISTS idx_push_subscriptions_namespace ON push_subscriptions(namespace);
-
-            CREATE TABLE IF NOT EXISTS fcm_devices (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                namespace TEXT NOT NULL,
-                token TEXT NOT NULL,
-                platform TEXT NOT NULL,
-                device_id TEXT NOT NULL,
-                push_key TEXT,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                UNIQUE(namespace, device_id, platform)
-            );
-            CREATE INDEX IF NOT EXISTS idx_fcm_devices_namespace ON fcm_devices(namespace);
-            CREATE INDEX IF NOT EXISTS idx_fcm_devices_token ON fcm_devices(token);
-
-            CREATE TABLE IF NOT EXISTS session_scratchlist (
-                session_id TEXT NOT NULL,
-                entry_id TEXT NOT NULL,
-                text TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                attachments TEXT DEFAULT NULL,
-                PRIMARY KEY (session_id, entry_id),
-                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_session_scratchlist_session_created
-                ON session_scratchlist(session_id, created_at DESC);
-
-            CREATE TABLE IF NOT EXISTS usage_events (
-                session_id TEXT NOT NULL,
-                source_key TEXT NOT NULL,
-                source_seq INTEGER NOT NULL,
-                created_at INTEGER NOT NULL,
-                agent TEXT NOT NULL,
-                model TEXT,
-                kind TEXT NOT NULL CHECK (kind IN ('delta', 'cumulative')),
-                input_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
-                last_input_tokens INTEGER,
-                last_output_tokens INTEGER,
-                last_cache_read_tokens INTEGER,
-                last_cache_creation_tokens INTEGER,
-                PRIMARY KEY (session_id, source_key),
-                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_usage_events_session_created
-                ON usage_events(session_id, created_at, source_seq);
-            CREATE INDEX IF NOT EXISTS idx_usage_events_created
-                ON usage_events(created_at);
-
-            CREATE TABLE IF NOT EXISTS usage_scan_state (
-                session_id TEXT PRIMARY KEY,
-                message_epoch INTEGER NOT NULL DEFAULT 0,
-                last_seq INTEGER NOT NULL DEFAULT 0,
-                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            );
 
             CREATE TABLE IF NOT EXISTS events (
                 id TEXT PRIMARY KEY,
@@ -1266,6 +1182,35 @@ export class Store {
 
     private migrateFromV33ToV34(): void {
         this.db.transaction(() => createHarnessSchema(this.db))()
+    }
+
+    /** v37→v38: drop 10 dead tables (FCM/web-push, scratchlist, Pi multi-member harness). */
+    private migrateFromV37ToV38(): void {
+        this.db.transaction(() => {
+            // Drop child FK tables before parent tables so foreign_keys=ON never trips.
+            this.db.exec(`
+                DROP TABLE IF EXISTS harness_members;
+                DROP TABLE IF EXISTS harness_tasks;
+                DROP TABLE IF EXISTS harness_auth_sessions;
+                DROP TABLE IF EXISTS harness_connections;
+                DROP TABLE IF EXISTS harness_config_snapshots;
+                DROP TABLE IF EXISTS harness_configuration;
+                DROP TABLE IF EXISTS harness_operations;
+                DROP TABLE IF EXISTS session_scratchlist;
+                DROP TABLE IF EXISTS push_subscriptions;
+                DROP TABLE IF EXISTS fcm_devices;
+            `)
+        })()
+    }
+
+    /** v38→v39: drop derived usage_events and usage_scan_state tables (native token extraction). */
+    private migrateFromV38ToV39(): void {
+        this.db.transaction(() => {
+            this.db.exec(`
+                DROP TABLE IF EXISTS usage_events;
+                DROP TABLE IF EXISTS usage_scan_state;
+            `)
+        })()
     }
 
     private getSessionColumnNames(): Set<string> {

@@ -72,11 +72,6 @@ internal class ChatQueueController(
     var pendingQueueRequest: QueueControlRequest? = null
 
     fun controlQueue(action: String) {
-        val taskId = capability.currentDetail()?.metadata?.harnessTask?.taskId
-        if (taskId != null && api is HarnessApi && capability.currentDetail()?.metadata?.harnessTask?.role != "worker") {
-            controlTaskQueue(taskId, action, api)
-            return
-        }
         val endpoint = api as? AgentControlApi ?: return
         if (queueBusy.value) return
         val state = capability.currentDetail()?.queueControl ?: return
@@ -112,74 +107,6 @@ internal class ChatQueueController(
                         throw cancelled
                     } catch (_: Exception) {
                         // The original conflict still needs to be shown.
-                    }
-                }
-                emitEvent(ChatEvent.Notice(ChatNotice.AbortFailed(error.message)))
-            } finally {
-                queueBusy.value = false
-            }
-        }
-    }
-
-    private fun controlTaskQueue(taskId: String, action: String, endpoint: HarnessApi) {
-        if (queueBusy.value || !composer.draftReady.isCompleted) return
-        val displayedTurnId = capability.currentDetail()?.queueControl?.turnId
-        queueBusy.value = true
-        scope.launch {
-            try {
-                val read = endpoint.getHarnessTaskControl(taskId)
-                capability.taskControlState.value = read.control
-                if (action == "query") {
-                    if (read.control.phase == "synced") {
-                        capability.pendingTaskControl = null
-                        drafts?.saveState(sessionId, "task-control", "")
-                    }
-                    sessionStore.loadSessionDetail(sessionId)
-                    return@launch
-                }
-                val main = read.mainMember ?: error("任务运行绑定尚未确认")
-                val native = capability.currentDetail()?.queueControl ?: error("任务队列尚未就绪")
-                check(main.runtimeId == native.runtimeId && main.sessionId == sessionId) { "运行绑定已变化，请重新打开任务" }
-                val saved = if (action == "stop-new") null else capability.pendingTaskControl
-                check(saved == null || saved.taskId == taskId) { "原控制操作属于另一任务，请重新打开原任务核对" }
-                val request = saved?.request ?: if (read.control.phase != "synced" && action != "stop-new") {
-                    read.request ?: error("原任务控制结果待确认，暂不创建新的停止或恢复操作")
-                } else {
-                    HarnessTaskControlRequest(
-                        UUID.randomUUID().toString(),
-                        if (action == "stop-new") "stop" else action,
-                        read.control.revision,
-                        main.runtimeId ?: error("任务运行端尚未就绪"),
-                        read.control.executionId,
-                        main.bindingRevision,
-                        displayedTurnId,
-                    )
-                }
-                val nextSaved = SavedTaskControl(taskId, request)
-                capability.pendingTaskControl = nextSaved
-                drafts?.saveState(sessionId, "task-control", HapiJson.encodeToString(SavedTaskControl.serializer(), nextSaved))
-                val result = endpoint.controlHarnessTask(taskId, request)
-                val observed = endpoint.getHarnessTaskControl(taskId).control
-                capability.taskControlState.value = observed
-                if (result.operation.state == "succeeded" || (observed.phase == "synced" && observed.operationId == request.operationId)) {
-                    capability.pendingTaskControl = null
-                    drafts?.saveState(sessionId, "task-control", "")
-                } else {
-                    emitEvent(ChatEvent.Notice(ChatNotice.AbortFailed("任务控制结果待确认，草稿已保留。可再次点击查询原操作。")))
-                }
-                sessionStore.loadSessionDetail(sessionId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (error is ApiError && error.status in listOf(400, 404, 409, 422)) {
-                    capability.pendingTaskControl = null
-                    drafts?.saveState(sessionId, "task-control", "")
-                    try {
-                        capability.taskControlState.value = endpoint.getHarnessTaskControl(taskId).control
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // Preserve the rejected request's current state.
                     }
                 }
                 emitEvent(ChatEvent.Notice(ChatNotice.AbortFailed(error.message)))

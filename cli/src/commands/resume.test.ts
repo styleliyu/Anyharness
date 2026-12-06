@@ -9,9 +9,6 @@ const {
     handoffSessionToLocalMock,
     renderMock,
     runCodexMock,
-    runClaudeMock,
-    runGrokMock,
-    runPiMock,
     runAgyMock,
     runDshMock,
     assertCodexLocalSupportedMock,
@@ -25,9 +22,6 @@ const {
     handoffSessionToLocalMock: vi.fn(async () => {}),
     renderMock: vi.fn(),
     runCodexMock: vi.fn(async () => {}),
-    runClaudeMock: vi.fn(async () => {}),
-    runGrokMock: vi.fn(async () => {}),
-    runPiMock: vi.fn(async () => {}),
     runAgyMock: vi.fn(async () => {}),
     runDshMock: vi.fn(async () => {}),
     assertCodexLocalSupportedMock: vi.fn(),
@@ -51,9 +45,6 @@ vi.mock('@/ui/ink/ResumeSessionPicker', () => ({
     ResumeSessionPicker: 'ResumeSessionPicker'
 }))
 vi.mock('@/codex/runCodex', () => ({ runCodex: runCodexMock }))
-vi.mock('@/claude/runClaude', () => ({ runClaude: runClaudeMock }))
-vi.mock('@/grok/runGrok', () => ({ runGrok: runGrokMock }))
-vi.mock('@/pi/runPi', () => ({ runPi: runPiMock }))
 vi.mock('@/agy/runAgy', () => ({ runAgy: runAgyMock }))
 vi.mock('@/dsh/runDsh', () => ({ runDsh: runDshMock }))
 vi.mock('@/codex/utils/codexVersion', () => ({ assertCodexLocalSupported: assertCodexLocalSupportedMock }))
@@ -83,9 +74,6 @@ describe('resumeCommand', () => {
             return { unmount: vi.fn() }
         })
         runCodexMock.mockClear()
-        runClaudeMock.mockClear()
-        runGrokMock.mockClear()
-        runPiMock.mockClear()
         runAgyMock.mockClear()
         runDshMock.mockClear()
         assertCodexLocalSupportedMock.mockClear()
@@ -232,65 +220,6 @@ describe('resumeCommand', () => {
         })
     })
 
-    it('resumes an inactive Claude target without handoff', async () => {
-        getLocalResumeTargetMock.mockResolvedValue({
-            sessionId: 'hapi-session-2',
-            flavor: 'claude',
-            directory: '/tmp/project',
-            machineId: 'machine-1',
-            active: false,
-            thinking: false,
-            controlledByUser: false,
-            agentSessionId: '11111111-1111-4111-8111-111111111111',
-            model: 'sonnet',
-            effort: 'high',
-            permissionMode: 'default'
-        })
-
-        await resumeCommand.run(createContext(['hapi-session-2']))
-
-        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
-        expect(runClaudeMock).toHaveBeenCalledWith({
-            existingSessionId: 'hapi-session-2',
-            workingDirectory: '/tmp/project',
-            resumeSessionId: '11111111-1111-4111-8111-111111111111',
-            startedBy: 'terminal',
-            startingMode: 'local',
-            permissionMode: 'default',
-            model: 'sonnet',
-            effort: 'high'
-        })
-    })
-
-    it('resumes a Grok target in the native local TUI', async () => {
-        getLocalResumeTargetMock.mockResolvedValue({
-            sessionId: 'hapi-session-grok',
-            flavor: 'grok',
-            directory: '/tmp/project',
-            machineId: 'machine-1',
-            active: false,
-            thinking: false,
-            controlledByUser: false,
-            agentSessionId: 'grok-session-1',
-            model: 'grok-4.5',
-            effort: 'low',
-            permissionMode: 'plan'
-        })
-
-        await resumeCommand.run(createContext(['hapi-session-grok']))
-
-        expect(runGrokMock).toHaveBeenCalledWith({
-            existingSessionId: 'hapi-session-grok',
-            workingDirectory: '/tmp/project',
-            resumeSessionId: 'grok-session-1',
-            startedBy: 'terminal',
-            permissionMode: 'plan',
-            startingMode: 'local',
-            model: 'grok-4.5',
-            effort: 'low'
-        })
-    })
-
     it('rejects an active Gemini target before handoff (no longer supported, leaves running session alone)', async () => {
         const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
@@ -357,7 +286,7 @@ describe('resumeCommand', () => {
 
         getLocalResumeTargetMock.mockResolvedValue({
             sessionId: 'hapi-session-4',
-            flavor: 'claude',
+            flavor: 'agy',
             directory: '/tmp/project',
             machineId: 'machine-1',
             active: false,
@@ -373,7 +302,7 @@ describe('resumeCommand', () => {
             expect(exitSpy).not.toHaveBeenCalled()
             expect(consoleErrorSpy).not.toHaveBeenCalled()
             expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
-            expect(runClaudeMock).toHaveBeenCalledWith(expect.objectContaining({
+            expect(runAgyMock).toHaveBeenCalledWith(expect.objectContaining({
                 existingSessionId: 'hapi-session-4',
                 resumeSessionId: '11111111-1111-4111-8111-111111111111'
             }))
@@ -429,36 +358,6 @@ describe('resumeCommand', () => {
                 value: originalIsTTY
             })
         }
-    })
-
-    it('resumes a Pi target with effort', async () => {
-        getLocalResumeTargetMock.mockResolvedValue({
-            sessionId: 'hapi-session-pi',
-            flavor: 'pi',
-            directory: '/tmp/project',
-            machineId: 'machine-1',
-            active: false,
-            thinking: false,
-            controlledByUser: false,
-            agentSessionId: 'pi-session-123',
-            model: 'deepseek-v3',
-            effort: 'high',
-            permissionMode: 'yolo'
-        })
-
-        await resumeCommand.run(createContext(['hapi-session-pi']))
-
-        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
-        expect(runPiMock).toHaveBeenCalledWith({
-            existingSessionId: 'hapi-session-pi',
-            workingDirectory: '/tmp/project',
-            resumeSessionId: 'pi-session-123',
-            startedBy: 'terminal',
-            // Pi has no local TUI input path, so resume defaults to remote control.
-            startingMode: 'remote',
-            model: 'deepseek-v3',
-            effort: 'high'
-        })
     })
 
     it('keeps the non-TTY fallback and asks for an explicit session id', async () => {

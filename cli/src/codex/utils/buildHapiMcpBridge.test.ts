@@ -8,7 +8,7 @@ const harness = vi.hoisted(() => ({
     materialize: vi.fn(async () => true)
 }))
 
-vi.mock('@/claude/utils/startHappyServer', () => ({
+vi.mock('@/agent/startHappyServer', () => ({
     startHappyServer: vi.fn(async (_client: unknown, options: { skillLookup?: unknown }) => {
         harness.startOptions = options
         return {

@@ -1,24 +1,17 @@
 import chalk from 'chalk'
 import { agyCommand } from './agy'
 import { authCommand } from './auth'
-import { claudeCommand } from './claude'
 import { codexCommand } from './codex'
 import { dshCommand } from './dsh'
-import { cursorCommand } from './cursor'
 import { connectCommand } from './connect'
 import { runnerCommand } from './runner'
 import { resumeCommand } from './resume'
 import { doctorCommand } from './doctor'
-import { kimiCommand } from './kimi'
-import { copilotCommand } from './copilot'
-import { grokCommand } from './grok'
-import { opencodeCommand } from './opencode'
-import { piCommand } from './pi'
-import { hookForwarderCommand } from './hookForwarder'
 import { mcpCommand } from './mcp'
 import { mcpProxyCommand } from './mcpProxy'
 import { notifyCommand } from './notify'
 import { hubCommand } from './hub'
+import { hostCommand } from './host'
 import { pingPeerCommand } from './pingPeer'
 import { inspectPeerCommand } from './inspectPeer'
 import { spawnPeerCommand } from './spawnPeer'
@@ -44,22 +37,15 @@ const removedGeminiCommand: CommandDefinition = {
 const COMMANDS: CommandDefinition[] = [
     agyCommand,
     authCommand,
-    claudeCommand,
     connectCommand,
     codexCommand,
     dshCommand,
-    cursorCommand,
     removedGeminiCommand,
-    grokCommand,
-    kimiCommand,
-    copilotCommand,
-    opencodeCommand,
-    piCommand,
     mcpCommand,
     mcpProxyCommand,
     hubCommand,
+    hostCommand,
     { ...hubCommand, name: 'server' },
-    hookForwarderCommand,
     doctorCommand,
     resumeCommand,
     runnerCommand,

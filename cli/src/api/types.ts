@@ -24,7 +24,7 @@ import {
 } from '@hapi/protocol'
 import type { CodexCollaborationMode, Machine, MachineMetadata, PermissionMode, RunnerState } from '@hapi/protocol/types'
 import { z } from 'zod'
-import { UsageSchema } from '@/claude/types'
+import { UsageSchema } from '@/api/rawRecordTypes'
 
 export type Usage = z.infer<typeof UsageSchema>
 

@@ -1587,7 +1587,7 @@ export class SessionCache {
         this.syncReadState(newSessionId)
         if (!options.deleteOldSession) this.syncReadState(oldSessionId)
         if (movedMessages.moved > 0) {
-            this.store.usage.transferSession(oldSessionId, newSessionId)
+            // Usage metrics are now extracted directly from native agent files (v0.11.0).
             if (!options.deleteOldSession) {
                 this.publisher.emit({ type: 'messages-invalidated', sessionId: oldSessionId, namespace })
             }

@@ -8,6 +8,8 @@ import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
 import { extractTeamStateFromMessageContent, applyTeamStateDelta } from '../../../sync/teams'
+import { isNativeFirstFlavor, type LiveStreamBuffer } from '../../../sync/liveStreamBuffer'
+import { recordLiveUsageEvent } from '../../../sync/usageService'
 import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
 import { shouldRecordSessionActivity } from '../../../sync/sessionActivity'
 import type { CliSocketWithData } from '../../socketTypes'
@@ -110,10 +112,12 @@ export type SessionHandlersDeps = {
     /** Drops the queued-thinking grace so synchronous CLI handlers (e.g. slash
      *  commands) don't leave the spinner stuck for the full grace window. */
     onMessagesConsumed?: (sessionId: string) => void
+    /** In-memory ring buffer for native-first live streaming (zero SQLite process writes). */
+    liveStreamBuffer?: LiveStreamBuffer
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
-    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
+    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, liveStreamBuffer } = deps
 
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
@@ -177,25 +181,56 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const isStreamingUpsert = Boolean(replace && localId)
-        const wasStored = !isStreamingUpsert && Boolean(localId && store.messages.lookupQueuedMessage(sid, localId).status !== 'absent')
-        const msg = isStreamingUpsert
-            ? store.messages.upsertMessage(sid, content, localId!, createdAt)
-            : store.messages.addMessage(sid, content, localId, undefined, createdAt)
-        // The durable row already exists; replay must not be mistaken for
-        // fresh agent progress or trigger another round of UI updates.
-        if (wasStored) return
+        const sessionMetadata = session.metadata as Metadata | null | undefined
+        const sessionFlavor = sessionMetadata?.flavor ?? null
+        const contentRole = content && typeof content === 'object' && !Array.isArray(content)
+            ? (content as Record<string, unknown>).role
+            : null
 
-        // A reasoning stream arrives as a series of growing snapshots under one
-        // stable id, so a stream should cost one row rather than one per
-        // interval. Retire the earlier snapshots only once their replacement is
-        // stored: these are separate transactions, and clearing first would let
-        // a crash in between take the whole stream. Only rows marked live are
-        // eligible, so the settled message that closes a stream survives and
-        // also sweeps up its own leftovers.
+        // Record live streaming usage (DSH ACP streaming usage + live AGY/Codex)
+        if (contentRole === 'agent' && isNativeFirstFlavor(sessionFlavor)) {
+            recordLiveUsageEvent(sessionFlavor, content, createdAt ?? Date.now())
+        }
+
+        const isStreamingUpsert = Boolean(replace && localId)
         const reasoningStreamId = getReasoningStreamId(content)
-        if (reasoningStreamId) {
-            store.messages.deleteLiveReasoningSnapshots(sid, reasoningStreamId, msg.id)
+        const useNativeFirstMemoryOnly = Boolean(
+            liveStreamBuffer
+            && isNativeFirstFlavor(sessionFlavor)
+            && contentRole === 'agent'
+        )
+
+        let msg: {
+            id: string
+            seq: number
+            localId: string | null
+            content: unknown
+            createdAt: number
+            invokedAt: number | null
+            contentRevision?: number
+        }
+
+        if (useNativeFirstMemoryOnly) {
+            const buffered = liveStreamBuffer!.append(sid, content, {
+                localId: localId ?? null,
+                replace: isStreamingUpsert,
+                createdAt,
+                reasoningStreamId
+            })
+            if (!buffered) return
+            msg = buffered
+        } else {
+            const wasStored = !isStreamingUpsert && Boolean(localId && store.messages.lookupQueuedMessage(sid, localId).status !== 'absent')
+            msg = isStreamingUpsert
+                ? store.messages.upsertMessage(sid, content, localId!, createdAt)
+                : store.messages.addMessage(sid, content, localId, undefined, createdAt)
+            // The durable row already exists; replay must not be mistaken for
+            // fresh agent progress or trigger another round of UI updates.
+            if (wasStored) return
+
+            if (reasoningStreamId) {
+                store.messages.deleteLiveReasoningSnapshots(sid, reasoningStreamId, msg.id)
+            }
         }
 
         // tiann/hapi#1820: every stored message proves the agent is doing

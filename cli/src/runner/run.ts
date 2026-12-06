@@ -17,7 +17,6 @@ import { withRetry } from '@/utils/time';
 import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
-import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 
 import {
   cleanupRunnerState,
@@ -221,7 +220,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     apiMachine.connect();
     if (process.env.ANYHARNESS_ENABLE_NON_PRIMARY_PROBES === '1') {
-        scheduleCursorModelsPrewarm();
+        // Keep runner startup lightweight without deprecated Cursor model prewarm.
     }
 
     console.log('');
@@ -295,4 +294,166 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     logger.debug('[RUNNER RUN][FATAL] Failed somewhere unexpectedly - exiting with code 1', error);
     process.exit(1);
   }
+}
+
+export interface EmbeddedRunnerHandle {
+  machineId: string;
+  controlPort: number;
+  getWorkspaceRoots: () => string[] | undefined;
+  updateWorkspaceRoots: (roots?: string[]) => Promise<string[] | undefined>;
+  stop: (source?: ShutdownSource) => Promise<void>;
+}
+
+/**
+ * Start the runner inside the same Bun process as Hub (`hapi host`, v0.11.0 Stage 2).
+ * Does not install fatal `process.exit` handlers so transient errors stay isolated
+ * and workspaceRoots can be hot-reloaded in-process with zero client disconnect.
+ */
+export async function startEmbeddedRunner(options: {
+  workspaceRoots?: string[];
+  onShutdownRequested?: (source: ShutdownSource) => void;
+} = {}): Promise<EmbeddedRunnerHandle> {
+  logger.debug('[HOST RUNNER] Starting embedded runner inside unified hapi host...');
+
+  const initialLockHandle = await acquireRunnerLock(10, 200);
+  if (!initialLockHandle) {
+    throw new Error('Runner lock file already held by another process');
+  }
+  let runnerLockHandle = initialLockHandle;
+  let currentWorkspaceRoots = resolveWorkspaceRoots(options.workspaceRoots);
+
+  const { machineId } = await authAndSetupMachineIfNeeded();
+  const stateStore = new RunnerStateStore(configuration.runnerStateFile);
+  const processManager = new SessionProcessManager(stateStore);
+
+  const { port: controlPort, stop: stopControlServer } = await startRunnerControlServer({
+    getChildren: processManager.getCurrentChildren,
+    stopSession: processManager.stopSession,
+    spawnSession: processManager.spawnSession,
+    requestShutdown: () => options.onShutdownRequested?.('hapi-cli'),
+    onHappySessionWebhook: processManager.onHappySessionWebhook,
+  });
+
+  const startedWithCliMtimeMs = getInstalledCliMtimeMs();
+  const startedWithArgv = resolveStartedArgv();
+
+  const fileState: RunnerLocallyPersistedState = {
+    sharedCodexRuntime: true,
+    pid: process.pid,
+    httpPort: controlPort,
+    startTime: new Date().toLocaleString(),
+    startedWithCliVersion: packageJson.version,
+    startedWithCliMtimeMs,
+    startedWithApiUrl: configuration.apiUrl,
+    startedWithMachineId: machineId,
+    startedWithCliApiTokenHash: hashRunnerCliApiToken(configuration.cliApiToken),
+    startedWithExtraHeadersHash: hashRunnerExtraHeaders(configuration.extraHeaders),
+    startedWithArgv,
+    startedWithVersionHandoffDisabled: true,
+    runnerLogPath: logger.logFilePath,
+  };
+  writeRunnerState(fileState);
+
+  const initialRunnerState: RunnerState = {
+    status: 'offline',
+    pid: process.pid,
+    httpPort: controlPort,
+    startedAt: Date.now(),
+    capabilities: { ...RUNNER_CAPABILITIES },
+  };
+
+  const api = await ApiClient.create();
+  const machine = await withRetry(
+    () => api.getOrCreateMachine({
+      machineId,
+      metadata: buildMachineMetadata({
+        workspaceRoots: currentWorkspaceRoots,
+        startedCliMtimeMs: startedWithCliMtimeMs,
+        asRunner: true,
+      }),
+      runnerState: initialRunnerState,
+    }),
+    {
+      maxAttempts: 30,
+      minDelay: 250,
+      maxDelay: 3000,
+      shouldRetry: isRetryableConnectionError,
+    }
+  );
+
+  const apiMachine = api.machineSyncClient(machine, { workspaceRoots: currentWorkspaceRoots });
+  apiMachine.setRPCHandlers({
+    spawnSession: processManager.spawnSession,
+    stopSession: processManager.stopSession,
+    requestShutdown: () => options.onShutdownRequested?.('hapi-app'),
+  });
+  apiMachine.connect();
+
+  processManager.setReportSpawnOutcomeToHub((outcome) => {
+    void apiMachine.updateRunnerState((state: RunnerState | null) => {
+      const baseState: RunnerState = state ? { ...state } : { status: 'running' };
+      if (typeof baseState.pid !== 'number') baseState.pid = process.pid;
+      if (typeof baseState.httpPort !== 'number') baseState.httpPort = controlPort;
+      if (typeof baseState.startedAt !== 'number') baseState.startedAt = Date.now();
+      if (outcome.type === 'success') {
+        return { ...baseState, lastSpawnError: null };
+      }
+      return {
+        ...baseState,
+        lastSpawnError: {
+          message: outcome.details.message,
+          pid: outcome.details.pid,
+          exitCode: outcome.details.exitCode ?? null,
+          signal: outcome.details.signal ?? null,
+          at: Date.now(),
+        },
+      };
+    }).catch((error) => {
+      logger.debug('[HOST RUNNER] Failed to report spawn outcome', error);
+    });
+  });
+
+  const heartbeat = startRunnerHeartbeatAndVersionHandoff({
+    fileState,
+    startedWithCliMtimeMs,
+    startedWithArgv,
+    getLockHandle: () => runnerLockHandle,
+    setLockHandle: (handle) => { runnerLockHandle = handle; },
+    pruneStaleProcesses: () => processManager.pruneStaleProcesses(),
+    requestShutdown: (source) => options.onShutdownRequested?.(source),
+  });
+
+  console.log(`[Host] Embedded runner ready (machine=${machine.id}, controlPort=${controlPort})`);
+
+  let stopped = false;
+  return {
+    machineId: machine.id,
+    controlPort,
+    getWorkspaceRoots: () => currentWorkspaceRoots,
+    updateWorkspaceRoots: async (roots?: string[]) => {
+      currentWorkspaceRoots = resolveWorkspaceRoots(roots);
+      await apiMachine.updateWorkspaceRoots(currentWorkspaceRoots);
+      return currentWorkspaceRoots;
+    },
+    stop: async (source: ShutdownSource = 'os-signal') => {
+      if (stopped) return;
+      stopped = true;
+      heartbeat.stop();
+      try {
+        await apiMachine.updateRunnerState((state: RunnerState | null) => ({
+          ...state,
+          status: 'shutting-down',
+          shutdownRequestedAt: Date.now(),
+          shutdownSource: source,
+        }));
+      } catch {
+        // Best-effort offline state update on shutdown
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      apiMachine.shutdown();
+      await stopControlServer();
+      await cleanupRunnerState();
+      await releaseRunnerLock(runnerLockHandle);
+    },
+  };
 }

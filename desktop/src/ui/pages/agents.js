@@ -10,6 +10,23 @@ import {
 } from '../store.js';
 import { healthSummary } from '../logic.js';
 
+const EFFORT_LABELS = {
+    '': '跟随模型默认',
+    low: '轻度思考 (Low)',
+    medium: '均衡思考 (Medium)',
+    high: '深度思考 (High)',
+    xhigh: '极致思考 (Extra High)'
+};
+
+const MODE_LABELS = {
+    '': '自动默认',
+    default: '标准确认',
+    auto: '自动执行',
+    yolo: '全自动 (免确认)',
+    plan: '规划模式',
+    read_only: '只读模式'
+};
+
 export function syncAgentMenuState() {
     for (const menu of document.querySelectorAll('.popover-menu[data-agent-menu]')) {
         menu.classList.toggle('hidden', menu.dataset.agentMenu !== state.openAgentMenu);
@@ -25,9 +42,101 @@ export function syncHealthStripState() {
     $('health-strip-body').classList.toggle('hidden', !expanded);
 }
 
-export function syncCompatState() {
-    $('compat-toggle').setAttribute('aria-expanded', String(state.compatExpanded));
-    $('agent-compat-grid').classList.toggle('hidden', !state.compatExpanded);
+async function ensureAgentDefaultsAndCatalog(force = false) {
+    if (!force && state.agentDefaultsLoaded && state.capabilitiesCatalogLoaded) return;
+    try {
+        const [defaultsRes, catalogRes] = await Promise.all([
+            api['get-agent-defaults']?.().catch(() => null),
+            api['get-capabilities-catalog']?.(force).catch(() => null)
+        ]);
+        if (defaultsRes?.defaults) {
+            state.agentDefaults = defaultsRes.defaults;
+            state.agentDefaultsLoaded = true;
+        }
+        if (catalogRes?.agents) {
+            state.capabilitiesCatalog = catalogRes.agents;
+            state.capabilitiesCatalogLoaded = true;
+        }
+    } catch { /* ignore when service stopped */ }
+}
+
+function buildInlineDefaultsHtml(agentId) {
+    const defaults = state.agentDefaults?.[agentId] ?? {};
+    const catalog = state.capabilitiesCatalog?.[agentId]?.capabilities ?? null;
+    const models = Array.isArray(catalog?.models) ? catalog.models : [];
+    const currentModel = defaults.model || '';
+    const currentEffort = defaults.effort || '';
+    const currentMode = defaults.permissionMode || '';
+
+    const selectedModelMeta = models.find(m => m.id === currentModel);
+    const effortOptions = Array.isArray(selectedModelMeta?.effortLevels) && selectedModelMeta.effortLevels.length
+        ? selectedModelMeta.effortLevels
+        : (Array.isArray(catalog?.effortLevels) && catalog.effortLevels.length
+            ? catalog.effortLevels
+            : ['low', 'medium', 'high']);
+
+    const permissionModes = Array.isArray(catalog?.permissionModes) && catalog.permissionModes.length
+        ? catalog.permissionModes
+        : [
+            { id: 'default', label: '标准确认' },
+            { id: 'yolo', label: '全自动 (免确认)' }
+        ];
+
+    const modelChoices = [
+        `<option value="">跟随 CLI 默认</option>`,
+        ...models.map(m => {
+            const label = m.label || m.id;
+            const selected = m.id === currentModel ? ' selected' : '';
+            return `<option value="${escapeHtml(m.id)}"${selected}>${escapeHtml(label)}</option>`;
+        }),
+        ...(currentModel && !models.some(m => m.id === currentModel)
+            ? [`<option value="${escapeHtml(currentModel)}" selected>${escapeHtml(currentModel)}</option>`]
+            : [])
+    ].join('');
+
+    const effortChoices = [
+        `<option value="">${escapeHtml(EFFORT_LABELS[''])}</option>`,
+        ...effortOptions.map(ev => {
+            const id = typeof ev === 'string' ? ev : ev.id;
+            const label = (typeof ev === 'object' && ev?.label) ? ev.label : (EFFORT_LABELS[id] || id);
+            const selected = id === currentEffort ? ' selected' : '';
+            return `<option value="${escapeHtml(id)}"${selected}>${escapeHtml(label)}</option>`;
+        })
+    ].join('');
+
+    const modeChoices = [
+        `<option value="">${escapeHtml(MODE_LABELS[''])}</option>`,
+        ...permissionModes.map(pm => {
+            const id = typeof pm === 'string' ? pm : pm.id;
+            const label = MODE_LABELS[id] || (typeof pm === 'object' && pm?.label ? pm.label : id);
+            const selected = id === currentMode ? ' selected' : '';
+            return `<option value="${escapeHtml(id)}"${selected}>${escapeHtml(label)}</option>`;
+        })
+    ].join('');
+
+    return `
+        <div class="agent-defaults-grid" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:grid;gap:8px;">
+            <div style="font-size:12px;color:var(--text-muted);font-weight:500;">新建窗口默认配置（自动同步至手机端）</div>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+                <span>默认模型</span>
+                <select class="log-select" data-default-agent="${escapeHtml(agentId)}" data-default-field="model" style="max-width:190px;flex:1;">
+                    ${modelChoices}
+                </select>
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+                <span>思考程度</span>
+                <select class="log-select" data-default-agent="${escapeHtml(agentId)}" data-default-field="effort" style="max-width:190px;flex:1;">
+                    ${effortChoices}
+                </select>
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+                <span>权限模式</span>
+                <select class="log-select" data-default-agent="${escapeHtml(agentId)}" data-default-field="permissionMode" style="max-width:190px;flex:1;">
+                    ${modeChoices}
+                </select>
+            </label>
+        </div>
+    `;
 }
 
 export function renderAgentsPage() {
@@ -52,9 +161,14 @@ export function renderAgentsPage() {
 
     const primaryOrder = ['agy', 'codex', 'dsh'];
     const primaryAgents = state.agents
-        .filter(a => a.primary)
+        .filter(a => a.primary && primaryOrder.includes(a.id))
         .sort((a, b) => primaryOrder.indexOf(a.id) - primaryOrder.indexOf(b.id));
-    const compatAgents = state.agents.filter(a => !a.primary);
+
+    if (!state.agentDefaultsLoaded && state.snapshot?.phase === 'running') {
+        void ensureAgentDefaultsAndCatalog(false).then(() => {
+            if (state.page === 'agents') renderAgentsPage();
+        });
+    }
 
     setHtmlIfChanged($('agent-primary-grid'), primaryAgents.map(agent => {
         const wsCount = state.workspaces.filter(w => w.visible && (w.sources ?? []).includes(agent.id)).length;
@@ -89,21 +203,11 @@ export function renderAgentsPage() {
                     <div>已关联：${wsCount} 个目录 · ${sessCount} 个活跃/本地窗口</div>
                 </div>
                 <div class="agent-path-line" title="${escapeHtml(agent.executable || '')}">${escapeHtml(agent.executable || '点击右上角 ⋯ 手动选择程序')}</div>
+                ${buildInlineDefaultsHtml(agent.id)}
             </article>
         `;
     }).join(''));
     syncAgentMenuState();
-
-    syncCompatState();
-    setHtmlIfChanged($('agent-compat-grid'), compatAgents.map(agent => `
-        <div class="compat-item">
-            <div>
-                <div class="pref-title">${escapeHtml(agent.label)}</div>
-                <div class="tiny-note">${agent.found ? escapeHtml(agent.source || '已发现') : '未安装'}</div>
-            </div>
-            <button type="button" class="btn btn-secondary btn-xs" data-agent-config="${escapeHtml(agent.id)}">配置</button>
-        </div>
-    `).join(''));
 }
 
 export function openAgentModal(agentId) {
@@ -153,7 +257,7 @@ export async function saveAgentModal(refreshAll) {
     try {
         await api.apply({ ...state.snapshot.config, agents: nextAgents });
         closeAgentModal();
-        showToast('CLI 配置已保存并平滑热更新 Runner（Hub 不断连）。');
+        showToast('CLI 配置已保存并平滑热更新后台服务（连接不中断）。');
         await refreshAll();
     } catch (error) {
         showToast(error.message || '保存 CLI 配置失败', true);
@@ -178,16 +282,33 @@ export async function resetAgentAuto(agentId, refreshAll) {
 export function bindAgentsEvents({ refreshAll, refreshAgentsAndDiagnostics }) {
     $('agents-redetect-btn').addEventListener('click', async () => {
         await refreshAgentsAndDiagnostics({ force: true });
-        showToast('已重新探测本机 Agent CLI 环境');
+        await ensureAgentDefaultsAndCatalog(true);
+        renderAgentsPage();
+        showToast('已重新探测本机 Agent CLI 环境与模型目录');
     });
     $('health-strip-toggle').addEventListener('click', () => {
         const currentExpanded = $('health-strip-toggle').getAttribute('aria-expanded') === 'true';
         state.healthExpanded = !currentExpanded;
         syncHealthStripState();
     });
-    $('compat-toggle').addEventListener('click', () => {
-        state.compatExpanded = !state.compatExpanded;
-        syncCompatState();
+    $('agent-primary-grid').addEventListener('change', async (event) => {
+        const select = event.target?.closest?.('select[data-default-agent]');
+        if (!select) return;
+        const agentId = select.dataset.defaultAgent;
+        const field = select.dataset.defaultField;
+        if (!agentId || !field) return;
+        const value = select.value.trim() || null;
+        const prev = state.agentDefaults?.[agentId] ?? {};
+        const nextEntry = { ...prev, [field]: value };
+        try {
+            const res = await api['save-agent-defaults']({ defaults: { [agentId]: nextEntry } });
+            if (res?.defaults) state.agentDefaults = res.defaults;
+            renderAgentsPage();
+            showToast(`已保存 ${agentShortLabel(agentId)} 默认配置，手机端新建窗口将自动预填`);
+        } catch (error) {
+            showToast(error.message || '保存默认配置失败', true);
+            renderAgentsPage();
+        }
     });
     $('agent-modal-close').addEventListener('click', closeAgentModal);
     $('agent-modal-cancel').addEventListener('click', closeAgentModal);

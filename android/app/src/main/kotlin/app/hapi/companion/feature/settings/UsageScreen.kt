@@ -36,8 +36,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.protocol.wire.DshBillingSnapshot
 import app.hapi.protocol.wire.UsageSummaryBucket
 import app.hapi.protocol.wire.UsageSummaryResponse
+import java.util.Locale
 import kotlin.math.max
 
 /**
@@ -132,6 +134,23 @@ internal fun UsageSummaryContent(
     dailyBars: List<UsageMath.DailyBar>,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "已聚合电脑原生 + 手机端真实用量（直接读取 AGY / Codex / DSH 原生账本）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+
+        summary.dshBilling?.let { billing ->
+            DshBillingCard(billing = billing)
+        }
+
         UsageStatTiles(summary = summary)
 
         UsageSection(title = stringResource(R.string.settings_usage_daily_title)) {
@@ -157,6 +176,60 @@ internal fun UsageSummaryContent(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun DshBillingCard(billing: DshBillingSnapshot) {
+    val symbol = if (billing.currency.equals("USD", ignoreCase = true)) "$" else "¥"
+    val balanceText = billing.lastBalance?.let { "$symbol${String.format(Locale.US, "%.2f", it)}" } ?: "—"
+    val todayText = billing.todayUsage?.let { "$symbol${String.format(Locale.US, "%.2f", it)}" } ?: "—"
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "DSH 账户余额与今日花费",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "当前可用余额",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = balanceText,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "今日已花费",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = todayText,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            Text(
+                text = "DSH 累计输入 ${UsageMath.formatTokens(billing.totalInputTokens)} · 输出 ${UsageMath.formatTokens(billing.totalOutputTokens)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

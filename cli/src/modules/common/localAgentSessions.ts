@@ -1,8 +1,12 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { zstdDecompressSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { zstdDecompress } from 'node:zlib'
+
+const zstdDecompressAsync = promisify(zstdDecompress)
 import {
     AGENT_MESSAGE_PAYLOAD_TYPE,
     type LocalAgentImportedMessage,
@@ -59,11 +63,11 @@ function truncateText(value: string, maxLength: number): string {
     return clean.length > maxLength ? `${clean.slice(0, maxLength - 1)}…` : clean
 }
 
-function statFingerprint(paths: readonly string[]): string {
+async function statFingerprint(paths: readonly string[]): Promise<string> {
     const parts: string[] = []
     for (const file of paths) {
         try {
-            const st = statSync(file)
+            const st = await stat(file)
             parts.push(`${file}:${st.mtimeMs}:${st.size}`)
         } catch {
             parts.push(`${file}:missing`)
@@ -139,7 +143,7 @@ function classifyCodexOrigin(session: LocalCodexSessionSummary): LocalAgentSessi
     return 'local-cli'
 }
 
-function scanCodexLocalSessions(limit: number, codexHomeOverride?: string): LocalAgentSessionSummary[] {
+async function scanCodexLocalSessions(limit: number, codexHomeOverride?: string): Promise<LocalAgentSessionSummary[]> {
     const codexHome = codexHomeOverride?.trim() || process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
     const sessionsDir = join(codexHome, 'sessions')
     const indexFile = join(codexHome, 'session_index.jsonl')
@@ -148,12 +152,13 @@ function scanCodexLocalSessions(limit: number, codexHomeOverride?: string): Loca
     // Fingerprint top-level sessions dir, latest year/month/day subdirs, and session_index.jsonl
     const probePaths = [sessionsDir, indexFile]
     try {
-        for (const entry of readdirSync(sessionsDir, { withFileTypes: true }).slice(-4)) {
+        const entries = await readdir(sessionsDir, { withFileTypes: true })
+        for (const entry of entries.slice(-4)) {
             const p = join(sessionsDir, entry.name)
             probePaths.push(p)
         }
     } catch { /* ignore */ }
-    const fingerprint = `${limit}:${statFingerprint(probePaths)}`
+    const fingerprint = `${limit}:${await statFingerprint(probePaths)}`
     const cached = codexRootCache.get(codexHome)
     if (cached && cached.fingerprint === fingerprint) {
         return cached.value
@@ -257,7 +262,7 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
             const file = existsSync(transcriptPath) ? transcriptPath : dbPath
             let modifiedAt = parseIsoOrEpochMs(row.last_modified_time, 0)
             if (!modifiedAt && existsSync(file)) {
-                try { modifiedAt = statSync(file).mtimeMs } catch { modifiedAt = Date.now() }
+                try { modifiedAt = (await stat(file)).mtimeMs } catch { modifiedAt = Date.now() }
             }
 
             const rawTitle = asNonEmptyString(row.title)
@@ -297,7 +302,7 @@ function encodeDshProjectDir(cwd: string): string {
     return `--${normalized}--`
 }
 
-function findDshSessionFile(dshHome: string, sessionId: string, cwd: string | null): string | null {
+async function findDshSessionFile(dshHome: string, sessionId: string, cwd: string | null): Promise<string | null> {
     const sessionsRoot = join(dshHome, 'sessions')
     if (!existsSync(sessionsRoot)) return null
 
@@ -307,7 +312,7 @@ function findDshSessionFile(dshHome: string, sessionId: string, cwd: string | nu
     }
 
     try {
-        for (const projectEntry of readdirSync(sessionsRoot, { withFileTypes: true })) {
+        for (const projectEntry of await readdir(sessionsRoot, { withFileTypes: true })) {
             if (!projectEntry.isDirectory()) continue
             const candidate = join(sessionsRoot, projectEntry.name, sessionId, 'session.v4.jsonl.zstd')
             if (existsSync(candidate)) return candidate
@@ -318,9 +323,10 @@ function findDshSessionFile(dshHome: string, sessionId: string, cwd: string | nu
     return null
 }
 
-function peekDshSessionMeta(zstdFile: string): { title: string | null; lastUserMessage: string | null; isSubagent: boolean; hasUserMessage: boolean } {
+async function peekDshSessionMeta(zstdFile: string): Promise<{ title: string | null; lastUserMessage: string | null; isSubagent: boolean; hasUserMessage: boolean }> {
     try {
-        const decoded = Buffer.from(zstdDecompressSync(readFileSync(zstdFile))).toString('utf8')
+        const compressed = await readFile(zstdFile)
+        const decoded = Buffer.from(await zstdDecompressAsync(compressed)).toString('utf8')
         let title: string | null = null
         let lastUserMessage: string | null = null
         let isSubagent = false
@@ -353,14 +359,14 @@ function peekDshSessionMeta(zstdFile: string): { title: string | null; lastUserM
     }
 }
 
-function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: string): LocalAgentSessionSummary[] {
+async function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: string): Promise<LocalAgentSessionSummary[]> {
     const storagesDir = join(dshHome, 'storages')
     const sessionsRoot = join(dshHome, 'sessions')
     const workspaceFile = join(storagesDir, 'workspace.json')
     const projCacheFile = join(storagesDir, 'session_projcache.json')
     if (!existsSync(projCacheFile) && !existsSync(workspaceFile) && !existsSync(sessionsRoot)) return []
 
-    const fingerprint = `${limit}:${activeDshHome.toLowerCase()}:${statFingerprint([workspaceFile, projCacheFile, sessionsRoot])}`
+    const fingerprint = `${limit}:${activeDshHome.toLowerCase()}:${await statFingerprint([workspaceFile, projCacheFile, sessionsRoot])}`
     const cached = dshHomeCache.get(dshHome)
     if (cached && cached.fingerprint === fingerprint) {
         return cached.value
@@ -371,7 +377,7 @@ function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: string
     const cwdByEncodedDir = new Map<string, string>()
     if (existsSync(workspaceFile)) {
         try {
-            const ws = asRecord(JSON.parse(readFileSync(workspaceFile, 'utf8')))
+            const ws = asRecord(JSON.parse(await readFile(workspaceFile, 'utf8')))
             const globalObj = asRecord(ws?.global)
             if (Array.isArray(globalObj?.archivedSessionIds)) {
                 for (const id of globalObj.archivedSessionIds) {
@@ -400,7 +406,7 @@ function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: string
     const projCacheSessions = new Map<string, Record<string, unknown>>()
     if (existsSync(projCacheFile)) {
         try {
-            const cache = asRecord(JSON.parse(readFileSync(projCacheFile, 'utf8')))
+            const cache = asRecord(JSON.parse(await readFile(projCacheFile, 'utf8')))
             const tables = asRecord(cache?.tables)
             const sessions = asRecord(tables?.sessions)
             if (sessions) {
@@ -422,22 +428,22 @@ function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: string
     for (const [sessionId, entry] of projCacheSessions) {
         const cwd = asNonEmptyString(asRecord(entry.identity)?.cwd)
         if (!cwd) continue
-        const file = findDshSessionFile(dshHome, sessionId, cwd)
+        const file = await findDshSessionFile(dshHome, sessionId, cwd)
         if (file) candidates.set(sessionId, { cwd, file, fromGui: guiSessionCwds.has(sessionId) })
     }
     for (const [sessionId, wsPath] of guiSessionCwds) {
         if (candidates.has(sessionId)) continue
-        const file = findDshSessionFile(dshHome, sessionId, wsPath)
+        const file = await findDshSessionFile(dshHome, sessionId, wsPath)
         if (file) candidates.set(sessionId, { cwd: wsPath, file, fromGui: true })
     }
     if (existsSync(sessionsRoot)) {
         try {
-            for (const projEntry of readdirSync(sessionsRoot, { withFileTypes: true })) {
+            for (const projEntry of await readdir(sessionsRoot, { withFileTypes: true })) {
                 if (!projEntry.isDirectory()) continue
                 const mappedCwd = cwdByEncodedDir.get(projEntry.name.toLowerCase())
                 if (!mappedCwd) continue
                 const projPath = join(sessionsRoot, projEntry.name)
-                for (const sessEntry of readdirSync(projPath, { withFileTypes: true })) {
+                for (const sessEntry of await readdir(projPath, { withFileTypes: true })) {
                     if (!sessEntry.isDirectory() || candidates.has(sessEntry.name)) continue
                     const file = join(projPath, sessEntry.name, 'session.v4.jsonl.zstd')
                     if (existsSync(file)) {
@@ -463,7 +469,7 @@ function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: string
         let titleVal = asNonEmptyString(asRecord(rows?.title)?.val)
         let lastUserMessage: string | null = null
         if (!entry || !titleVal) {
-            const peek = peekDshSessionMeta(cand.file)
+            const peek = await peekDshSessionMeta(cand.file)
             if (peek.isSubagent || (!entry && !peek.hasUserMessage)) continue
             if (!titleVal && peek.title) titleVal = peek.title
             if (peek.lastUserMessage) lastUserMessage = truncateText(peek.lastUserMessage, 140)
@@ -472,7 +478,7 @@ function scanSingleDshHome(dshHome: string, limit: number, activeDshHome: string
         const createdAt = parseIsoOrEpochMs(identity?.createdAt, 0)
         const lastPromptAt = parseIsoOrEpochMs(listMeta?.lastPromptAt, 0)
         let fileMtime = 0
-        try { fileMtime = statSync(cand.file).mtimeMs } catch { /* ignore */ }
+        try { fileMtime = (await stat(cand.file)).mtimeMs } catch { /* ignore */ }
         const modifiedAt = Math.max(lastPromptAt, fileMtime, createdAt) || Date.now()
 
         summaries.push({
@@ -509,7 +515,7 @@ export async function listLocalAgentSessionSummaries(
     }
 
     if (flavors.has('codex')) {
-        for (const item of scanCodexLocalSessions(limit, options.codexHome)) {
+        for (const item of await scanCodexLocalSessions(limit, options.codexHome)) {
             upsert(item)
         }
     }
@@ -526,7 +532,7 @@ export async function listLocalAgentSessionSummaries(
         const homes = options.dshHomes ?? defaultDshHomes()
         const activeDshHome = options.activeDshHome ?? process.env.DSH_HOME?.trim() ?? join(homedir(), '.dsh')
         for (const dshHome of homes) {
-            for (const item of scanSingleDshHome(dshHome, limit, activeDshHome)) {
+            for (const item of await scanSingleDshHome(dshHome, limit, activeDshHome)) {
                 upsert(item)
             }
         }
@@ -535,11 +541,11 @@ export async function listLocalAgentSessionSummaries(
     return Array.from(deduped.values()).sort((a, b) => b.modifiedAt - a.modifiedAt)
 }
 
-function loadAgyTranscriptMessages(conversationId: string, transcriptPath: string): LocalAgentImportedMessage[] {
+async function loadAgyTranscriptMessages(conversationId: string, transcriptPath: string): Promise<LocalAgentImportedMessage[]> {
     if (!existsSync(transcriptPath)) return []
     let raw: string
     try {
-        raw = readFileSync(transcriptPath, 'utf8')
+        raw = await readFile(transcriptPath, 'utf8')
     } catch {
         return []
     }
@@ -615,6 +621,9 @@ function loadAgyTranscriptMessages(conversationId: string, transcriptPath: strin
         if (type === 'CONVERSATION_HISTORY' || type === 'CHECKPOINT') continue
 
         const pairedCall = pendingToolCalls.shift()
+        const truncatedFields = Array.isArray(entry.truncated_fields)
+            ? entry.truncated_fields.filter((f): f is string => typeof f === 'string')
+            : []
         messages.push({
             localId,
             createdAt,
@@ -628,7 +637,8 @@ function loadAgyTranscriptMessages(conversationId: string, transcriptPath: strin
                         content,
                         toolUseId: `${conversationId}:${stepIndex}`,
                         toolName: pairedCall?.name,
-                        input: pairedCall?.args
+                        input: pairedCall?.args,
+                        ...(truncatedFields.length > 0 ? { truncated: true, truncatedFields, stepIndex } : {})
                     }
                 },
                 meta: { sentFrom: 'cli' }
@@ -670,12 +680,12 @@ function parseDshJsonArg(raw: unknown): unknown {
     try { return JSON.parse(trimmed) } catch { return raw }
 }
 
-function loadDshTranscriptMessages(sessionId: string, zstdFile: string): LocalAgentImportedMessage[] {
+async function loadDshTranscriptMessages(sessionId: string, zstdFile: string): Promise<LocalAgentImportedMessage[]> {
     if (!existsSync(zstdFile)) return []
     let decoded: string
     try {
-        const compressed = readFileSync(zstdFile)
-        decoded = Buffer.from(zstdDecompressSync(compressed)).toString('utf8')
+        const compressed = await readFile(zstdFile)
+        decoded = Buffer.from(await zstdDecompressAsync(compressed)).toString('utf8')
     } catch {
         return []
     }
@@ -845,12 +855,12 @@ export async function loadLocalAgentSessionMessages(
     if (!summary) return null
 
     if (flavor === 'agy') {
-        const messages = loadAgyTranscriptMessages(id, summary.file)
+        const messages = await loadAgyTranscriptMessages(id, summary.file)
         return { session: summary, messages }
     }
 
     if (flavor === 'dsh') {
-        const messages = loadDshTranscriptMessages(id, summary.file)
+        const messages = await loadDshTranscriptMessages(id, summary.file)
         return { session: summary, messages }
     }
 

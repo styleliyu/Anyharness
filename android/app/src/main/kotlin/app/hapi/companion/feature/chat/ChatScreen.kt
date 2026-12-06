@@ -765,12 +765,7 @@ internal fun ChatScreen(
             initialName = task?.title ?: state.header.name ?: state.header.title,
             onConfirm = { name ->
                 renameDialogOpen = false
-                if (task == null || hub == null) viewModel.renameSession(name)
-                else scope.launch {
-                    try { hub.session.api.patchTask(task.taskId, task.revision, buildJsonObject { put("title", name) }) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { snackbarHostState.showSnackbar(failure.message ?: "任务重命名失败") }
-                }
+                viewModel.renameSession(name)
             },
             onDismiss = { renameDialogOpen = false },
         )
@@ -889,20 +884,13 @@ internal fun ChatScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProjectTaskSwitcher(hub: HubGraph, current: HarnessTask, onDismiss: () -> Unit, onOpen: (HarnessTask) -> Unit) {
-    var tasks by remember { mutableStateOf<List<HarnessTask>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val tasks = remember { emptyList<HarnessTask>() }
     var search by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(hub, current.projectId) {
-        try { tasks = hub.session.api.getProjectTasks(current.projectId, includeHistory = false).items }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message ?: "无法读取项目任务" }
-    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             item { OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("搜索同项目任务") }) }
-            if (tasks == null) item { Text(error ?: "正在读取项目任务…", Modifier.padding(8.dp)) }
-            val matches = tasks.orEmpty().filter { it.title.contains(search, ignoreCase = true) }
-            if (tasks != null && matches.isEmpty()) item { Text("没有匹配的任务", Modifier.padding(8.dp)) }
+            val matches = tasks.filter { it.title.contains(search, ignoreCase = true) }
+            if (matches.isEmpty()) item { Text("没有匹配的任务", Modifier.padding(8.dp)) }
             items(matches, key = { it.taskId }) { task ->
                 androidx.compose.material3.ListItem(
                     headlineContent = { Text(task.title, maxLines = 2) },

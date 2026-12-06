@@ -46,29 +46,6 @@ export type MachineHandlersDeps = {
 
 export function registerMachineHandlers(socket: CliSocketWithData, deps: MachineHandlersDeps): void {
     const { store, resolveMachineAccess, emitAccessError, onMachineAlive, onWebappEvent } = deps
-    socket.on('model-auth-state', raw => {
-        const parsed = HarnessAuthStateSchema.extend({ machineId: z.string().min(1) }).safeParse(raw)
-        if (!parsed.success || socket.handshake.auth.machineId !== parsed.data.machineId) return
-        const state = parsed.data
-        const access = resolveMachineAccess(state.machineId)
-        if (!access.ok) return
-        const namespace = access.value.namespace
-        const record = store.harness.authSession(namespace, state.authSessionId)
-        const connection = store.harness.connection(namespace, state.connectionId)
-        if (!record || record.connectionId !== state.connectionId || connection?.machineId !== state.machineId) return
-        const metadata = z.object({ operationId: z.string(), notifiedRevision: z.number().default(-1) }).passthrough().safeParse(record.metadata)
-        if (!metadata.success || state.revision <= metadata.data.notifiedRevision) return
-        store.harness.saveAuthSession(namespace, state.authSessionId, record.connectionId, record.ownerId,
-            { ...metadata.data, notifiedRevision: state.revision })
-        const operation = typeof metadata.data.revision === 'number' && metadata.data.revision >= state.revision
-            ? store.harness.operation(namespace, metadata.data.operationId)!
-            : store.harness.finishOperation(namespace, metadata.data.operationId,
-            state.state === 'completed' ? 'running' : state.state === 'cancelled' ? 'cancelled'
-                : state.state === 'expired' || state.state === 'failed' ? 'failed' : 'running',
-            { authSessionId: state.authSessionId, credentialsSaved: state.credentialsSaved })
-        onWebappEvent?.({ type: 'operation-updated', namespace, machineId: state.machineId,
-            resourceId: operation.operationId, revision: operation.revision, observedAt: Date.now() })
-    })
 
     socket.on('machine-alive', (data: MachineAlivePayload) => {
         if (!data || typeof data.machineId !== 'string' || typeof data.time !== 'number') {

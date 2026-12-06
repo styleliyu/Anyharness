@@ -172,7 +172,6 @@ internal fun NewSessionContent(
             onRecentPathPicked = onRecentPathPicked,
             onBrowseDirectory = onBrowseDirectory,
         )
-        SessionTypeSection(state, onSessionTypeChange, onWorktreeNameChange)
         AgentSection(state, onAgentSelected, onRetryAgentAvailability)
 
         state.modelOptions?.let { options ->

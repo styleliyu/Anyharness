@@ -60,6 +60,7 @@ data class SessionSearchResponse(
     val results: List<SessionSearchHit> = emptyList(),
     val total: Int = 0,
     val tookMs: Long = 0,
+    val scannedScope: String? = null,
 )
 
 /** `GET /api/sessions/:id`. */
@@ -343,5 +344,36 @@ data class UploadFileResponse(
 @Serializable
 data class DeleteUploadResponse(
     val success: Boolean,
+    val error: String? = null,
+)
+
+/** `GET /api/capabilities/catalog` — machine-level cached capabilities per flavor (v0.11.0). */
+@Serializable
+data class CapabilitiesCatalogResponse(
+    val catalog: Map<String, kotlinx.serialization.json.JsonObject> = emptyMap(),
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class AgentDefaultEntry(
+    val model: String? = null,
+    val effort: String? = null,
+    val permissionMode: String? = null,
+)
+
+/** `GET / PUT /api/agent-defaults` — per-flavor default model/effort/permission config (v0.11.0). */
+@Serializable
+data class AgentDefaultsResponse(
+    val defaults: Map<String, AgentDefaultEntry> = emptyMap(),
+    val ok: Boolean = true,
+)
+
+/** `GET /api/sessions/:id/messages/:messageId/full-output` — AGY on-demand truncated tool expansion. */
+@Serializable
+data class MessageFullOutputResponse(
+    val ok: Boolean = true,
+    val messageId: String = "",
+    val content: kotlinx.serialization.json.JsonElement? = null,
+    val fullOutput: String? = null,
     val error: String? = null,
 )

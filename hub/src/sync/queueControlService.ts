@@ -59,15 +59,6 @@ export class QueueControlService {
     }
 
     reconcile(sessionId: string): Promise<QueueControl | undefined> {
-        const session = this.store.sessions.getSession(sessionId)
-        const task = session ? this.store.harness.taskForSession(session.namespace, sessionId) : null
-        // Background consumption/reconnect reconciliation must not reopen an
-        // otherwise open queue between the task's prepare and cancel phases.
-        const bound = task ? this.store.harness.members(session!.namespace, task.taskId).find(member => member.sessionId === sessionId) : null
-        if (task?.control?.phase !== undefined && task.control.phase !== 'synced' && session?.queueControl?.phase === 'synced'
-            && (!bound?.runtimeId || session.queueControl.runtimeId === bound.runtimeId)) {
-            return this.running.get(sessionId) ?? Promise.resolve(session.queueControl)
-        }
         return this.running.get(sessionId) ?? this.run(sessionId, () => this.synchronize(sessionId))
     }
 

@@ -13,14 +13,21 @@ enum class SearchTimeWindow(val labelZh: String, val maxAgeMs: Long?) {
 }
 
 data class WorkbenchFilterState(
-    val flavor: String? = null,
+    val selectedFlavors: Set<String> = emptySet(),
     val onlyRunning: Boolean = false,
     val onlyPending: Boolean = false,
     val onlyUnread: Boolean = false,
     val timeWindow: SearchTimeWindow = SearchTimeWindow.ALL,
 ) {
     val hasActiveFilters: Boolean
-        get() = flavor != null || onlyRunning || onlyPending || onlyUnread || timeWindow != SearchTimeWindow.ALL
+        get() = selectedFlavors.isNotEmpty() || onlyRunning || onlyPending || onlyUnread || timeWindow != SearchTimeWindow.ALL
+
+    fun toggleFlavor(flavor: String?): WorkbenchFilterState {
+        if (flavor == null) return copy(selectedFlavors = emptySet())
+        val key = flavor.lowercase()
+        val next = if (key in selectedFlavors) selectedFlavors - key else selectedFlavors + key
+        return copy(selectedFlavors = next)
+    }
 }
 
 data class MergedSearchRow(
@@ -32,7 +39,7 @@ data class MergedSearchRow(
 )
 
 /**
- * Pure Kotlin search merger & archive/filter helper for Home Workbench (FR-1.1 / FR-1.3).
+ * Pure Kotlin search merger & archive/filter helper for Home Workbench (FR-1.1 / FR-1.3 / v0.11.0 FR-1.5).
  */
 object WorkbenchSearchMerger {
 
@@ -52,8 +59,11 @@ object WorkbenchSearchMerger {
         nowMs: Long = System.currentTimeMillis(),
     ): List<SessionSummary> {
         return sessions.filter { row ->
-            if (filter.flavor != null && !row.metadata?.flavor.equals(filter.flavor, ignoreCase = true)) {
-                return@filter false
+            if (filter.selectedFlavors.isNotEmpty()) {
+                val rowFlavor = row.metadata?.flavor?.lowercase()
+                if (rowFlavor == null || rowFlavor !in filter.selectedFlavors) {
+                    return@filter false
+                }
             }
             if (filter.onlyRunning && !(row.active && row.thinking)) {
                 return@filter false

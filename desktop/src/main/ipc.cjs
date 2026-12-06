@@ -354,6 +354,26 @@ function registerIpcHandlers({
         if (!AGENTS[id]) throw new Error('未知 Agent');
         return openExternalHttps(AGENTS[id].docs);
     });
+    handle('get-agent-defaults', async () => {
+        if (controller.phase !== 'running') return { offline: true, defaults: {} };
+        return controller.api('/api/agent-defaults');
+    });
+    handle('save-agent-defaults', async payload => {
+        if (controller.phase !== 'running') throw new Error('后台服务未运行，请先启动连接服务');
+        return controller.api('/api/agent-defaults', payload || {}, 'PUT');
+    });
+    handle('get-capabilities-catalog', async (refresh = false) => {
+        if (controller.phase !== 'running') return { offline: true, agents: {} };
+        return controller.api(`/api/capabilities/catalog${refresh ? '?refresh=true' : ''}`);
+    });
+    handle('get-storage-status', async () => {
+        if (controller.phase !== 'running') return { offline: true };
+        return controller.api('/api/storage/sqlite');
+    });
+    handle('purge-legacy-messages', async () => {
+        if (controller.phase !== 'running') throw new Error('后台服务未运行，请先启动连接服务');
+        return controller.api('/api/storage/purge-legacy-messages', {});
+    });
 }
 
 module.exports = { registerIpcHandlers };

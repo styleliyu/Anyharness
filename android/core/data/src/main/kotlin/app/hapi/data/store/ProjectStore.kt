@@ -72,14 +72,7 @@ class ProjectStore(private val api: HarnessApi, private val scope: CoroutineScop
                 projects += page.items
                 cursor = page.nextCursor
             } while (cursor != null)
-            var snapshot = mutable.value.snapshot.copy(projects = projects, syncedAt = System.currentTimeMillis())
-            selectedProjectId?.let { projectId ->
-                if (projects.any { it.projectId == projectId }) {
-                    val tasks = api.getProjectTasks(projectId, selectedArchived, includeHistory = false)
-                    snapshot = snapshot.copy(tasks = snapshot.tasks + (projectId to tasks.copy(
-                        sources = snapshot.tasks[projectId]?.sources ?: tasks.sources)))
-                }
-            }
+            val snapshot = mutable.value.snapshot.copy(projects = projects, syncedAt = System.currentTimeMillis())
             save(snapshot)
             mutable.value = ProjectState(snapshot = snapshot, offline = false)
         } catch (cancelled: CancellationException) {
@@ -90,39 +83,7 @@ class ProjectStore(private val api: HarnessApi, private val scope: CoroutineScop
         }
     }
 
-    suspend fun openProject(projectId: String, archived: Boolean = false) = mutex.withLock {
-        selectedProjectId = projectId
-        selectedArchived = archived
-        mutable.value = mutable.value.copy(loading = true, error = null)
-        try {
-            val tasks = api.getProjectTasks(projectId, archived)
-            val snapshot = mutable.value.snapshot.copy(tasks = mutable.value.snapshot.tasks + (projectId to tasks), syncedAt = System.currentTimeMillis())
-            save(snapshot)
-            mutable.value = ProjectState(snapshot = snapshot, offline = false)
-        } catch (cancelled: CancellationException) {
-            mutable.value = mutable.value.copy(loading = false)
-            throw cancelled
-        } catch (failure: Exception) {
-            mutable.value = mutable.value.copy(loading = false, error = failure.message ?: "任务读取失败")
-        }
-    }
-
     fun leaveProject() { selectedProjectId = null }
-
-    suspend fun refreshTaskStatus(projectId: String, archived: Boolean) = mutex.withLock {
-        if (selectedProjectId != projectId || selectedArchived != archived) return@withLock
-        val snapshot = mutable.value.snapshot
-        try {
-            val tasks = api.getProjectTasks(projectId, archived, includeHistory = false)
-            mutable.value = mutable.value.copy(offline = false, snapshot = snapshot.copy(
-                tasks = snapshot.tasks + (projectId to tasks.copy(sources = snapshot.tasks[projectId]?.sources ?: tasks.sources)),
-                syncedAt = System.currentTimeMillis()))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            mutable.value = mutable.value.copy(offline = true)
-        }
-    }
 
     fun invalidate() {
         refreshRequests.trySend(Unit)

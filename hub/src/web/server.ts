@@ -16,13 +16,11 @@ import { createMessagesRoutes } from './routes/messages'
 import { createPermissionsRoutes } from './routes/permissions'
 import { createMachinesRoutes } from './routes/machines'
 import { createHarnessRoutes } from './routes/harness'
-import { createModelConnectionsRoutes } from './routes/modelConnections'
 import { createStorageRoutes } from './routes/storage'
 import { createUsageRoutes } from './routes/usage'
 import { createActivityRoutes } from './routes/activity'
 import { createGitRoutes } from './routes/git'
 import { createCliRoutes } from './routes/cli'
-import { createDevicesRoutes } from './routes/devices'
 import { createAccessDeviceRoutes, createSelfAccessDeviceRoute } from './routes/accessDevices'
 import { createDiagnosticsRoutes } from './routes/diagnostics'
 import { createHubSettingsRoutes } from './routes/hubSettings'
@@ -119,18 +117,13 @@ export function createWebApp(options: {
     app.route('/api', createMessagesRoutes(options.getSyncEngine))
     app.route('/api', createPermissionsRoutes(options.getSyncEngine))
     app.route('/api', createMachinesRoutes(options.getSyncEngine, { dataDir: configuration.dataDir }))
-    app.route('/api', createHarnessRoutes(options.store, options.getSyncEngine, async (path, authorization, body) => app.request(path, {
-        method: body === undefined ? 'GET' : 'POST', headers: { Authorization: authorization, 'Content-Type': 'application/json' },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) })
-    })))
-    app.route('/api', createModelConnectionsRoutes(options.store, options.getSyncEngine))
-    app.route('/api', createStorageRoutes(configuration.dbPath))
+    app.route('/api', createHarnessRoutes(options.store, options.getSyncEngine))
+    app.route('/api', createStorageRoutes(configuration.dbPath, options.store))
     app.route('/api', createHubSettingsRoutes(configuration.dataDir))
     app.route('/api', createAgentDefaultsRoutes(configuration.dataDir))
-    app.route('/api', createUsageRoutes(options.store))
+    app.route('/api', createUsageRoutes())
     app.route('/api', createActivityRoutes(options.store))
     app.route('/api', createGitRoutes(options.getSyncEngine))
-    app.route('/api', createDevicesRoutes(options.store))
 
     app.get('/', (c) => {
         if (c.req.header('Accept')?.includes('application/json')) {
@@ -156,6 +149,15 @@ export function createWebApp(options: {
     return app
 }
 
+export type HostConfigHotReloadPayload = {
+    workspaceRoots?: string[]
+    envOverrides?: Record<string, string | null>
+}
+
+export type HostConfigHotReloadHandler = (
+    payload: HostConfigHotReloadPayload
+) => Promise<{ workspaceRoots?: string[]; machineId?: string | null }>
+
 /**
  * Dedicated local-only management Hono app (RL-5).
  * Bound strictly to 127.0.0.1 on HAPI_MANAGER_PORT; never proxied by tunnels.
@@ -166,6 +168,7 @@ export function createManagerApp(options: {
     jwtSecret: Uint8Array
     store: Store
     diagnostics?: DiagnosticsRegistry
+    onHotReloadConfig?: HostConfigHotReloadHandler
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const diagnostics = options.diagnostics ?? defaultDiagnosticsRegistry
@@ -173,6 +176,7 @@ export function createManagerApp(options: {
     app.get('/health', (c) => c.json({
         status: 'ok',
         role: 'manager',
+        hostMode: process.env.HAPI_HOST_MODE === 'unified' ? 'unified' : 'standalone',
         protocolVersion: PROTOCOL_VERSION
     }))
 
@@ -184,6 +188,34 @@ export function createManagerApp(options: {
         getSyncEngine: options.getSyncEngine,
         getSseManager: options.getSseManager
     }))
+    if (options.onHotReloadConfig) {
+        app.post('/api/host/reload-config', async (c) => {
+            const raw = await c.req.json().catch(() => ({})) as {
+                workspaceRoots?: unknown
+                envOverrides?: Record<string, unknown>
+            }
+            const workspaceRoots = Array.isArray(raw.workspaceRoots)
+                ? raw.workspaceRoots.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+                : undefined
+            const envOverrides: Record<string, string | null> | undefined =
+                raw.envOverrides && typeof raw.envOverrides === 'object'
+                    ? Object.fromEntries(
+                        Object.entries(raw.envOverrides).filter(
+                            ([, value]) => typeof value === 'string' || value === null
+                        ) as Array<[string, string | null]>
+                    )
+                    : undefined
+            try {
+                const result = await options.onHotReloadConfig!({ workspaceRoots, envOverrides })
+                return c.json({ ok: true, ...result })
+            } catch (error) {
+                return c.json({
+                    ok: false,
+                    error: error instanceof Error ? error.message : 'Failed to hot-reload host config'
+                }, 500)
+            }
+        })
+    }
 
     return app
 }
@@ -195,6 +227,7 @@ export function startManagerServer(options: {
     jwtSecret: Uint8Array
     store: Store
     diagnostics?: DiagnosticsRegistry
+    onHotReloadConfig?: HostConfigHotReloadHandler
 }): BunServer<unknown> {
     const app = createManagerApp(options)
     const server = Bun.serve({

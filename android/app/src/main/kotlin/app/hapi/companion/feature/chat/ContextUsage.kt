@@ -75,6 +75,12 @@ object ContextUsage {
     /** Codex default; matches the window reported by token-count events. */
     private const val DEFAULT_CODEX_CONTEXT_WINDOW_TOKENS = 258_400.0
 
+    /** Antigravity (AGY) default 1M context window fallback when wire omits contextWindow. */
+    private const val DEFAULT_AGY_CONTEXT_WINDOW_TOKENS = 1_000_000.0
+
+    /** DeepSeek Harness (DSH) default 128k context window fallback when wire omits contextWindow. */
+    private const val DEFAULT_DSH_CONTEXT_WINDOW_TOKENS = 131_072.0
+
     /** Conservative default for multi-provider sessions. */
     private const val DEFAULT_PI_CONTEXT_WINDOW_TOKENS = 200_000.0
 
@@ -151,6 +157,8 @@ object ContextUsage {
      */
     fun contextBudgetTokens(model: String?, flavor: String?): Double? = when (flavor) {
         "codex" -> usableWindow(DEFAULT_CODEX_CONTEXT_WINDOW_TOKENS)
+        "agy" -> usableWindow(DEFAULT_AGY_CONTEXT_WINDOW_TOKENS)
+        "dsh" -> usableWindow(DEFAULT_DSH_CONTEXT_WINDOW_TOKENS)
         "pi" -> usableWindow(DEFAULT_PI_CONTEXT_WINDOW_TOKENS)
         "cursor" -> model?.trim()
             ?.let(::parseCursorWireContextWindow)

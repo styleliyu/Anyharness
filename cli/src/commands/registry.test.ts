@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol'
 import { resolveCommand } from './registry'
 
+const ACTIVE_CLI_AGENTS = ['agy', 'codex', 'dsh'] as const
+const REMOVED_CLI_AGENTS = ['claude', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'] as const
+
 describe('command registry', () => {
-    it.each(CREATABLE_AGENT_FLAVORS)('dispatches %s explicitly with its arguments intact', (agent) => {
+    it.each(ACTIVE_CLI_AGENTS)('dispatches %s explicitly with its arguments intact', (agent) => {
         const commandArgs = ['--help', '-h', '--version', '--', 'claude', '--model', 'literal']
         const args = [agent, ...commandArgs]
         const resolved = resolveCommand(args)
 
         expect(resolved?.command.name).toBe(agent)
         expect(resolved?.context).toEqual({ args, subcommand: agent, commandArgs })
+    })
+
+    it.each(REMOVED_CLI_AGENTS)('no longer dispatches removed agent %s', (agent) => {
+        expect(resolveCommand([agent])).toBeNull()
     })
 
     it.each([[], ['unknown'], ['--yolo'], ['--resume'], ['a prompt']])(

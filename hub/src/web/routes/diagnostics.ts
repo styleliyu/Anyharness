@@ -33,8 +33,16 @@ export function createDiagnosticsRoutes(options: {
                 }))
             : []
 
+        const liveStreamBuffer = engine?.liveStreamBuffer?.getStats() ?? null
+        const nativeTranscriptReader = engine?.nativeTranscriptReader?.getStats() ?? null
+        const hostMode = process.env.HAPI_HOST_MODE === 'unified' ? 'unified-host' : 'standalone-hub'
+
         return c.json({
             ...options.diagnostics.snapshot(),
+            hostMode,
+            storageMode: 'native-first',
+            liveStreamBuffer,
+            nativeTranscriptReader,
             machines
         })
     })

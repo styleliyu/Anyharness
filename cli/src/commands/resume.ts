@@ -5,13 +5,7 @@ import { existsSync } from 'node:fs'
 import type { LocalResumeTarget, ResumableSession } from '@hapi/protocol'
 import type {
     AgyPermissionMode,
-    ClaudePermissionMode,
     CodexPermissionMode,
-    CursorPermissionMode,
-    GrokPermissionMode,
-    KimiPermissionMode,
-    CopilotPermissionMode,
-    OpencodePermissionMode
 } from '@hapi/protocol/types'
 import { ApiClient } from '@/api/api'
 import type { ReasoningEffort } from '@/codex/appServerTypes'
@@ -73,21 +67,6 @@ async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
         permissionMode: target.permissionMode
     }
 
-    if (target.flavor === 'claude') {
-        const { runClaude } = await import('@/claude/runClaude')
-        await runClaude({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as ClaudePermissionMode | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined
-        })
-        return
-    }
-
     if (target.flavor === 'codex') {
         const { runCodex } = await import('@/codex/runCodex')
         await runCodex({
@@ -121,49 +100,6 @@ async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
         return
     }
 
-    if (target.flavor === 'opencode') {
-        const { runOpencode } = await import('@/opencode/runOpencode')
-        await runOpencode({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as OpencodePermissionMode | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined
-        })
-        return
-    }
-
-    if (target.flavor === 'grok') {
-        const { runGrok } = await import('@/grok/runGrok')
-        await runGrok({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as GrokPermissionMode | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined
-        })
-        return
-    }
-
-    if (target.flavor === 'kimi') {
-        const { runKimi } = await import('@/kimi/runKimi')
-        await runKimi({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as KimiPermissionMode | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined
-        })
-        return
-    }
-
     if (target.flavor === 'agy') {
         const { runAgy } = await import('@/agy/runAgy')
         await runAgy({
@@ -179,47 +115,7 @@ async function dispatchLocalResume(target: LocalResumeTarget): Promise<void> {
         return
     }
 
-    if (target.flavor === 'copilot') {
-        const { runCopilot } = await import('@/copilot/runCopilot')
-        await runCopilot({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            permissionMode: base.permissionMode as CopilotPermissionMode | undefined,
-            startingMode: 'local',
-            model: target.model ?? undefined,
-            copilotAgentMode: target.copilotAgentMode
-        })
-        return
-    }
-
-    if (target.flavor === 'pi') {
-        const { runPi } = await import('@/pi/runPi')
-        await runPi({
-            existingSessionId: base.existingSessionId,
-            workingDirectory: base.workingDirectory,
-            resumeSessionId: base.resumeSessionId,
-            startedBy: base.startedBy,
-            // Pi runs as `pi --mode rpc` with piped stdio and no local TUI input
-            // path, so 'local' would advertise local-control that cannot be used
-            // and hide/reject remote-only controls until a web switch.
-            startingMode: 'remote',
-            model: target.model ?? undefined,
-            effort: target.effort ?? undefined,
-        })
-        return
-    }
-
-    const { runCursor } = await import('@/cursor/runCursor')
-    await runCursor({
-        existingSessionId: base.existingSessionId,
-        workingDirectory: base.workingDirectory,
-        resumeSessionId: base.resumeSessionId,
-        startedBy: base.startedBy,
-        permissionMode: base.permissionMode as CursorPermissionMode | undefined,
-        model: target.model ?? undefined
-    })
+    throw new Error(`Agent flavor "${target.flavor}" is no longer supported and cannot be resumed. Supported flavors: agy, codex, dsh.`)
 }
 
 async function resolveSessionId(api: ApiClient, machineId: string, args: string[]): Promise<string> {

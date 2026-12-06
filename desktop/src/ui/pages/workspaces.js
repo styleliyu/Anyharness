@@ -13,6 +13,46 @@ import {
 import { sessionDisplayStatus } from '../logic.js';
 
 const FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
+const FILTER_STORAGE_KEY = 'anyharness.desktop.selectedFlavors.v1';
+
+function loadSelectedFlavors() {
+    if (state.selectedFlavors instanceof Set) return state.selectedFlavors;
+    const restored = new Set();
+    try {
+        const raw = localStorage.getItem(FILTER_STORAGE_KEY);
+        if (raw) {
+            const arr = JSON.parse(raw);
+            if (Array.isArray(arr)) {
+                for (const item of arr) {
+                    const f = String(item || '').toLowerCase();
+                    if (FLAVOR_ORDER.includes(f)) restored.add(f);
+                }
+            }
+        }
+    } catch { /* ignore storage errors */ }
+    state.selectedFlavors = restored;
+    return restored;
+}
+
+function saveSelectedFlavors(selected) {
+    try {
+        localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify(Array.from(selected)));
+    } catch { /* ignore storage errors */ }
+}
+
+function renderFilterChips(selectedFlavors) {
+    const filterEl = $('ws-agent-filter');
+    if (!filterEl) return;
+    const allActive = selectedFlavors.size === 0;
+    const chips = [
+        `<button type="button" class="btn ${allActive ? 'btn-primary' : 'btn-secondary'} btn-xs" data-flavor-chip="all" aria-pressed="${allActive}">全部 Agent</button>`,
+        ...FLAVOR_ORDER.map(flavor => {
+            const active = selectedFlavors.has(flavor);
+            return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-secondary'} btn-xs" data-flavor-chip="${flavor}" aria-pressed="${active}">${escapeHtml(agentShortLabel(flavor))}</button>`;
+        })
+    ];
+    setHtmlIfChanged(filterEl, chips.join(''));
+}
 
 function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
     if (!matchedSessions.length) {
@@ -90,6 +130,10 @@ function resolveOwnerWorkspace(visibleWorkspaces, session) {
 }
 
 export function renderWorkspacesPage() {
+    const selectedFlavors = loadSelectedFlavors();
+    renderFilterChips(selectedFlavors);
+    const hasFilter = selectedFlavors.size > 0;
+
     const visible = state.workspaces.filter(w => w.visible);
     const hidden = state.workspaces.filter(w => w.hidden || !w.visible);
     const container = $('workspace-tree');
@@ -98,6 +142,8 @@ export function renderWorkspacesPage() {
     const sessionsByWsKey = new Map();
     const scratchSessions = [];
     for (const sess of state.sessions) {
+        const flavor = String(sess.flavor || '').toLowerCase();
+        if (hasFilter && !selectedFlavors.has(flavor)) continue;
         const owner = resolveOwnerWorkspace(visible, sess);
         if (!owner) {
             scratchSessions.push(sess);
@@ -107,11 +153,22 @@ export function renderWorkspacesPage() {
         }
     }
 
-    if (!visible.length && !scratchSessions.length) {
-        setHtmlIfChanged(container, '<div class="empty-block">暂未发现对手机开放的工作目录；可点击右上角「重新扫描目录与会话」或「手动补充目录」。</div>');
+    const filteredVisible = hasFilter
+        ? visible.filter(ws => {
+            const matchedSessions = sessionsByWsKey.get(ws.key) ?? [];
+            const wsSources = (ws.sources ?? []).map(s => String(s).toLowerCase());
+            return matchedSessions.length > 0 || wsSources.some(src => selectedFlavors.has(src));
+        })
+        : visible;
+
+    if (!filteredVisible.length && !scratchSessions.length) {
+        const msg = hasFilter
+            ? '当前筛选的 Agent 暂无匹配的工作目录或窗口，可点击「全部 Agent」恢复查看。'
+            : '暂未发现对手机开放的工作目录；可点击右上角「重新扫描」或「添加目录」。';
+        setHtmlIfChanged(container, `<div class="empty-block">${escapeHtml(msg)}</div>`);
     } else {
         const expandedWorkspaces = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
-        const cards = visible.map(ws => {
+        const cards = filteredVisible.map(ws => {
             const matchedSessions = sessionsByWsKey.get(ws.key) ?? [];
             const runningCount = matchedSessions.filter(s => s.active && s.thinking).length;
             const isWsExpanded = expandedWorkspaces.has(ws.key);
@@ -129,7 +186,9 @@ export function renderWorkspacesPage() {
                 ? renderSessionGroups(
                     ws.key,
                     matchedSessions,
-                    '该目录下暂无窗口；在手机或本机打开 Agent 后会自动归组至此。'
+                    hasFilter
+                        ? '该目录下暂无所选 Agent 的窗口。'
+                        : '该目录下暂无窗口；在手机或本机打开 Agent 后会自动归组至此。'
                 )
                 : '';
 
@@ -198,6 +257,20 @@ export function renderWorkspacesPage() {
 }
 
 export function bindWorkspacesEvents({ switchPage, refreshWorkspacesAndSessions }) {
+    $('ws-agent-filter')?.addEventListener('click', event => {
+        const btn = event.target?.closest?.('[data-flavor-chip]');
+        if (!btn) return;
+        const flavor = btn.dataset.flavorChip;
+        const selected = loadSelectedFlavors();
+        if (flavor === 'all') {
+            selected.clear();
+        } else if (FLAVOR_ORDER.includes(flavor)) {
+            if (selected.has(flavor)) selected.delete(flavor);
+            else selected.add(flavor);
+        }
+        saveSelectedFlavors(selected);
+        renderWorkspacesPage();
+    });
     $('goto-hidden-settings').addEventListener('click', () => switchPage('settings'));
     $('ws-rescan-btn').addEventListener('click', async () => {
         try {

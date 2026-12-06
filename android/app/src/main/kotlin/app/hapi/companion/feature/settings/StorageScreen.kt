@@ -1,7 +1,5 @@
 package app.hapi.companion.feature.settings
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,9 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,21 +19,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -45,10 +37,9 @@ import app.hapi.companion.R
 import app.hapi.protocol.wire.SqliteStorageUsageResponse
 
 /**
- * Owner-only sqlite storage dashboard (web
- * `web/src/routes/settings/storage.tsx` + `StorageUsagePie` twin): a Canvas
- * donut of db/wal/shm plus legend rows with byte formatting, total and path,
- * and an explicit refresh.
+ * Storage & cache dashboard (v0.11.0 native-first):
+ * - Removes upstream SQLite db/wal/shm pie chart
+ * - Surfaces phone preview cache policy + PC legacy history cache purge action
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +74,7 @@ fun StorageScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = stringResource(R.string.settings_storage_description),
+                text = "对话与用量均以电脑原生 Agent 文件为准；此页面仅管理控制面数据库与旧版冗余历史缓存。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -102,10 +93,16 @@ fun StorageScreen(
                 )
 
                 is StorageUiState.Data -> {
-                    StorageUsageCard(usage = current.usage)
-                    Button(
+                    PhonePreviewCacheCard()
+                    StorageUsageCard(
+                        usage = current.usage,
+                        isPurging = current.isPurging,
+                        purgeNotice = current.purgeNotice,
+                        onPurgeLegacy = viewModel::purgeLegacyMessages,
+                    )
+                    OutlinedButton(
                         onClick = viewModel::refresh,
-                        enabled = !current.isRefreshing,
+                        enabled = !current.isRefreshing && !current.isPurging,
                         modifier = Modifier.align(Alignment.End),
                     ) {
                         Text(
@@ -117,6 +114,34 @@ fun StorageScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PhonePreviewCacheCard() {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "手机本地预览缓存",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = "手机端仅保留最近打开会话的轻量窗口预览，用于断网回看与秒开；完整会话记录始终留在电脑原生目录中。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LabeledValueRow(
+                label = "存储模式",
+                value = "原生文件优先（Native-First）",
+            )
         }
     }
 }
@@ -158,10 +183,15 @@ internal fun DashboardError(
     }
 }
 
-/** Donut + legend + total/path rows for one sqlite usage snapshot. */
+/** PC control-plane storage + legacy redundant message cache purge card. */
 @Composable
-internal fun StorageUsageCard(usage: SqliteStorageUsageResponse, modifier: Modifier = Modifier) {
-    val slices = StorageMath.slices(usage)
+internal fun StorageUsageCard(
+    usage: SqliteStorageUsageResponse,
+    modifier: Modifier = Modifier,
+    isPurging: Boolean = false,
+    purgeNotice: String? = null,
+    onPurgeLegacy: (() -> Unit)? = null,
+) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -169,43 +199,48 @@ internal fun StorageUsageCard(usage: SqliteStorageUsageResponse, modifier: Modif
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = stringResource(R.string.settings_storage_chart_title),
+                text = "电脑控制面与旧版冗余历史缓存",
                 style = MaterialTheme.typography.titleSmall,
             )
-            if (slices.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.settings_storage_chart_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    StorageDonut(slices = slices, modifier = Modifier.size(180.dp))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        // Hero number: the one figure the chart exists for.
-                        Text(
-                            text = UsageMath.formatBytes(usage.totalBytes),
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_storage_total),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Column {
-                    slices.forEach { slice -> StorageLegendRow(slice) }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             LabeledValueRow(
-                label = stringResource(R.string.settings_storage_total),
+                label = "控制面数据库总占用",
                 value = UsageMath.formatBytes(usage.totalBytes),
             )
+            LabeledValueRow(
+                label = "旧版冗余历史消息",
+                value = "${usage.legacyMessageCount} 条",
+            )
+            Text(
+                text = "一键清理会移除旧版本复制进控制面数据库的历史对话，但严格保留所有待发送排队消息与 5 小时定时恢复任务。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (onPurgeLegacy != null) {
+                Button(
+                    onClick = onPurgeLegacy,
+                    enabled = !isPurging && usage.legacyMessageCount > 0L,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        when {
+                            isPurging -> "正在清理旧版冗余历史…"
+                            usage.legacyMessageCount > 0L -> "清理旧版冗余历史缓存（${usage.legacyMessageCount} 条）"
+                            else -> "旧版冗余历史已清空"
+                        },
+                    )
+                }
+            }
+            if (!purgeNotice.isNullOrBlank()) {
+                Text(
+                    text = purgeNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column {
                 Text(
-                    text = stringResource(R.string.settings_storage_path),
+                    text = "控制面数据文件",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -216,33 +251,6 @@ internal fun StorageUsageCard(usage: SqliteStorageUsageResponse, modifier: Modif
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun StorageLegendRow(slice: StorageMath.Slice) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .background(sliceColor(slice.key), RoundedCornerShape(3.dp)),
-        )
-        Text(
-            text = stringResource(sliceLabelRes(slice.key)),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(start = 10.dp),
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Text(
-            text = "${UsageMath.formatBytes(slice.bytes)} · ${StorageMath.formatPercent(slice.percent)}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -258,59 +266,3 @@ private fun LabeledValueRow(label: String, value: String) {
         Text(text = value, style = MaterialTheme.typography.bodyMedium)
     }
 }
-
-/**
- * Slice colors mirror the web formula (link / 55% link–hint mix / hint) in
- * Material tokens, so they track dynamic color and every theme mode. Fixed
- * per entity — a missing wal/shm file never repaints its neighbors — and the
- * legend rows carry identity, so color is never the only channel.
- */
-@Composable
-private fun sliceColor(key: StorageMath.SliceKey): Color = when (key) {
-    StorageMath.SliceKey.DATABASE -> MaterialTheme.colorScheme.primary
-    StorageMath.SliceKey.WAL -> lerp(
-        MaterialTheme.colorScheme.primary,
-        MaterialTheme.colorScheme.onSurfaceVariant,
-        0.45f,
-    )
-    StorageMath.SliceKey.SHM -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
-private fun sliceLabelRes(key: StorageMath.SliceKey): Int = when (key) {
-    StorageMath.SliceKey.DATABASE -> R.string.settings_storage_database
-    StorageMath.SliceKey.WAL -> R.string.settings_storage_wal
-    StorageMath.SliceKey.SHM -> R.string.settings_storage_shm
-}
-
-/**
- * The donut ring on a plain [Canvas]: stroke arcs per slice with a small
- * angular gap standing in for the 2px surface spacer whenever more than one
- * slice is drawn. Angles come precomputed from [StorageMath.slices].
- */
-@Composable
-internal fun StorageDonut(slices: List<StorageMath.Slice>, modifier: Modifier = Modifier) {
-    val colors = slices.map { sliceColor(it.key) }
-    Canvas(modifier = modifier) {
-        val thickness = 26.dp.toPx()
-        val inset = thickness / 2
-        val arcSize = Size(size.width - thickness, size.height - thickness)
-        val gapDegrees = if (slices.size > 1) 2f else 0f
-        slices.forEachIndexed { index, slice ->
-            val rawSweep = slice.endAngle - slice.startAngle
-            // Keep hairline slices visible: drop the gap before dropping the arc.
-            val gapped = rawSweep - gapDegrees > MIN_SWEEP_DEGREES
-            val sweep = if (gapped) rawSweep - gapDegrees else rawSweep.coerceAtLeast(MIN_SWEEP_DEGREES)
-            drawArc(
-                color = colors[index],
-                startAngle = if (gapped) slice.startAngle + gapDegrees / 2 else slice.startAngle,
-                sweepAngle = sweep,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = thickness),
-            )
-        }
-    }
-}
-
-private const val MIN_SWEEP_DEGREES = 0.5f

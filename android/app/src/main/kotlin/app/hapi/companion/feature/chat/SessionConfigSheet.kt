@@ -111,7 +111,7 @@ internal fun SessionConfigSheetContent(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (!config.active) {
-            Notice(stringResource(R.string.chat_config_offline_note))
+            Notice("当前会话已休眠：模型与思考强度已支持预选，下次发消息时自动生效。")
         } else if (config.controlledByUser) {
             Notice(stringResource(R.string.chat_config_terminal_note))
         }

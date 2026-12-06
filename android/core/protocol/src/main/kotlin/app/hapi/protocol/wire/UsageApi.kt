@@ -48,6 +48,16 @@ data class UsageSummaryTotals(
     val sessions: Long,
 )
 
+@Serializable
+data class DshBillingSnapshot(
+    val lastBalance: Double? = null,
+    val todayUsage: Double? = null,
+    val totalInputTokens: Long = 0L,
+    val totalOutputTokens: Long = 0L,
+    val currency: String = "CNY",
+    val updatedAt: Long? = null,
+)
+
 /**
  * `GET /api/usage/summary?range=7d|30d|all&timeZone=<IANA>`.
  *
@@ -63,9 +73,12 @@ data class UsageSummaryResponse(
     val byAgent: List<UsageSummaryBucket>,
     val byModel: List<UsageSummaryBucket>,
     val updatedAt: Long,
+    val sourceMode: String? = null,
+    val dshBilling: DshBillingSnapshot? = null,
+    val contextWindowByAgent: Map<String, Long>? = null,
 )
 
-/** `GET /api/storage/sqlite` — hub database file sizes in bytes. */
+/** `GET /api/storage/sqlite` — hub database file sizes & legacy message cache metrics. */
 @Serializable
 data class SqliteStorageUsageResponse(
     val path: String,
@@ -73,4 +86,16 @@ data class SqliteStorageUsageResponse(
     val walBytes: Long,
     val shmBytes: Long,
     val totalBytes: Long,
+    val legacyMessageCount: Long = 0L,
+    val storageMode: String? = null,
+)
+
+/** `POST /api/storage/purge-legacy-messages` — purges legacy cached history while preserving queues. */
+@Serializable
+data class PurgeLegacyMessagesResponse(
+    val ok: Boolean = true,
+    val deletedMessages: Long = 0L,
+    val remainingMessages: Long = 0L,
+    val freedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
 )

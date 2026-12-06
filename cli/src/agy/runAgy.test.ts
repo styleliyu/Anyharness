@@ -24,7 +24,7 @@ vi.mock('@/agent/runnerLifecycle', () => ({
     }),
     createModeChangeHandler: () => vi.fn(),
 }))
-vi.mock('@/claude/registerKillSessionHandler', () => ({ registerKillSessionHandler: vi.fn() }))
+vi.mock('@/agent/registerKillSessionHandler', () => ({ registerKillSessionHandler: vi.fn() }))
 vi.mock('@/agent/localHandoff', () => ({ registerLocalHandoffHandler: vi.fn() }))
 
 import { runAgy } from './runAgy'

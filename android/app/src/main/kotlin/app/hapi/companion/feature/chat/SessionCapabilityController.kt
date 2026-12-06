@@ -153,15 +153,7 @@ internal class SessionCapabilityController(
             } ?: false)
 
     suspend fun refreshTaskControl() {
-        val taskId = currentDetail()?.metadata?.harnessTask?.taskId ?: return
-        val endpoint = api as? HarnessApi ?: return
-        try {
-            taskControlState.value = endpoint.getHarnessTaskControl(taskId).control
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Preserve the last confirmed state during reconnect.
-        }
+        // Multi-member Pi task control removed in v0.11.0.
     }
 
     fun setPermissionMode(mode: PermissionMode) {
@@ -211,25 +203,7 @@ internal class SessionCapabilityController(
     }
 
     fun confirmActualConfiguration() {
-        val endpoint = api as? HarnessApi ?: return
-        val detail = currentDetail() ?: return
-        val identity = detail.metadata?.harnessTask ?: return
-        val observation = detail.metadata?.runtimeConfiguration ?: return
-        runConfigChange(optimistic = { it }, call = {
-            val key = "config-confirm"
-            val saved = drafts?.loadState(sessionId, key)?.takeIf { it.isNotBlank() }
-            val body = saved?.let { HapiJson.parseToJsonElement(it).jsonObject } ?: buildJsonObject {
-                put("operationId", UUID.randomUUID().toString())
-                put("runtimeId", identity.runtimeId)
-                put("observedAt", observation.observedAt)
-                put("action", if (observation.status == "unknown") "observe" else "accept")
-            }
-            drafts?.saveState(sessionId, key, body.toString())
-            val result = endpoint.confirmPiConfiguration(sessionId, body)
-            if (result.operation.state in listOf("succeeded", "failed")) drafts?.saveState(sessionId, key, "")
-            if (result.operation.state == "failed") error("实际配置已变化，请重新读取后确认")
-            if (result.operation.state != "succeeded") error("实际设置确认结果待核对，请保留草稿并查询原操作")
-        })
+        // Multi-member Pi configuration confirmation removed in v0.11.0.
     }
 
     fun setExecutionMode(mode: String) {
@@ -287,10 +261,6 @@ internal class SessionCapabilityController(
 
     fun loadModelOptions(forceRefresh: Boolean = false) {
         val flavor = currentFlavor()
-        if (flavor == "pi" && api is HarnessApi) {
-            refreshPiCatalog(api)
-            return
-        }
         if (!profileOf(flavor).fetchesRemoteModels) return
         if (!forceRefresh && (remoteModels.value is RemoteModelCatalogState.Loading ||
             remoteModels.value is RemoteModelCatalogState.Loaded)
@@ -336,22 +306,6 @@ internal class SessionCapabilityController(
             isDefault = isDefault,
             supportedReasoningEfforts = effortLevels,
         )
-
-    private fun refreshPiCatalog(endpoint: HarnessApi) {
-        if (!configOpPending.compareAndSet(expect = false, update = true)) return
-        scope.launch {
-            try {
-                endpoint.refreshPiCatalog(sessionId)
-                sessionStore.loadSessionDetail(sessionId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                emitEvent(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(failure.message)))
-            } finally {
-                configOpPending.value = false
-            }
-        }
-    }
 
     private suspend fun fetchRemoteModelCatalog(flavor: String?): CodexModelsResponse {
         if (flavor == "dsh" && api is AgentControlApi) {
@@ -451,18 +405,19 @@ internal class SessionCapabilityController(
                         modelOptions = models.models.map { row ->
                             CatalogOption(
                                 value = row.id,
-                                label = row.displayName + if (row.isDefault) " · default" else "",
+                                label = row.displayName,
                             )
                         }
                         val selected = models.models.firstOrNull { it.id == model }
                             ?: models.models.firstOrNull { it.isDefault }
-                        val efforts = selected?.supportedReasoningEfforts
+                        val rawEfforts = selected?.supportedReasoningEfforts
                             ?.takeIf { it.isNotEmpty() }
-                            ?: loadedCatalog?.effortLevels.orEmpty()
-                        if (efforts.isNotEmpty()) {
+                            ?: loadedCatalog?.effortLevels?.takeIf { it.isNotEmpty() }
+                            ?: if (flavor == "agy") listOf("low", "medium", "high", "xhigh") else emptyList()
+                        if (rawEfforts.isNotEmpty()) {
                             effort = if (profile.usesReasoningEffort) detail?.modelReasoningEffort else (detail?.effort ?: loadedCatalog?.currentEffort)
-                            effortOptions = listOf(CatalogOption(null, "Default")) + efforts.map { level ->
-                                CatalogOption(level, level.replaceFirstChar { it.uppercaseChar() })
+                            effortOptions = listOf(CatalogOption(null, "默认")) + rawEfforts.map { level ->
+                                CatalogOption(level, localizeEffortLabel(level))
                             }
                         }
                     }
@@ -481,21 +436,21 @@ internal class SessionCapabilityController(
             effortOptions = detail?.metadata?.dshEffortOptions?.takeIf { it.isNotEmpty() }?.map {
                 CatalogOption(it.value.ifEmpty { null }, it.name ?: it.value.ifEmpty { "提供方默认" })
             } ?: loadedCatalog?.effortLevels?.takeIf { it.isNotEmpty() }?.map {
-                CatalogOption(it, it.replaceFirstChar { c -> c.uppercaseChar() })
+                CatalogOption(it, localizeEffortLabel(it))
             }
         }
 
         val executionModes = loadedCatalog?.executionModes
-            ?.map { CatalogOption(it.id, it.label) }
+            ?.map { CatalogOption(it.id, localizeExecutionModeLabel(it.id, it.label)) }
             ?: when (flavor) {
                 "agy" -> listOf(
-                    CatalogOption("accept-edits", "Accept Edits"),
-                    CatalogOption("auto", "Auto"),
-                    CatalogOption("plan", "Plan"),
+                    CatalogOption("accept-edits", "自动应用编辑"),
+                    CatalogOption("auto", "全自动"),
+                    CatalogOption("plan", "规划模式"),
                 )
                 "codex" -> listOf(
-                    CatalogOption("default", "Default"),
-                    CatalogOption("plan", "Plan"),
+                    CatalogOption("default", "默认模式"),
+                    CatalogOption("plan", "规划模式"),
                 )
                 else -> emptyList()
             }
@@ -523,7 +478,7 @@ internal class SessionCapabilityController(
             catalogRefreshPending = detail?.metadata?.piCatalogRefreshPending == true,
             taskControlPhase = taskControlState.value?.phase,
             changeDisabled = configOpPending.value ||
-                (profile.defersOptimisticConfig && (detail?.active != true || detail.thinking)),
+                (profile.defersOptimisticConfig && detail?.thinking == true),
             executionMode = executionMode,
             executionModes = executionModes,
             sandboxSupported = sandboxSupported,
@@ -532,5 +487,23 @@ internal class SessionCapabilityController(
             extensions = loadedCatalog?.extensions,
             deviceAuthPrompt = deviceAuth,
         )
+    }
+
+    private fun localizeEffortLabel(level: String): String = when (level.lowercase()) {
+        "off", "none" -> "关闭"
+        "minimal" -> "极低"
+        "low" -> "低"
+        "medium" -> "中"
+        "high" -> "高"
+        "xhigh", "max" -> "极高"
+        else -> level.replaceFirstChar { it.uppercaseChar() }
+    }
+
+    private fun localizeExecutionModeLabel(id: String, fallback: String): String = when (id.lowercase()) {
+        "accept-edits", "acceptedits" -> "自动应用编辑"
+        "auto" -> "全自动"
+        "plan" -> "规划模式"
+        "default" -> "默认模式"
+        else -> fallback
     }
 }

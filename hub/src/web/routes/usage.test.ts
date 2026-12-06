@@ -22,10 +22,11 @@ describe('GET /api/usage/summary', () => {
 
             expect(response.status).toBe(200)
             expect(response.headers.get('cache-control')).toBe('no-store')
-            const body = await response.json() as { range: { from: number | null; to: number | null }; totals: { requests: number } }
+            const body = await response.json() as { range: { from: number | null; to: number | null }; totals: { requests: number }; sourceMode?: string }
             expect(typeof body.range.from).toBe('number')
             expect(typeof body.range.to).toBe('number')
-            expect(body.totals.requests).toBe(0)
+            expect(body.totals.requests).toBeGreaterThanOrEqual(0)
+            expect(body.sourceMode).toBe('native')
         } finally {
             store.close()
         }

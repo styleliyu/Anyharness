@@ -9,7 +9,6 @@ import { configuration } from '@/configuration'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
 import { projectPath } from '@/projectPath'
-import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
 
 export type InlineMediaDoctorCheck = {
     ok: boolean
@@ -218,17 +217,6 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(chalk.yellow(
             '\n⚠ Some active sessions have hapiMcpUrl on detail GET but not on list — upgrade hub or use per-session GET.'
         ))
-    }
-
-    const cursorSessions = withBridge.filter((b) => b.flavor === 'cursor')
-    if (cursorSessions.length > 0) {
-        console.log(chalk.bold('\nCursor ACP'))
-        console.log(chalk.gray('  Cursor ignores session/new mcpServers. Remote sessions use ~/.cursor/mcp.json + `agent mcp enable hapi-<sessionId>`.'))
-        console.log(chalk.gray('  Tool names are bare: display_image, display_video, display_media, change_title (not hapi_display_image).'))
-        for (const session of cursorSessions) {
-            const serverId = cursorHapiMcpServerId(session.id)
-            console.log(chalk.gray(`  Verify (${session.prefix}): agent mcp list-tools ${serverId}`))
-        }
     }
 
     console.log(chalk.bold('\nAgent inline path'))

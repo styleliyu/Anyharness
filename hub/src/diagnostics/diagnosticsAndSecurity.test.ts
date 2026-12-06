@@ -296,4 +296,55 @@ describe('DiagnosticsRegistry & RL-5 Manager isolation', () => {
 
         sse.stop()
     })
+
+    it('Manager app exposes POST /api/host/reload-config strictly on loopback manager port (v0.11.0 Stage 2)', async () => {
+        const store = new Store(':memory:')
+        const sse = new SSEManager(30_000)
+        const prevMgrToken = process.env.HAPI_MANAGER_TOKEN
+        const mgrToken = 'stage2-host-reload-token-1234567890abcdef'
+        process.env.HAPI_MANAGER_TOKEN = mgrToken
+        const receivedPayloads: Array<{ workspaceRoots?: string[]; envOverrides?: Record<string, string | null> }> = []
+        try {
+            const managerApp = createManagerApp({
+                getSyncEngine: () => null,
+                getSseManager: () => sse,
+                jwtSecret: SECRET,
+                store,
+                onHotReloadConfig: async (payload) => {
+                    receivedPayloads.push(payload)
+                    return { workspaceRoots: payload.workspaceRoots ?? [], machineId: 'm-unified' }
+                }
+            })
+            const authRes = await managerApp.request('http://127.0.0.1:41000/api/manager/auth', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ managerToken: mgrToken })
+            })
+            expect(authRes.status).toBe(200)
+            const { token } = await authRes.json() as { token: string }
+
+            const reloadRes = await managerApp.request('http://127.0.0.1:41000/api/host/reload-config', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    workspaceRoots: ['D:\\AIdeas\\AnyHarness'],
+                    envOverrides: { HAPI_AGY_PATH: 'C:\\bin\\agy.cmd' }
+                })
+            })
+            expect(reloadRes.status).toBe(200)
+            const body = await reloadRes.json() as { ok: boolean; machineId: string; workspaceRoots: string[] }
+            expect(body.ok).toBe(true)
+            expect(body.machineId).toBe('m-unified')
+            expect(body.workspaceRoots).toEqual(['D:\\AIdeas\\AnyHarness'])
+            expect(receivedPayloads).toHaveLength(1)
+        } finally {
+            if (prevMgrToken === undefined) delete process.env.HAPI_MANAGER_TOKEN
+            else process.env.HAPI_MANAGER_TOKEN = prevMgrToken
+            sse.stop()
+            store.close()
+        }
+    })
 })

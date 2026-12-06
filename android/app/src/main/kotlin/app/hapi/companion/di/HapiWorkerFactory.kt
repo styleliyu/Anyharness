@@ -5,7 +5,6 @@ import androidx.work.ListenableWorker
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import app.hapi.companion.fcm.PermissionActionWorker
-import app.hapi.companion.fcm.RegisterDeviceWorker
 import app.hapi.companion.fcm.SendMessageWorker
 
 /**
@@ -33,8 +32,6 @@ class HapiWorkerFactory(private val appGraph: () -> AppGraph) : WorkerFactory() 
             SendMessageWorker(appContext, workerParameters, appGraph())
         app.hapi.companion.fcm.QueueControlWorker::class.java.name ->
             app.hapi.companion.fcm.QueueControlWorker(appContext, workerParameters, appGraph())
-        RegisterDeviceWorker::class.java.name ->
-            RegisterDeviceWorker(appContext, workerParameters, appGraph())
         else -> null // unknown class: let WorkManager's default factory try
     }
 }

@@ -1,6 +1,6 @@
 {
     "name": "anyharness-desktop",
-    "version": "0.10.0",
+    "version": "0.11.0",
     "private": true,
     "description": "AnyHarness desktop workbench and companion service manager",
     "author": "AnyHarness contributors",

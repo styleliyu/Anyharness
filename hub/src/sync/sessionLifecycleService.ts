@@ -7,13 +7,10 @@ import {
     type ResumableSession,
     type SessionEndReason
 } from '@hapi/protocol'
-import type { CursorMigrateOutcome, CursorMigrateToAcpRequest } from '@hapi/protocol/apiTypes'
 import type { AgentFlavor, Session } from '@hapi/protocol/types'
 import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Store } from '../store'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
-import { HarnessStoreError } from '../store/harnessStore'
-import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import type { Machine } from './machineCache'
 import type { MessageService } from './messageService'
@@ -57,13 +54,10 @@ export interface SessionLifecycleHost {
         namespace: string,
         opts?: { strictMachineId?: boolean }
     ) => Machine | null
-    buildMigratorForRequest: (request: CursorMigrateToAcpRequest) => CursorLegacyMigrator
     archivedForkPending: (sessionId: string, namespace?: string) => boolean
     isOpenCodeClearSource: (session: Session) => boolean
     recoverInactiveReservedClear: (session: Session, namespace: string) => Promise<boolean>
     hydrateLocalSessionMessagesIfNeeded: (sessionId: string, namespace: string) => Promise<void>
-    inspectHarnessRestore: (namespace: string, operationId: string) => Promise<{ operationId: string; state: string }>
-    restoreHarnessTask: (namespace: string, taskId: string, operationId: string, expectedRevision: number) => Promise<{ operationId: string; state: string }>
     emitCliSessionMetadataUpdate: (sessionId: string) => void
     releaseSessionEnumerations: (sessionId: string) => void
     handleSessionEnd: (payload: { sid: string; time: number; reason?: SessionEndReason }) => void
@@ -441,56 +435,6 @@ export class SessionLifecycleService {
         return { result: 'version-mismatch' }
     }
 
-    async migrateLegacyCursorSession(
-        sessionId: string,
-        namespace: string,
-        request: CursorMigrateToAcpRequest
-    ): Promise<CursorMigrateOutcome> {
-        const session = this.host.sessionCache.getSessionByNamespace(sessionId, namespace)
-            ?? this.host.sessionCache.refreshSession(sessionId)
-        if (!session) {
-            return { ok: false, sessionId, reason: 'internal_error', message: 'session not found in namespace', durationMs: 0 }
-        }
-        return this.host.buildMigratorForRequest(request).migrateOne(session, {
-            keepSource: request.keepSource,
-            forceArchiveRunning: request.forceArchiveRunning,
-            skipVerify: request.skipVerify
-        })
-    }
-
-    buildMigratorForRequest(_request?: CursorMigrateToAcpRequest): CursorLegacyMigrator {
-        const migratorOpts: CursorLegacyMigratorOptions = {}
-        return new CursorLegacyMigrator(migratorOpts, {
-            archiveSession: async (sessionId) => { await this.archiveSession(sessionId) },
-            getCurrentSession: (sessionId, namespace) => {
-                const s = this.host.sessionCache.getSessionByNamespace(sessionId, namespace)
-                if (!s) return null
-                return {
-                    active: s.active === true,
-                    lifecycleState: typeof s.metadata?.lifecycleState === 'string' ? s.metadata.lifecycleState : undefined,
-                    cursorSessionProtocol: typeof s.metadata?.cursorSessionProtocol === 'string' ? s.metadata.cursorSessionProtocol : undefined
-                }
-            },
-            updateSessionAfterMigrate: (sessionId, namespace, lastUsedModel) => {
-                const result = this.flipCursorSessionProtocolToAcp(sessionId, namespace, lastUsedModel)
-                if (result.result === 'success') return { ok: true }
-                if (result.result === 'session-active') return { ok: false, reason: 'session_active' as const }
-                return { ok: false, reason: 'version_mismatch_or_missing' as const }
-            },
-            getHapiMessageCount: (sessionId) => {
-                try {
-                    return this.host.store.messages.countMessages(sessionId)
-                } catch (err) {
-                    console.warn('[auto-migrate] countMessages threw; size sanity skipped', {
-                        sessionId,
-                        err: err instanceof Error ? err.message : String(err)
-                    })
-                    return 0
-                }
-            }
-        })
-    }
-
     private updateCursorMigrationState(
         sessionId: string,
         namespace: string,
@@ -522,37 +466,7 @@ export class SessionLifecycleService {
         return false
     }
 
-    async maybeAutoMigrateLegacyCursorSession(session: Session, namespace: string): Promise<Session> {
-        const md = session.metadata
-        const flagRaw = process.env.HAPI_CURSOR_LEGACY_AUTO_MIGRATE?.trim().toLowerCase() ?? ''
-        if (['0', 'false', 'no', 'off'].includes(flagRaw)) return session
-        if (!md || md.flavor !== 'cursor' || md.cursorSessionProtocol === 'acp') return session
-        if (typeof md.cursorSessionId !== 'string' || md.cursorSessionId.length === 0) return session
-
-        const flagSet = this.updateCursorMigrationState(session.id, namespace, 'in_progress')
-        let bannerCleanupNeeded = flagSet
-        try {
-            const outcome = await this.host.buildMigratorForRequest({}).migrateOne(session, { forceArchiveRunning: true })
-            if (outcome.ok) {
-                bannerCleanupNeeded = false
-                return this.host.sessionCache.getSessionByNamespace(session.id, namespace) ?? session
-            }
-            if (outcome.reason === 'ambiguous_legacy_store' || outcome.reason === 'size_mismatch') {
-                if (this.updateCursorMigrationState(session.id, namespace, 'ambiguous')) {
-                    bannerCleanupNeeded = false
-                }
-                return session
-            }
-        } catch (err) {
-            console.warn('[auto-migrate] unexpected error; falling back to legacy launcher', {
-                sessionId: session.id,
-                err: err instanceof Error ? err.message : String(err)
-            })
-        } finally {
-            if (bannerCleanupNeeded) {
-                this.updateCursorMigrationState(session.id, namespace, undefined)
-            }
-        }
+    async maybeAutoMigrateLegacyCursorSession(session: Session, _namespace: string): Promise<Session> {
         return session
     }
 
@@ -665,40 +579,7 @@ export class SessionLifecycleService {
 
     // --------------------------------------------------- resume / reopen / handoff
 
-    private async resumeManagedHarnessSession(sessionId: string, namespace: string): Promise<ResumeSessionResult | undefined> {
-        const task = this.host.store.harness.taskForSession(namespace, sessionId)
-        const session = this.host.getSessionByNamespace(sessionId, namespace)
-        if (!task?.creationOperationId || !session?.metadata?.harnessTask) return undefined
-        if (session.active && session.metadata.harnessTask.ready && task.control?.phase !== 'unknown'
-            && this.host.queueControlService.isReady(sessionId)) {
-            return { type: 'success', sessionId }
-        }
-        try {
-            const previous = task.restoreOperationId ? this.host.store.harness.operation(namespace, task.restoreOperationId) : null
-            let operation = previous && ['running', 'waiting_confirmation'].includes(previous.state)
-                ? await this.host.inspectHarnessRestore(namespace, previous.operationId)
-                : await this.host.restoreHarnessTask(namespace, task.taskId, randomUUID(), task.revision)
-            for (let attempt = 0; attempt < 20 && operation.state !== 'succeeded'; attempt++) {
-                await new Promise((resolve) => setTimeout(resolve, 500))
-                operation = await this.host.inspectHarnessRestore(namespace, operation.operationId)
-            }
-            return operation.state === 'succeeded'
-                ? { type: 'success', sessionId }
-                : { type: 'error', code: 'resume_failed', message: '原任务恢复结果待确认；再次点击核对原操作，旧队列不会自动执行' }
-        } catch (error) {
-            return {
-                type: 'error',
-                code: 'resume_failed',
-                message: error instanceof HarnessStoreError && error.code === 'execution_busy'
-                    ? '原成员仍在执行或已有恢复操作，请先核对原任务'
-                    : '无法确认原运行或原生历史，原任务和队列已保留'
-            }
-        }
-    }
-
     async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
-        const managed = await this.resumeManagedHarnessSession(sessionId, namespace)
-        if (managed) return managed
         if (this.host.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -1116,12 +997,6 @@ export class SessionLifecycleService {
     }
 
     async reopenSession(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
-        const managed = await this.resumeManagedHarnessSession(sessionId, namespace)
-        if (managed) {
-            return managed.type === 'success'
-                ? { type: 'success', sessionId: managed.sessionId, resumed: true }
-                : { type: 'error', message: managed.message, code: 'resume_failed' }
-        }
         if (this.host.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }

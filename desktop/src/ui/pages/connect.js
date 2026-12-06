@@ -55,20 +55,29 @@ export function renderConnectPage(refreshPairing) {
     if (!snap) return;
 
     const hubOk = Boolean(ready?.hub);
-    $('metric-hub-dot').className = `status-dot ${hubOk ? 'ok' : snap.phase === 'starting' ? 'warn' : 'error'}`;
-    $('metric-hub-val').textContent = hubOk ? '在线常驻' : snap.phase === 'starting' ? '启动中' : '已停止';
-    $('metric-hub-sub').textContent = hubOk
-        ? '本机服务运行正常'
-        : (snap.error || '点击左下角「启动服务」上线');
+    const runnerOk = Boolean(ready?.runner);
+    const hostReady = hubOk && runnerOk;
+    $('metric-hub-dot').className = `status-dot ${hostReady ? 'ok' : hubOk || snap.phase === 'starting' ? 'warn' : 'error'}`;
+    $('metric-hub-val').textContent = hostReady
+        ? '单进程宿主在线'
+        : hubOk
+            ? '服务就绪中'
+            : snap.phase === 'starting'
+                ? '启动中'
+                : '已停止';
+    $('metric-hub-sub').textContent = hostReady
+        ? `PID ${snap.hostPid ?? snap.hubPid ?? '—'} · 原生存储优先模式`
+        : hubOk
+            ? '正在注册本机工作区与 Agent 能力…'
+            : (snap.error || '点击左下角「启动服务」上线');
 
     const openDirCount = snap.config?.workspaceRoots?.length ?? 0;
     const sessionCount = state.sessions.length;
-    const runnerOk = Boolean(ready?.runner);
     $('metric-runner-dot').className = `status-dot ${runnerOk ? 'ok' : snap.reloadingRunner ? 'warn' : 'error'}`;
     $('metric-runner-val').textContent = `${openDirCount} 目录 · ${sessionCount} 窗口`;
     $('metric-runner-sub').textContent = snap.reloadingRunner
-        ? '正在热更新开放目录（Hub 不断连）…'
-        : runnerOk ? '已聚合本机 CLI/GUI 与手机窗口' : '等待 Runner 执行器就绪';
+        ? '正在热更新开放目录（零重启、手机端不断连）…'
+        : runnerOk ? '已聚合本机 CLI/GUI 与手机窗口' : '等待后台服务就绪';
 
     const net = snap.networkHealth;
     const hasPublic = Boolean(snap.publicUrl);

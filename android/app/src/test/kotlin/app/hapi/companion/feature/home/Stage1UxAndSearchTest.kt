@@ -66,11 +66,28 @@ class Stage1UxAndSearchTest {
 
         val agyOnly = WorkbenchSearchMerger.applyFilters(
             nonArchived,
-            WorkbenchFilterState(flavor = "agy"),
+            WorkbenchFilterState(selectedFlavors = setOf("agy")),
             LastSeenState(),
             nowMs = 105_000L,
         )
         assertEquals(listOf("s3"), agyOnly.map { it.id })
+
+        val agyAndCodex = WorkbenchSearchMerger.applyFilters(
+            nonArchived,
+            WorkbenchFilterState().toggleFlavor("agy").toggleFlavor("codex"),
+            LastSeenState(),
+            nowMs = 105_000L,
+        )
+        assertEquals(listOf("s1", "s3"), agyAndCodex.map { it.id })
+
+        // Status filters combine orthogonally with selectedFlavors without mutating Agent selection
+        val codexRunning = WorkbenchFilterState(selectedFlavors = setOf("codex"), onlyRunning = true)
+        assertEquals(setOf("codex"), codexRunning.selectedFlavors)
+        assertEquals(
+            listOf("s1"),
+            WorkbenchSearchMerger.applyFilters(nonArchived, codexRunning, LastSeenState(), nowMs = 105_000L).map { it.id },
+        )
+        assertEquals(emptySet<String>(), codexRunning.toggleFlavor(null).selectedFlavors)
     }
 
     @Test

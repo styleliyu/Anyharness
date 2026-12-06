@@ -20,11 +20,15 @@ internal object HarnessPrefsRuntime {
     private val mutableDiffSoftWrapEnabled = MutableStateFlow(true)
     val diffSoftWrapEnabled: StateFlow<Boolean> = mutableDiffSoftWrapEnabled.asStateFlow()
 
+    private val mutableSelectedAgentFlavors = MutableStateFlow<Set<String>>(emptySet())
+    val selectedAgentFlavors: StateFlow<Set<String>> = mutableSelectedAgentFlavors.asStateFlow()
+
     fun syncFrom(context: Context) {
         val prefs = HarnessPrefs(context)
         mutableIslandEnabled.value = prefs.islandEnabled()
         mutableCodeWrapEnabled.value = prefs.codeWrapEnabled()
         mutableDiffSoftWrapEnabled.value = prefs.diffSoftWrapEnabled()
+        mutableSelectedAgentFlavors.value = prefs.selectedAgentFlavors()
     }
 
     fun updateIslandEnabled(enabled: Boolean) {
@@ -37,6 +41,10 @@ internal object HarnessPrefsRuntime {
 
     fun updateDiffSoftWrapEnabled(enabled: Boolean) {
         mutableDiffSoftWrapEnabled.value = enabled
+    }
+
+    fun updateSelectedAgentFlavors(flavors: Set<String>) {
+        mutableSelectedAgentFlavors.value = flavors
     }
 }
 
@@ -92,6 +100,13 @@ internal class HarnessPrefs(context: Context) {
     fun setDiffSoftWrapEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("ui:diff_soft_wrap", enabled).apply()
         HarnessPrefsRuntime.updateDiffSoftWrapEnabled(enabled)
+    }
+    fun selectedAgentFlavors(): Set<String> =
+        list("ui:selected_agent_flavors").map { it.lowercase() }.filter { it in setOf("agy", "codex", "dsh") }.toSet()
+    fun setSelectedAgentFlavors(flavors: Set<String>) {
+        val normalized = flavors.map { it.lowercase() }.filter { it in setOf("agy", "codex", "dsh") }.toSet()
+        saveList("ui:selected_agent_flavors", normalized.sorted())
+        HarnessPrefsRuntime.updateSelectedAgentFlavors(normalized)
     }
     fun capsulePosition(): Pair<Int, Int>? {
         if (!prefs.contains("capsule:x") || !prefs.contains("capsule:y")) return null

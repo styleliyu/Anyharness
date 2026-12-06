@@ -76,7 +76,7 @@ describe('persistent desktop configuration', () => {
         controller.phase = 'running'; expect(() => controller.save({ projects: [] })).toThrow();
     });
 
-    test('hot-reloads only Runner without stopping Hub when workspaceRoots or agent paths change (RL-7)', async () => {
+    test('hot-reloads workspaceRoots and agent paths in-process without restarting unified Host (RL-7)', async () => {
         const { EventEmitter } = require('node:events');
         const home = temporary();
         const rootA = temporary();
@@ -100,13 +100,12 @@ describe('persistent desktop configuration', () => {
             return emitter;
         };
 
-        const hubProc = makeProcess(4242);
-        const runner1 = makeProcess(5001);
+        const hostProc = makeProcess(4242);
         const spawned = [];
+        const hotReloadPayloads = [];
         let activeRoots = [fs.realpathSync(rootA)];
 
-        controller.hub = hubProc;
-        controller.runner = runner1;
+        controller.hostProcess = hostProc;
         controller.phase = 'running';
         controller.origin = 'http://127.0.0.1:3456';
         controller.port = 3456;
@@ -116,28 +115,20 @@ describe('persistent desktop configuration', () => {
 
         controller.child = (args) => {
             spawned.push(args);
-            const proc = makeProcess(6000 + spawned.length);
-            if (args[0] === 'runner' && args[1] === 'stop') {
-                setImmediate(() => {
-                    proc.exitCode = 0;
-                    proc.emit('exit', 0);
-                    runner1.exitCode = 0;
-                    runner1.emit('exit', 0);
-                });
-            } else if (args[0] === 'runner' && args[1] === 'start-sync') {
-                const roots = [];
-                for (let i = 0; i < args.length; i++) if (args[i] === '--workspace-root') roots.push(args[i + 1]);
-                activeRoots = roots;
-            }
-            return proc;
+            return makeProcess(6000 + spawned.length);
         };
-        controller.api = async (route) => {
+        controller.api = async (route, body, method) => {
+            if (route === '/api/host/reload-config' && method === 'POST') {
+                hotReloadPayloads.push(body);
+                activeRoots = body.workspaceRoots ?? [];
+                return { ok: true, workspaceRoots: activeRoots, machineId: 'machine-1' };
+            }
             if (route === '/api/machines') return { machines: [{ id: 'machine-1', active: true, metadata: { workspaceRoots: activeRoots } }] };
             if (route === '/api/machines/machine-1/agent-availability') return { agents: [{ agent: 'codex', available: true }] };
             throw new Error(`unexpected route ${route}`);
         };
 
-        // 1. Add workspaceRoot + bind agy executable -> hot-reloads Runner ONLY, Hub PID stays 4242!
+        // 1. Add workspaceRoot + bind agy executable -> hot-reloads IN-PROCESS, 0 processes spawned, PID stays 4242!
         const result = await controller.apply({
             projects: [],
             workspaceRoots: [rootA, rootB],
@@ -145,29 +136,23 @@ describe('persistent desktop configuration', () => {
             relay: false
         });
         expect(result).toEqual({ reloaded: 'runner', hubPid: 4242 });
-        expect(hubProc.killed).toBe(false);
-        expect(controller.hub).toBe(hubProc);
+        expect(hostProc.killed).toBe(false);
+        expect(controller.hostProcess).toBe(hostProc);
         expect(controller.phase).toBe('running');
         expect(controller.error).toBe('');
         expect(controller.publicUrl).toBe('https://hub.example');
         expect(controller.jwt).toBe('test-jwt');
-        expect(spawned).toEqual([
-            ['runner', 'stop'],
-            [
-                'runner',
-                'start-sync',
-                '--workspace-root',
-                fs.realpathSync(rootA),
-                '--workspace-root',
-                fs.realpathSync(rootB),
-                '--workspace-root',
-                controller.workspaceService.ensureScratchDirectory()
-            ]
+        expect(spawned).toEqual([]);
+        expect(hotReloadPayloads).toHaveLength(1);
+        expect(hotReloadPayloads[0].workspaceRoots).toEqual([
+            fs.realpathSync(rootA),
+            fs.realpathSync(rootB),
+            controller.workspaceService.ensureScratchDirectory()
         ]);
+        expect(hotReloadPayloads[0].envOverrides.HAPI_AGY_PATH).toBe(fakeAgy);
         expect(controller.environment.HAPI_AGY_PATH).toBe(fakeAgy);
 
-        // 2. Changing only startOnLogin persists without restarting Hub or Runner.
-        spawned.length = 0;
+        // 2. Changing only startOnLogin persists without restarting or hot-reloading Host.
         const metaOnly = await controller.apply({
             projects: [],
             workspaceRoots: [rootA, rootB],
@@ -177,7 +162,41 @@ describe('persistent desktop configuration', () => {
         });
         expect(metaOnly).toEqual({ reloaded: 'saved', hubPid: 4242 });
         expect(spawned).toEqual([]);
-        expect(hubProc.killed).toBe(false);
+        expect(hotReloadPayloads).toHaveLength(1);
+        expect(hostProc.killed).toBe(false);
+    });
+
+    test('HostSupervisor starts exactly ONE unified hapi host child process (5 -> 3 layers)', async () => {
+        const { EventEmitter } = require('node:events');
+        const { HostSupervisor } = require('./runtime/host-supervisor.cjs');
+        const spawned = [];
+        const proc = new EventEmitter();
+        proc.pid = 9191;
+        proc.exitCode = null;
+        proc.kill = () => { proc.exitCode = 0; proc.emit('exit', 0); };
+
+        const supervisor = new HostSupervisor({
+            spawnChild: (args) => { spawned.push(args); return proc; },
+            waitFor: async (probe) => probe(),
+            checkHealth: async () => true,
+            authenticateManager: async () => 'jwt',
+            api: async (route) => {
+                if (route === '/api/machines') {
+                    return { machines: [{ id: 'm-1', active: true, metadata: { workspaceRoots: ['D:\\proj'] } }] };
+                }
+                if (route === '/api/machines/m-1/agent-availability') {
+                    return { agents: [{ agent: 'agy', available: true }] };
+                }
+                throw new Error(`unexpected ${route}`);
+            }
+        });
+
+        const started = await supervisor.start({ useRelay: false, workspaceRoots: ['D:\\proj'] });
+        expect(spawned).toEqual([['host', '--no-relay', '--workspace-root', 'D:\\proj']]);
+        expect(started.machine.id).toBe('m-1');
+        expect(supervisor.pid).toBe(9191);
+        await supervisor.stop();
+        expect(supervisor.isAlive()).toBe(false);
     });
 
     test('discovers agy, codex, and dsh from common Windows install locations and marks primary agents', () => {
@@ -468,7 +487,7 @@ describe('persistent desktop configuration', () => {
         expect(entryA.sources.sort()).toEqual(['agy', 'codex']);
         expect(entryB.sources.sort()).toEqual(['codex', 'dsh']);
 
-        // Wire mock running Hub + Runner controller
+        // Wire mock running unified Host controller
         const controller = new Controller(home, 'hapi.exe');
         const makeProcess = (pid) => {
             const emitter = new EventEmitter();
@@ -479,29 +498,20 @@ describe('persistent desktop configuration', () => {
             return emitter;
         };
         const hubProc = makeProcess(7777);
-        let currentRunner = makeProcess(8001);
         let activeRoots = [];
         const syncedCalls = [];
-        controller.hub = hubProc;
-        controller.runner = currentRunner;
+        controller.hostProcess = hubProc;
         controller.phase = 'running';
         controller.origin = 'http://127.0.0.1:4567';
         controller.port = 4567;
         controller.jwt = 'jwt-test';
         controller.machineId = 'machine-1';
-        controller.child = (args) => {
-            const proc = makeProcess(9000);
-            if (args[0] === 'runner' && args[1] === 'stop') {
-                setImmediate(() => { proc.exitCode = 0; proc.emit('exit', 0); currentRunner.exitCode = 0; currentRunner.emit('exit', 0); });
-            } else if (args[0] === 'runner' && args[1] === 'start-sync') {
-                currentRunner = proc;
-                activeRoots = [];
-                for (let i = 0; i < args.length; i++) if (args[i] === '--workspace-root') activeRoots.push(args[i + 1]);
-            }
-            return proc;
-        };
         controller.api = async (route, body) => {
             syncedCalls.push(route);
+            if (route === '/api/host/reload-config') {
+                activeRoots = body?.workspaceRoots ?? [];
+                return { ok: true, workspaceRoots: activeRoots, machineId: 'machine-1' };
+            }
             if (route === '/api/machines') return { machines: [{ id: 'machine-1', active: true, metadata: { workspaceRoots: activeRoots } }] };
             if (route === '/api/machines/machine-1/agent-availability') return { agents: [] };
             if (route.startsWith('/api/projects?')) return { items: [], nextCursor: null };

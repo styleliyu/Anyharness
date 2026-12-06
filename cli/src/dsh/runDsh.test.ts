@@ -52,7 +52,7 @@ vi.mock('@/agent/runnerLifecycle', () => ({
     createRunnerLifecycle: harness.createRunnerLifecycle,
     setControlledByUser: harness.setControlledByUser
 }))
-vi.mock('@/claude/registerKillSessionHandler', () => ({
+vi.mock('@/agent/registerKillSessionHandler', () => ({
     registerKillSessionHandler: harness.registerKillSessionHandler
 }))
 vi.mock('@/agent/sessionConfigRpc', async (importOriginal) => ({

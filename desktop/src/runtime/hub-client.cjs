@@ -1,6 +1,7 @@
 function isManagerRoute(route) {
     return route === '/api/manager/auth'
         || route.startsWith('/api/manager/')
+        || route.startsWith('/api/host/')
         || route === '/api/pairing-grants'
         || route.startsWith('/api/pairing-grants/')
         || route === '/api/access-devices'

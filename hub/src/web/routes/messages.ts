@@ -41,13 +41,42 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const until = parsed.data.untilAt !== undefined && parsed.data.untilSeq !== undefined
             ? { at: parsed.data.untilAt, seq: parsed.data.untilSeq }
             : null
-        return c.json(engine.getMessagesPage(sessionId, {
+        const pageOptions = {
             limit,
             before,
             after,
             until,
             epoch: parsed.data.epoch ?? null
-        }))
+        }
+        const page = typeof engine.getMessagesPageAsync === 'function'
+            ? await engine.getMessagesPageAsync(sessionId, pageOptions)
+            : engine.getMessagesPage(sessionId, pageOptions)
+        return c.json(page)
+    })
+
+    app.get('/sessions/:id/messages/:messageId/full-output', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const stepParam = c.req.query('stepIndex')
+        const stepIndex = stepParam !== undefined && /^\d+$/.test(stepParam)
+            ? Number(stepParam)
+            : undefined
+        const result = await engine.readMessageFullOutput(sessionResult.sessionId, {
+            localId: c.req.param('messageId'),
+            stepIndex
+        })
+        if (!result.found) {
+            return c.json({ found: false, content: null }, 404)
+        }
+        return c.json(result)
     })
 
     app.get('/sessions/:id/messages/:messageId/context', async (c) => {

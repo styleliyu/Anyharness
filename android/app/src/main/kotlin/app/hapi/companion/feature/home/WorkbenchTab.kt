@@ -40,10 +40,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.taskwatch.HarnessPrefs
+import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.formatCommandPreview
 import app.hapi.data.store.LastSeenStore
 import app.hapi.protocol.wire.ApprovePermissionRequest
@@ -80,22 +83,35 @@ internal fun WorkbenchTab(
     val busyRequests = remember { mutableStateMapOf<String, Boolean>() }
     val approvalPreviews = remember { mutableStateMapOf<String, String>() }
 
+    val context = LocalContext.current
+    val prefs = remember(context) { HarnessPrefs(context) }
+    val persistedFlavors by HarnessPrefsRuntime.selectedAgentFlavors.collectAsState()
+    LaunchedEffect(context) { HarnessPrefsRuntime.syncFrom(context) }
+
     var actionError by remember { mutableStateOf<String?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
     var showRecentStopped by rememberSaveable(hub.hubUrl) { mutableStateOf(false) }
     var showArchivedSection by rememberSaveable(hub.hubUrl) { mutableStateOf(false) }
-    var filter by remember(hub.hubUrl) { mutableStateOf(WorkbenchFilterState()) }
+    var statusFilter by remember(hub.hubUrl) { mutableStateOf(WorkbenchFilterState()) }
+    val filter = remember(statusFilter, persistedFlavors) {
+        statusFilter.copy(selectedFlavors = persistedFlavors)
+    }
     var confirmArchiveSession by remember { mutableStateOf<SessionSummary?>(null) }
     var confirmDeleteSession by remember { mutableStateOf<SessionSummary?>(null) }
     var confirmBulkCleanup by remember { mutableStateOf(false) }
 
-    // 300ms debounced Hub full-text search (FR-1.1 / NFR-3.3)
+    // 300ms debounced Hub full-text search (FR-1.1 / NFR-3.3 / v0.11.0 two-layer search)
     var remoteSearchHits by remember(hub.hubUrl) { mutableStateOf<List<SessionSearchHit>>(emptyList()) }
+    var remoteSearchScannedScope by remember(hub.hubUrl) { mutableStateOf<String?>(null) }
     var searchingRemote by remember { mutableStateOf(false) }
     val trimmedQuery = searchQuery.trim()
-    LaunchedEffect(hub, trimmedQuery, filter.flavor) {
+    val singleFlavorForApi = remember(filter.selectedFlavors) {
+        if (filter.selectedFlavors.size == 1) filter.selectedFlavors.first() else null
+    }
+    LaunchedEffect(hub, trimmedQuery, singleFlavorForApi) {
         if (trimmedQuery.length < 2) {
             remoteSearchHits = emptyList()
+            remoteSearchScannedScope = null
             searchingRemote = false
             return@LaunchedEffect
         }
@@ -105,14 +121,16 @@ internal fun WorkbenchTab(
             val response = hub.session.api.searchSessions(
                 query = trimmedQuery,
                 limit = 30,
-                flavor = filter.flavor,
+                flavor = singleFlavorForApi,
                 status = "all",
             )
             remoteSearchHits = response.results
+            remoteSearchScannedScope = response.scannedScope
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             remoteSearchHits = emptyList()
+            remoteSearchScannedScope = null
         } finally {
             searchingRemote = false
         }
@@ -252,36 +270,40 @@ internal fun WorkbenchTab(
                 ) {
                     val flavors = listOf(null to "全部", "agy" to "AGY", "codex" to "Codex", "dsh" to "DSH")
                     flavors.forEach { (key, label) ->
+                        val chipSelected = if (key == null) filter.selectedFlavors.isEmpty() else key in filter.selectedFlavors
                         FilterChip(
-                            selected = filter.flavor == key && !filter.onlyRunning && !filter.onlyPending && !filter.onlyUnread,
-                            onClick = { filter = filter.copy(flavor = key) },
+                            selected = chipSelected,
+                            onClick = {
+                                val next = filter.toggleFlavor(key).selectedFlavors
+                                prefs.setSelectedAgentFlavors(next)
+                            },
                             label = { Text(label, fontSize = 12.sp) },
                         )
                     }
                     FilterChip(
                         selected = filter.onlyRunning,
-                        onClick = { filter = filter.copy(onlyRunning = !filter.onlyRunning) },
+                        onClick = { statusFilter = statusFilter.copy(onlyRunning = !statusFilter.onlyRunning) },
                         label = { Text("运行中", fontSize = 12.sp) },
                     )
                     FilterChip(
                         selected = filter.onlyPending,
-                        onClick = { filter = filter.copy(onlyPending = !filter.onlyPending) },
+                        onClick = { statusFilter = statusFilter.copy(onlyPending = !statusFilter.onlyPending) },
                         label = { Text("待审批", fontSize = 12.sp) },
                     )
                     FilterChip(
                         selected = filter.onlyUnread,
-                        onClick = { filter = filter.copy(onlyUnread = !filter.onlyUnread) },
+                        onClick = { statusFilter = statusFilter.copy(onlyUnread = !statusFilter.onlyUnread) },
                         label = { Text("未读", fontSize = 12.sp) },
                     )
                     FilterChip(
                         selected = filter.timeWindow != SearchTimeWindow.ALL,
                         onClick = {
-                            val nextWindow = when (filter.timeWindow) {
+                            val nextWindow = when (statusFilter.timeWindow) {
                                 SearchTimeWindow.ALL -> SearchTimeWindow.TODAY
                                 SearchTimeWindow.TODAY -> SearchTimeWindow.SEVEN_DAYS
                                 SearchTimeWindow.SEVEN_DAYS -> SearchTimeWindow.ALL
                             }
-                            filter = filter.copy(timeWindow = nextWindow)
+                            statusFilter = statusFilter.copy(timeWindow = nextWindow)
                         },
                         label = { Text(filter.timeWindow.labelZh, fontSize = 12.sp) },
                     )
@@ -389,6 +411,16 @@ internal fun WorkbenchTab(
                             searchSnippet = hit.snippet,
                             matchStart = hit.matchStart,
                             matchEnd = hit.matchEnd,
+                        )
+                    }
+                }
+                remoteSearchScannedScope?.takeIf { it.isNotBlank() }?.let { scopeNote ->
+                    item(key = "search-scope-footer") {
+                        Text(
+                            text = scopeNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                         )
                     }
                 }

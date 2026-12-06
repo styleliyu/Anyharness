@@ -291,4 +291,116 @@ export class MessageStore {
     ): { deleted: number; inserted: number; epoch: number } {
         return truncateMessagesFromLocalId(this.db, sessionId, localId, replacement)
     }
+
+    private isProtectedControlPlaneRow(row: {
+        content: string | Uint8Array
+        local_id: string | null
+        invoked_at: number | null
+        scheduled_at: number | null
+        delivery_state: string | null
+        queue_held: number
+    }): boolean {
+        if (row.queue_held === 1) return true
+        if (row.scheduled_at !== null && row.invoked_at === null) return true
+        if (
+            row.invoked_at === null
+            && row.local_id !== null
+            && !row.local_id.startsWith('local:')
+            && (row.delivery_state === 'queued' || row.delivery_state === 'dispatching' || row.delivery_state === 'indeterminate')
+        ) {
+            try {
+                const decoded = decodeMessageContent(row.content) as { role?: unknown } | null
+                if (decoded && decoded.role === 'user') return true
+            } catch {
+                // Unreadable content is not a live queued user prompt
+            }
+        }
+        return false
+    }
+
+    /**
+     * Count legacy cached non-queued rows in SQLite `messages` (excludes active
+     * control-plane queued / held / pending / scheduled user messages).
+     */
+    countLegacyNonQueuedMessages(): number {
+        const rows = this.db.prepare(`
+            SELECT content, local_id, invoked_at, scheduled_at, delivery_state, queue_held
+            FROM messages
+        `).all() as Array<{
+            content: string | Uint8Array
+            local_id: string | null
+            invoked_at: number | null
+            scheduled_at: number | null
+            delivery_state: string | null
+            queue_held: number
+        }>
+        let legacyCount = 0
+        for (const row of rows) {
+            if (!this.isProtectedControlPlaneRow(row)) {
+                legacyCount += 1
+            }
+        }
+        return legacyCount
+    }
+
+    /**
+     * Purge legacy cached process/history messages from SQLite `messages` and
+     * derived search index tables while strictly preserving control-plane
+     * queued, held, pending, and scheduled rows (FR-1.1 / RL-4).
+     */
+    purgeLegacyNonQueuedMessages(): { deletedMessages: number; remainingMessages: number } {
+        const result = this.db.transaction(() => {
+            const rows = this.db.prepare(`
+                SELECT id, content, local_id, invoked_at, scheduled_at, delivery_state, queue_held
+                FROM messages
+            `).all() as Array<{
+                id: string
+                content: string | Uint8Array
+                local_id: string | null
+                invoked_at: number | null
+                scheduled_at: number | null
+                delivery_state: string | null
+                queue_held: number
+            }>
+            const deleteStmt = this.db.prepare('DELETE FROM messages WHERE id = ?')
+            let deletedMessages = 0
+            for (const row of rows) {
+                if (!this.isProtectedControlPlaneRow(row)) {
+                    deleteStmt.run(row.id)
+                    deletedMessages += 1
+                }
+            }
+            // Clean orphaned derived search index rows (tables are lazily created on first search)
+            const hasLookup = this.db.prepare(
+                `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message_content_search_lookup'`
+            ).get()
+            if (hasLookup) {
+                this.db.exec(`
+                    DELETE FROM message_content_search_short
+                    WHERE search_rowid IN (
+                        SELECT search_rowid FROM message_content_search_lookup
+                        WHERE target_message_id NOT IN (SELECT id FROM messages)
+                    );
+                    DELETE FROM message_content_search
+                    WHERE rowid IN (
+                        SELECT search_rowid FROM message_content_search_lookup
+                        WHERE target_message_id NOT IN (SELECT id FROM messages)
+                    );
+                    DELETE FROM message_content_search_lookup
+                    WHERE target_message_id NOT IN (SELECT id FROM messages);
+                `)
+            }
+            const remaining = this.db.prepare('SELECT COUNT(*) AS count FROM messages').get() as { count: number } | undefined
+            return {
+                deletedMessages,
+                remainingMessages: remaining?.count ?? 0
+            }
+        })()
+        try {
+            this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
+        } catch {
+            // Best-effort checkpoint; in-memory DBs ignore WAL checkpoint
+        }
+        return result
+    }
 }

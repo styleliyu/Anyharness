@@ -76,7 +76,6 @@ fun HomeScreen(
     onOpenUsage: (() -> Unit)? = null,
     onOpenStorage: (() -> Unit)? = null,
     connectionChrome: ConnectionChrome? = null,
-    runnerSkewChrome: RunnerSkewChrome? = null,
     hubGraph: HubGraph? = null,
 ) {
     var searchExpanded by rememberSaveable(activeHubUrl) { mutableStateOf(false) }
@@ -310,7 +309,6 @@ fun HomeScreen(
                     onRetry = hubGraph?.let { hub -> { hub.reprobeNetworkAndReconnect() } },
                 )
             }
-            runnerSkewChrome?.let { RunnerSkewBanner(it) }
             if (unifiedMode && hubGraph != null) {
                 when (currentTab) {
                     HomeTab.Workbench -> WorkbenchTab(

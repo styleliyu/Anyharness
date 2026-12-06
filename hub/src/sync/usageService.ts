@@ -1,273 +1,391 @@
+import { existsSync } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { UsageSummaryBucket, UsageSummaryResponse } from '@hapi/protocol/apiTypes'
-import type { StoredMessage, StoredSession } from '../store'
-import type { UsageEvent } from '../store/usage'
-import type { Store } from '../store'
 
-type RecordValue = Record<string, unknown>
+export type NativeUsageRange = 'today' | '7d' | '30d' | 'all'
 
-function asRecord(value: unknown): RecordValue | null {
+export interface DshBillingSnapshot {
+    lastBalance: number | null
+    todayUsage: number | null
+    totalInputTokens: number
+    totalOutputTokens: number
+    currency: 'CNY'
+    updatedAt: number | null
+}
+
+export interface NativeUsageSummaryResponse extends UsageSummaryResponse {
+    sourceMode: 'native'
+    dshBilling?: DshBillingSnapshot | null
+    contextWindowByAgent?: Record<string, number>
+}
+
+export interface NativeUsageRecord {
+    sessionKey?: string
+    timestamp: number
+    agent: 'codex' | 'agy' | 'dsh'
+    model: string | null
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    cacheCreationTokens: number
+    contextWindowTokens?: number | null
+}
+
+export interface NativeUsageScanOptions {
+    codexHome?: string
+    agyHomes?: readonly string[]
+    dshHomes?: readonly string[]
+}
+
+interface CachedFileUsage {
+    mtimeMs: number
+    records: NativeUsageRecord[]
+    latestContextWindow: number | null
+}
+
+const fileUsageCache = new Map<string, CachedFileUsage>()
+const liveStreamingUsage: NativeUsageRecord[] = []
+const MAX_LIVE_STREAMING_USAGE = 2000
+
+export function clearNativeUsageCache(): void {
+    fileUsageCache.clear()
+    liveStreamingUsage.length = 0
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
-        ? value as RecordValue
+        ? value as Record<string, unknown>
         : null
 }
 
-function asCount(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0
-        ? Math.floor(value)
-        : null
+function asNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function firstCount(record: RecordValue, ...keys: string[]): number {
+function asNonNegInt(value: unknown): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0
+}
+
+function firstInt(rec: Record<string, unknown>, ...keys: string[]): number {
     for (const key of keys) {
-        const value = asCount(record[key])
-        if (value !== null) return value
+        const v = rec[key]
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.floor(v)
     }
     return 0
 }
 
-function normalizeInputTokens(
-    data: RecordValue,
-    inputTokens: number,
-    cacheReadTokens: number,
-    cacheCreationTokens: number,
-    legacySemantics: 'includes-cache' | 'excludes-cache'
-): number {
-    // v1 generic usage messages make their input contract self-describing.
-    // Unknown/missing metadata intentionally falls back to the historical
-    // provider shape so already persisted transcripts remain readable.
-    const declaredSemantics = data.usageSchema === 'hapi.usage.v1'
-        && (data.inputTokenSemantics === 'includes-cache' || data.inputTokenSemantics === 'excludes-cache')
-        ? data.inputTokenSemantics
-        : null
-    const semantics = declaredSemantics ?? legacySemantics
-    return semantics === 'excludes-cache'
-        ? inputTokens + cacheReadTokens + cacheCreationTokens
-        : inputTokens
-}
-
-function sessionAgent(session: StoredSession): string {
-    const metadata = asRecord(session.metadata)
-    const flavor = metadata?.flavor
-    return typeof flavor === 'string' && flavor.trim() ? flavor.trim() : 'unknown'
-}
-
-function sessionModel(session: StoredSession): string | null {
-    return typeof session.model === 'string' && session.model.trim() ? session.model.trim() : null
-}
-
-function parseUsageEvent(session: StoredSession, message: StoredMessage): UsageEvent | null {
-    const envelope = asRecord(message.content)
-    if (envelope?.role !== 'agent') return null
-
-    const payload = asRecord(envelope.content)
-    if (!payload) return null
-    const data = asRecord(payload.data)
-    if (!data) return null
-
-    // Claude stream-json/SDK messages. A stream emits several updates for one
-    // assistant message, so the provider's message id is the stable upsert key.
-    if (payload.type === 'output' && data.type === 'assistant') {
-        const assistant = asRecord(data.message)
-        const usage = asRecord(assistant?.usage)
-        if (!usage) return null
-        const inputTokens = firstCount(usage, 'input_tokens', 'inputTokens')
-        const outputTokens = firstCount(usage, 'output_tokens', 'outputTokens')
-        const cacheReadTokens = firstCount(usage, 'cache_read_input_tokens', 'cacheReadTokens', 'cachedInputTokens')
-        const cacheCreationTokens = firstCount(usage, 'cache_creation_input_tokens', 'cacheCreationTokens', 'cacheWriteInputTokens')
-        if (inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) return null
-        const providerId = typeof assistant?.id === 'string' ? assistant.id : message.id
-        const model = typeof assistant?.model === 'string' && assistant.model.trim()
-            ? assistant.model.trim()
-            : null
-        return {
-            sessionId: session.id,
-            sourceKey: `claude|${providerId}`,
-            sourceSeq: message.seq,
-            createdAt: message.createdAt,
-            agent: 'claude',
-            model,
-            kind: 'delta',
-            inputTokens: normalizeInputTokens(data, inputTokens, cacheReadTokens, cacheCreationTokens, 'excludes-cache'),
-            outputTokens,
-            cacheReadTokens,
-            cacheCreationTokens,
-            lastInputTokens: null,
-            lastOutputTokens: null,
-            lastCacheReadTokens: null,
-            lastCacheCreationTokens: null
-        }
+function parseTimestamp(value: unknown, fallback: number): number {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        return value < 1_000_000_000_000 ? value * 1000 : value
     }
+    if (typeof value === 'string' && value.trim()) {
+        const parsed = Date.parse(value.trim())
+        if (Number.isFinite(parsed) && parsed > 0) return parsed
+    }
+    return fallback
+}
 
-    // Codex forwards cumulative thread totals plus the most recent request.
-    // ACP-compatible backends wrap per-request usage in `total`, so only Codex
-    // should be diffed as a cumulative stream.
-    if (data.type === 'token_count' || data.type === 'usage') {
-        if (data.hapiUsageScope === 'imported-history') return null
-        const info = asRecord(data.info) ?? data
-        const agent = sessionAgent(session)
-        const explicitThreadId = typeof data.threadId === 'string'
-            ? data.threadId
-            : typeof data.thread_id === 'string'
-                ? data.thread_id
-                : null
-        const metadata = asRecord(session.metadata)
-        const hasImportedCodexHistory = typeof metadata?.codexSourceSessionId === 'string'
-            || metadata?.lifecycleState === 'imported'
-        if (agent === 'codex' && explicitThreadId === null && hasImportedCodexHistory) {
-            return null
+function normalizeRange(raw?: string | null): NativeUsageRange {
+    if (raw === 'today' || raw === '7d' || raw === '30d' || raw === 'all') return raw
+    return '7d'
+}
+
+function formatDayKey(timestamp: number, timeZone: string): string {
+    try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        }).formatToParts(new Date(timestamp))
+        const y = parts.find(p => p.type === 'year')?.value ?? '1970'
+        const m = parts.find(p => p.type === 'month')?.value ?? '01'
+        const d = parts.find(p => p.type === 'day')?.value ?? '01'
+        return `${y}-${m}-${d}`
+    } catch {
+        return new Date(timestamp).toISOString().slice(0, 10)
+    }
+}
+
+function rangeCutoffMs(range: NativeUsageRange, now: number, timeZone: string): number {
+    if (range === 'all') return 0
+    if (range === 'today') {
+        // Approximate start of today in requested timezone using 24h window matched by day key
+        const todayKey = formatDayKey(now, timeZone)
+        let cursor = now
+        for (let h = 0; h < 26; h += 1) {
+            const candidate = now - h * 3_600_000
+            if (formatDayKey(candidate, timeZone) !== todayKey) {
+                return candidate + 3_600_000
+            }
+            cursor = candidate
         }
-        const cumulativeTotal = agent === 'codex'
-            ? asRecord(info.total)
-                ?? asRecord(info.total_token_usage)
-                ?? asRecord(info.totalTokenUsage)
-            : null
-        const last = asRecord(info.last)
-            ?? asRecord(info.last_token_usage)
-            ?? asRecord(info.lastTokenUsage)
-            ?? (data.type === 'usage' ? info : null)
-        const total = cumulativeTotal ?? (agent === 'codex' ? last : asRecord(info.total) ?? info)
-        if (!total) return null
-        const rawInputTokens = firstCount(total, 'inputTokens', 'input_tokens')
-        const outputTokens = firstCount(total, 'outputTokens', 'output_tokens')
-        const cacheReadTokens = firstCount(total, 'cachedInputTokens', 'cached_input_tokens', 'cacheReadTokens', 'cache_read_input_tokens')
-        const cacheCreationTokens = firstCount(total, 'cacheWriteInputTokens', 'cache_write_input_tokens', 'cacheCreationTokens', 'cache_creation_input_tokens')
-        if (rawInputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) return null
-        const threadId = explicitThreadId ?? session.id
-        const scope = typeof data.scopeRole === 'string'
-            ? data.scopeRole
-            : typeof data.scope_role === 'string'
-                ? data.scope_role
-                : 'parent'
-        const isCumulative = cumulativeTotal !== null
-        const turnId = typeof data.turnId === 'string'
-            ? data.turnId
-            : typeof data.turn_id === 'string'
-                ? data.turn_id
-                : ''
-        const model = typeof data.model === 'string' && data.model.trim()
-            ? data.model.trim()
-            : null
-        // Codex/Kimi provider formats have always reported inclusive input.
-        // Imported Pi usage is known-inclusive, and for generic ACP an own
-        // `model` property is the only strong provenance for the unmarked
-        // inclusive wire introduced with the usage dashboard. Older ambiguous
-        // payloads are conservatively treated as cache-exclusive.
-        const legacyInputSemantics = agent === 'codex'
-            || agent === 'kimi'
-            || (agent === 'pi' && message.localId?.startsWith('pi:'))
-            || Object.prototype.hasOwnProperty.call(data, 'model')
-            ? 'includes-cache'
-            : 'excludes-cache'
-        const inputTokens = normalizeInputTokens(
-            data,
-            rawInputTokens,
-            cacheReadTokens,
-            cacheCreationTokens,
-            legacyInputSemantics
-        )
-        const lastOutputTokens = last ? firstCount(last, 'outputTokens', 'output_tokens') : null
-        const lastCacheReadTokens = last
-            ? firstCount(last, 'cachedInputTokens', 'cached_input_tokens', 'cacheReadTokens', 'cache_read_input_tokens')
-            : null
-        const lastCacheCreationTokens = last
-            ? firstCount(last, 'cacheWriteInputTokens', 'cache_write_input_tokens', 'cacheCreationTokens', 'cache_creation_input_tokens')
-            : null
-        const lastInputTokens = last
-            ? normalizeInputTokens(
-                data,
-                firstCount(last, 'inputTokens', 'input_tokens'),
-                lastCacheReadTokens ?? 0,
-                lastCacheCreationTokens ?? 0,
-                legacyInputSemantics
-            )
-            : null
-        return {
-            sessionId: session.id,
-            sourceKey: isCumulative
-                ? [
-                    'cumulative',
-                    threadId,
-                    scope,
-                    turnId,
+        return cursor
+    }
+    const days = range === '30d' ? 30 : 7
+    return now - days * 86_400_000
+}
+
+/**
+ * Record live streaming usage events (primarily DSH ACP `usage` updates and
+ * live AGY/Codex turns before disk flush) into bounded in-memory telemetry.
+ */
+export function recordLiveUsageEvent(
+    flavor: string | null | undefined,
+    content: unknown,
+    now: number = Date.now()
+): void {
+    if (flavor !== 'dsh' && flavor !== 'agy' && flavor !== 'codex') return
+    const envelope = asRecord(content)
+    if (envelope?.role !== 'agent') return
+    const payload = asRecord(envelope.content)
+    const data = asRecord(payload?.data)
+    if (!data) return
+    if (data.type !== 'usage' && data.type !== 'token_count') return
+    const info = asRecord(data.info) ?? data
+    const last = asRecord(info.last) ?? asRecord(info.last_token_usage) ?? asRecord(info.lastTokenUsage) ?? info
+    const inputTokens = firstInt(last, 'inputTokens', 'input_tokens')
+    const outputTokens = firstInt(last, 'outputTokens', 'output_tokens')
+    const cacheReadTokens = firstInt(last, 'cachedInputTokens', 'cached_input_tokens', 'cacheReadTokens', 'cache_read_input_tokens')
+    const cacheCreationTokens = firstInt(last, 'cacheWriteInputTokens', 'cache_write_input_tokens', 'cacheCreationTokens', 'cache_creation_input_tokens')
+    if (inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) return
+
+    const contextWindowTokens = asNumber(info.model_context_window ?? info.contextWindowTokens ?? info.context_window ?? data.contextWindowTokens)
+    const model = typeof data.model === 'string' && data.model.trim() ? data.model.trim() : null
+    liveStreamingUsage.push({
+        timestamp: now,
+        agent: flavor,
+        model,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheCreationTokens,
+        contextWindowTokens: contextWindowTokens && contextWindowTokens > 0 ? Math.floor(contextWindowTokens) : null
+    })
+    if (liveStreamingUsage.length > MAX_LIVE_STREAMING_USAGE) {
+        liveStreamingUsage.splice(0, liveStreamingUsage.length - MAX_LIVE_STREAMING_USAGE)
+    }
+}
+
+async function collectFilesRecursive(root: string, predicate: (name: string) => boolean, maxDepth = 4, depth = 0): Promise<string[]> {
+    if (depth > maxDepth || !existsSync(root)) return []
+    const results: string[] = []
+    try {
+        const entries = await readdir(root, { withFileTypes: true })
+        for (const entry of entries) {
+            const full = join(root, entry.name)
+            if (entry.isFile() && predicate(entry.name)) {
+                results.push(full)
+            } else if (entry.isDirectory()) {
+                const nested = await collectFilesRecursive(full, predicate, maxDepth, depth + 1)
+                for (const item of nested) results.push(item)
+            }
+        }
+    } catch { /* ignore unreadable dirs */ }
+    return results
+}
+
+async function extractCodexFileUsage(file: string): Promise<CachedFileUsage | null> {
+    let mtimeMs = 0
+    try { mtimeMs = (await stat(file)).mtimeMs } catch { return null }
+    const cached = fileUsageCache.get(file)
+    if (cached && cached.mtimeMs === mtimeMs) return cached
+
+    let raw: string
+    try { raw = await readFile(file, 'utf8') } catch { return null }
+
+    const records: NativeUsageRecord[] = []
+    let latestContextWindow: number | null = null
+    let activeModel: string | null = null
+    let prevTotalInput = 0
+    let prevTotalOutput = 0
+    let prevTotalCacheRead = 0
+
+    for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue
+        if (!line.includes('token_count') && !line.includes('turn_context') && !line.includes('session_meta')) continue
+        let obj: Record<string, unknown> | null = null
+        try { obj = asRecord(JSON.parse(line)) } catch { continue }
+        if (!obj) continue
+        const payload = asRecord(obj.payload)
+        if (!payload) continue
+
+        if (obj.type === 'turn_context' || obj.type === 'session_meta') {
+            if (typeof payload.model === 'string' && payload.model.trim()) {
+                activeModel = payload.model.trim()
+            }
+            continue
+        }
+
+        if (obj.type === 'event_msg' && payload.type === 'token_count') {
+            const info = asRecord(payload.info)
+            if (!info) continue
+            const ctxWin = asNumber(info.model_context_window)
+            if (ctxWin && ctxWin > 0) latestContextWindow = Math.floor(ctxWin)
+
+            const last = asRecord(info.last_token_usage)
+            const total = asRecord(info.total_token_usage)
+            let inputTokens = 0
+            let outputTokens = 0
+            let cacheReadTokens = 0
+
+            if (total) {
+                const tIn = firstInt(total, 'input_tokens')
+                const tOut = firstInt(total, 'output_tokens')
+                const tCache = firstInt(total, 'cached_input_tokens')
+                inputTokens = Math.max(0, tIn - prevTotalInput)
+                outputTokens = Math.max(0, tOut - prevTotalOutput)
+                cacheReadTokens = Math.max(0, tCache - prevTotalCacheRead)
+                prevTotalInput = Math.max(prevTotalInput, tIn)
+                prevTotalOutput = Math.max(prevTotalOutput, tOut)
+                prevTotalCacheRead = Math.max(prevTotalCacheRead, tCache)
+            } else if (last) {
+                inputTokens = firstInt(last, 'input_tokens')
+                outputTokens = firstInt(last, 'output_tokens')
+                cacheReadTokens = firstInt(last, 'cached_input_tokens')
+            }
+
+            if (inputTokens + outputTokens + cacheReadTokens > 0) {
+                records.push({
+                    sessionKey: file,
+                    timestamp: parseTimestamp(obj.timestamp, mtimeMs),
+                    agent: 'codex',
+                    model: activeModel,
                     inputTokens,
                     outputTokens,
                     cacheReadTokens,
-                    cacheCreationTokens
-                ].join('|')
-                : `delta|${message.id}`,
-            sourceSeq: message.seq,
-            createdAt: message.createdAt,
-            agent,
+                    cacheCreationTokens: 0,
+                    contextWindowTokens: latestContextWindow
+                })
+            }
+        }
+    }
+
+    const entry: CachedFileUsage = { mtimeMs, records, latestContextWindow }
+    fileUsageCache.set(file, entry)
+    return entry
+}
+
+async function extractAgyFileUsage(file: string): Promise<CachedFileUsage | null> {
+    let mtimeMs = 0
+    try { mtimeMs = (await stat(file)).mtimeMs } catch { return null }
+    const cached = fileUsageCache.get(file)
+    if (cached && cached.mtimeMs === mtimeMs) return cached
+
+    let raw: string
+    try { raw = await readFile(file, 'utf8') } catch { return null }
+
+    const records: NativeUsageRecord[] = []
+    let latestContextWindow: number | null = null
+
+    for (const line of raw.split(/\r?\n/)) {
+        if (!line.includes('PLANNER_RESPONSE')) continue
+        let obj: Record<string, unknown> | null = null
+        try { obj = asRecord(JSON.parse(line)) } catch { continue }
+        if (!obj || obj.type !== 'PLANNER_RESPONSE') continue
+
+        const usage = asRecord(obj.usage) ?? obj
+        const inputTokens = firstInt(usage, 'input_tokens', 'inputTokens')
+        const outputTokens = firstInt(usage, 'output_tokens', 'outputTokens')
+        const cacheReadTokens = firstInt(usage, 'cache_read_tokens', 'cache_read_input_tokens', 'cacheReadTokens')
+        const cacheCreationTokens = firstInt(usage, 'cache_creation_tokens', 'cache_creation_input_tokens', 'cacheCreationTokens')
+        const ctxWin = asNumber(usage.context_window ?? usage.contextWindowTokens ?? obj.context_window)
+        if (ctxWin && ctxWin > 0) latestContextWindow = Math.floor(ctxWin)
+        if (inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) continue
+
+        const model = typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : null
+        records.push({
+            sessionKey: file,
+            timestamp: parseTimestamp(obj.created_at, mtimeMs),
+            agent: 'agy',
             model,
-            kind: isCumulative ? 'cumulative' : 'delta',
             inputTokens,
             outputTokens,
             cacheReadTokens,
             cacheCreationTokens,
-            lastInputTokens,
-            lastOutputTokens,
-            lastCacheReadTokens,
-            lastCacheCreationTokens
-        }
+            contextWindowTokens: latestContextWindow
+        })
     }
 
-    return null
+    const entry: CachedFileUsage = { mtimeMs, records, latestContextWindow }
+    fileUsageCache.set(file, entry)
+    return entry
 }
 
-function collectUsageEvents(store: Store, sessions: StoredSession[]): void {
-    const scanStates = store.usage.getScanStates(sessions.map((session) => session.id))
-    for (const session of sessions) {
-        const messageEpoch = store.messages.getMessageEpoch(session.id)
-        const scanState = scanStates.get(session.id)
-        const replaceEvents = !scanState || scanState.messageEpoch !== messageEpoch
-        const afterSeq = replaceEvents ? 0 : scanState.lastSeq
-        const messages = store.messages.getMessagesAfterSeq(session.id, afterSeq)
-        const events = new Map<string, UsageEvent>()
-        let indexedModels: Map<string, string> | null = null
-        const getIndexedModel = (sourceKey: string): string | null => {
-            if (indexedModels === null) {
-                indexedModels = new Map(
-                    store.usage.getEvents([session.id])
-                        .filter((event): event is UsageEvent & { model: string } => event.model !== null)
-                        .map((event) => [event.sourceKey, event.model])
-                )
+async function readDshBilling(dshHomes: readonly string[]): Promise<{ billing: DshBillingSnapshot | null; records: NativeUsageRecord[] }> {
+    let billing: DshBillingSnapshot | null = null
+    const records: NativeUsageRecord[] = []
+
+    for (const dshHome of dshHomes) {
+        const usageFile = join(dshHome, '.dshw-usage.json')
+        if (!existsSync(usageFile)) continue
+        try {
+            const st = await stat(usageFile)
+            const raw = JSON.parse(await readFile(usageFile, 'utf8')) as unknown
+            const obj = asRecord(raw)
+            if (!obj) continue
+            const lastBalance = asNumber(obj.lastBalance ?? obj.balance)
+            const todayUsage = asNumber(obj.todayUsage ?? obj.todayCost ?? obj.todaySpend)
+            const totalInput = firstInt(obj, 'totalInputTokens', 'inputTokens', 'input_tokens')
+            const totalOutput = firstInt(obj, 'totalOutputTokens', 'outputTokens', 'output_tokens')
+            const updatedAt = parseTimestamp(obj.updatedAt ?? obj.timestamp, st.mtimeMs)
+
+            if (!billing || (updatedAt > (billing.updatedAt ?? 0))) {
+                billing = {
+                    lastBalance,
+                    todayUsage,
+                    totalInputTokens: totalInput,
+                    totalOutputTokens: totalOutput,
+                    currency: 'CNY',
+                    updatedAt
+                }
             }
-            return indexedModels.get(sourceKey) ?? null
-        }
-        const fallbackModel = sessionModel(session)
-        for (const message of messages) {
-            const event = parseUsageEvent(session, message)
-            if (!event) continue
-            const existingEvent = events.get(event.sourceKey)
-            const explicitModel = event.model
-            event.model = explicitModel
-                ?? existingEvent?.model
-                ?? getIndexedModel(event.sourceKey)
-                ?? fallbackModel
-            if (event.kind === 'delta' || !existingEvent) {
-                events.set(event.sourceKey, event)
-            } else if (explicitModel !== null) {
-                // A replay may add model metadata missing from the original snapshot.
-                existingEvent.model = explicitModel
+
+            // Optional daily history entries inside .dshw-usage.json
+            const daily = asRecord(obj.daily ?? obj.byDay)
+            if (daily) {
+                for (const [dayKey, dayVal] of Object.entries(daily)) {
+                    const dayObj = asRecord(dayVal)
+                    if (!dayObj) continue
+                    const ts = Date.parse(`${dayKey}T12:00:00Z`)
+                    if (!Number.isFinite(ts)) continue
+                    const inTok = firstInt(dayObj, 'inputTokens', 'input_tokens')
+                    const outTok = firstInt(dayObj, 'outputTokens', 'output_tokens')
+                    const cacheTok = firstInt(dayObj, 'cacheReadTokens', 'cache_read_tokens')
+                    if (inTok + outTok + cacheTok > 0) {
+                        records.push({
+                            timestamp: ts,
+                            agent: 'dsh',
+                            model: typeof dayObj.model === 'string' ? dayObj.model : null,
+                            inputTokens: inTok,
+                            outputTokens: outTok,
+                            cacheReadTokens: cacheTok,
+                            cacheCreationTokens: 0
+                        })
+                    }
+                }
+            } else if (totalInput + totalOutput > 0) {
+                records.push({
+                    timestamp: updatedAt,
+                    agent: 'dsh',
+                    model: null,
+                    inputTokens: totalInput,
+                    outputTokens: totalOutput,
+                    cacheReadTokens: 0,
+                    cacheCreationTokens: 0
+                })
             }
-        }
-        const lastSeq = messages.at(-1)?.seq ?? afterSeq
-        if (messages.length > 0 || replaceEvents) {
-            store.usage.recordScan(
-                session.id,
-                messageEpoch,
-                lastSeq,
-                Array.from(events.values()),
-                replaceEvents
-            )
-        }
+        } catch { /* ignore malformed usage json */ }
     }
+
+    return { billing, records }
 }
 
-type Totals = Omit<UsageSummaryBucket, 'key'>
-
-function emptyTotals(): Totals {
+function emptyBucket(key: string): UsageSummaryBucket {
     return {
+        key,
         inputTokens: 0,
         outputTokens: 0,
         cacheReadTokens: 0,
@@ -278,172 +396,146 @@ function emptyTotals(): Totals {
     }
 }
 
-function addTotals(target: Totals, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheCreationTokens: number): void {
-    target.inputTokens += inputTokens
-    target.outputTokens += outputTokens
-    target.cacheReadTokens += cacheReadTokens
-    target.cacheCreationTokens += cacheCreationTokens
-    // Codex/Kimi inputTokens already includes cached input. Claude's raw
-    // input_tokens excludes cache fields and is normalized before this call.
-    target.totalTokens += inputTokens + outputTokens
-    target.uncachedTokens += Math.max(0, inputTokens - cacheReadTokens) + outputTokens
-    target.requests += 1
+function accumulateBucket(map: Map<string, UsageSummaryBucket>, key: string, rec: NativeUsageRecord): void {
+    const bucket = map.get(key) ?? emptyBucket(key)
+    bucket.inputTokens += rec.inputTokens
+    bucket.outputTokens += rec.outputTokens
+    bucket.cacheReadTokens += rec.cacheReadTokens
+    bucket.cacheCreationTokens += rec.cacheCreationTokens
+    bucket.totalTokens += rec.inputTokens + rec.outputTokens
+    bucket.uncachedTokens += Math.max(0, rec.inputTokens - rec.cacheReadTokens) + rec.outputTokens
+    bucket.requests += 1
+    map.set(key, bucket)
 }
 
-type UsageSnapshot = [number, number, number, number]
-
-function cumulativeSnapshotDelta(
-    current: UsageSnapshot,
-    previous: UsageSnapshot | null,
-    last: UsageSnapshot | null
-): UsageSnapshot {
-    // A provider reset applies to the entire snapshot. Mixing a `last` value
-    // for one regressed counter with deltas from the old baseline for the other
-    // counters invents a request that never existed.
-    const reset = previous === null || current.some((value, index) => value < previous[index])
-    if (reset) return last ?? current
-    return current.map((value, index) => value - previous[index]) as UsageSnapshot
-}
-
-function toBucket(key: string, totals: Totals): UsageSummaryBucket {
-    return { key, ...totals }
-}
-
-function createDayFormatter(timeZone: string): Intl.DateTimeFormat {
-    return new Intl.DateTimeFormat('en-CA', {
-        timeZone,
-        calendar: 'iso8601',
-        numberingSystem: 'latn',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    })
-}
-
-function dayKey(timestamp: number, formatter: Intl.DateTimeFormat): string {
-    const parts = formatter.formatToParts(new Date(timestamp))
-    const year = parts.find((part) => part.type === 'year')?.value
-    const month = parts.find((part) => part.type === 'month')?.value
-    const day = parts.find((part) => part.type === 'day')?.value
-    if (!year || !month || !day) throw new Error('Failed to format usage day')
-    return `${year}-${month}-${day}`
-}
-
-export function getUsageSummary(
-    store: Store,
-    namespace: string,
-    range: string | undefined,
-    timeZone: string = 'UTC'
-): UsageSummaryResponse {
-    const sessions = store.sessions.getSessionsByNamespace(namespace)
-    // This is intentionally lazy. Existing HAPI databases have no usage table;
-    // the first dashboard request backfills history, while later requests only
-    // update the idempotent event rows.
-    collectUsageEvents(store, sessions)
-
+/**
+ * Asynchronous read-only native Token & DSH balance aggregator (v0.11.0 FR-1.2).
+ * Replaces SQLite `usage_events` table scanning with mtime-cached native extraction.
+ */
+export async function getNativeUsageSummary(
+    rangeRaw?: string | null,
+    timeZone: string = 'UTC',
+    options: NativeUsageScanOptions = {}
+): Promise<NativeUsageSummaryResponse> {
+    const range = normalizeRange(rangeRaw)
     const now = Date.now()
-    const days = range === '30d' ? 30 : range === 'all' ? null : 7
-    const from = days === null ? null : now - days * 24 * 60 * 60 * 1000
-    const sessionIds = new Set(sessions.map((session) => session.id))
-    const events = store.usage.getEvents(Array.from(sessionIds))
-    const isInRange = (event: UsageEvent) => (from === null || event.createdAt >= from) && event.createdAt <= now
+    const cutoffMs = rangeCutoffMs(range, now, timeZone)
+    const home = homedir()
 
-    const totals = emptyTotals()
-    const daily = new Map<string, Totals>()
-    const byAgent = new Map<string, Totals>()
-    const byModel = new Map<string, Totals>()
-    const sessionsWithUsage = new Set<string>()
-    const cumulativePrevious = new Map<string, UsageSnapshot>()
-    const cumulativeFingerprints = new Set<string>()
-    const dayFormatter = createDayFormatter(timeZone)
+    const codexHome = options.codexHome?.trim() || process.env.CODEX_HOME?.trim() || join(home, '.codex')
+    const agyHomes = options.agyHomes ?? [
+        join(home, '.gemini', 'antigravity'),
+        join(home, '.gemini', 'antigravity-cli')
+    ]
+    const userDsh = join(home, '.dsh')
+    const envDsh = process.env.DSH_HOME?.trim()
+    const dshHomes = options.dshHomes ?? (
+        envDsh && envDsh.toLowerCase() !== userDsh.toLowerCase()
+            ? [userDsh, envDsh]
+            : [userDsh]
+    )
 
-    for (const event of events) {
-        let inputTokens = event.inputTokens
-        let outputTokens = event.outputTokens
-        let cacheReadTokens = event.cacheReadTokens
-        let cacheCreationTokens = event.cacheCreationTokens
-        let duplicateCumulativeEvent = false
-        if (event.kind === 'cumulative') {
-            const sourceParts = event.sourceKey.split('|')
-            const streamKey = sourceParts.slice(0, 3).join('|')
-            const previous = cumulativePrevious.get(streamKey) ?? null
-            const current: UsageSnapshot = [
-                event.inputTokens,
-                event.outputTokens,
-                event.cacheReadTokens,
-                event.cacheCreationTokens
-            ]
-            const last: UsageSnapshot | null = event.lastInputTokens !== null
-                && event.lastOutputTokens !== null
-                && event.lastCacheReadTokens !== null
-                && event.lastCacheCreationTokens !== null
-                ? [
-                    event.lastInputTokens,
-                    event.lastOutputTokens,
-                    event.lastCacheReadTokens,
-                    event.lastCacheCreationTokens
-                ]
-                : null
-            const delta = cumulativeSnapshotDelta(current, previous, last)
-            inputTokens = delta[0]
-            outputTokens = delta[1]
-            cacheReadTokens = delta[2]
-            cacheCreationTokens = delta[3]
-            cumulativePrevious.set(streamKey, current)
-            const turnId = sourceParts[3]
-            if (turnId) {
-                const fingerprint = [
-                    event.sessionId,
-                    turnId,
-                    event.inputTokens,
-                    event.outputTokens,
-                    event.cacheReadTokens,
-                    event.cacheCreationTokens,
-                    event.lastInputTokens,
-                    event.lastOutputTokens,
-                    event.lastCacheReadTokens,
-                    event.lastCacheCreationTokens
-                ].join('|')
-                duplicateCumulativeEvent = cumulativeFingerprints.has(fingerprint)
-                cumulativeFingerprints.add(fingerprint)
-            }
+    const allRecords: NativeUsageRecord[] = []
+    const contextWindowByAgent: Record<string, number> = {}
+
+    // 1. Codex native .jsonl
+    const codexFiles = await collectFilesRecursive(join(codexHome, 'sessions'), name => name.endsWith('.jsonl'), 4)
+    for (const file of codexFiles) {
+        const extracted = await extractCodexFileUsage(file)
+        if (!extracted) continue
+        if (extracted.latestContextWindow) {
+            contextWindowByAgent.codex = extracted.latestContextWindow
         }
-        if (duplicateCumulativeEvent || !isInRange(event) || inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) continue
-        // Cache reads and writes partition processed input. Preserve the
-        // request and its primary token counts when a provider emits an
-        // impossible partition, but conservatively decline to credit either
-        // cache bucket because their split is not trustworthy.
-        if (cacheReadTokens + cacheCreationTokens > inputTokens) {
-            cacheReadTokens = 0
-            cacheCreationTokens = 0
-        }
-        addTotals(totals, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens)
-        const eventDayKey = dayKey(event.createdAt, dayFormatter)
-        const dailyTotals = daily.get(eventDayKey) ?? emptyTotals()
-        addTotals(dailyTotals, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens)
-        daily.set(eventDayKey, dailyTotals)
-        const agentTotals = byAgent.get(event.agent) ?? emptyTotals()
-        addTotals(agentTotals, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens)
-        byAgent.set(event.agent, agentTotals)
-        const modelKey = event.model ?? 'unknown'
-        const modelTotals = byModel.get(modelKey) ?? emptyTotals()
-        addTotals(modelTotals, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens)
-        byModel.set(modelKey, modelTotals)
-        sessionsWithUsage.add(event.sessionId)
+        for (const rec of extracted.records) allRecords.push(rec)
     }
 
-    const sortBuckets = (values: Map<string, Totals>): UsageSummaryBucket[] => Array.from(values.entries())
-        .map(([key, value]) => toBucket(key, value))
-        .sort((a, b) => b.totalTokens - a.totalTokens)
+    // 2. AGY native transcript.jsonl
+    for (const agyHome of agyHomes) {
+        const brainDir = join(agyHome, 'brain')
+        if (!existsSync(brainDir)) continue
+        try {
+            const entries = await readdir(brainDir, { withFileTypes: true })
+            for (const entry of entries) {
+                if (!entry.isDirectory()) continue
+                const transcriptPath = join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl')
+                if (!existsSync(transcriptPath)) continue
+                const extracted = await extractAgyFileUsage(transcriptPath)
+                if (!extracted) continue
+                if (extracted.latestContextWindow) {
+                    contextWindowByAgent.agy = extracted.latestContextWindow
+                }
+                for (const rec of extracted.records) allRecords.push(rec)
+            }
+        } catch { /* ignore */ }
+    }
+
+    // 3. DSH ~/.dsh/.dshw-usage.json + live ACP streaming events
+    const dshData = await readDshBilling(dshHomes)
+    for (const rec of dshData.records) allRecords.push(rec)
+    for (const live of liveStreamingUsage) {
+        if (live.contextWindowTokens && live.contextWindowTokens > 0) {
+            contextWindowByAgent[live.agent] = live.contextWindowTokens
+        }
+        // Always include live DSH ACP stream records (since .zstd files don't store usage)
+        if (live.agent === 'dsh') {
+            allRecords.push(live)
+        }
+    }
+
+    const totals = emptyBucket('totals')
+    const sessionKeys = new Set<string>()
+    const byDayMap = new Map<string, UsageSummaryBucket>()
+    const byAgentMap = new Map<string, UsageSummaryBucket>()
+    const byModelMap = new Map<string, UsageSummaryBucket>()
+    const todayKey = formatDayKey(now, timeZone)
+
+    for (const rec of allRecords) {
+        if (range === 'today') {
+            if (formatDayKey(rec.timestamp, timeZone) !== todayKey) continue
+        } else if (cutoffMs > 0 && rec.timestamp < cutoffMs) {
+            continue
+        }
+        totals.inputTokens += rec.inputTokens
+        totals.outputTokens += rec.outputTokens
+        totals.cacheReadTokens += rec.cacheReadTokens
+        totals.cacheCreationTokens += rec.cacheCreationTokens
+        totals.totalTokens += rec.inputTokens + rec.outputTokens
+        totals.uncachedTokens += Math.max(0, rec.inputTokens - rec.cacheReadTokens) + rec.outputTokens
+        totals.requests += 1
+        sessionKeys.add(rec.sessionKey ?? `${rec.agent}:${formatDayKey(rec.timestamp, timeZone)}`)
+
+        accumulateBucket(byDayMap, formatDayKey(rec.timestamp, timeZone), rec)
+        accumulateBucket(byAgentMap, rec.agent, rec)
+        if (rec.model) {
+            accumulateBucket(byModelMap, rec.model, rec)
+        }
+    }
+
+    const daily = Array.from(byDayMap.values()).sort((a, b) => a.key.localeCompare(b.key))
+    const byAgent = Array.from(byAgentMap.values()).sort((a, b) => b.totalTokens - a.totalTokens)
+    const byModel = Array.from(byModelMap.values()).sort((a, b) => b.totalTokens - a.totalTokens)
 
     return {
-        range: { from, to: now },
-        totals: { ...totals, sessions: sessionsWithUsage.size },
-        daily: Array.from(daily.entries())
-            .map(([key, value]) => toBucket(key, value))
-            .sort((a, b) => a.key.localeCompare(b.key)),
-        byAgent: sortBuckets(byAgent),
-        byModel: sortBuckets(byModel),
-        updatedAt: now
+        range: {
+            from: cutoffMs > 0 ? cutoffMs : null,
+            to: now
+        },
+        totals: {
+            inputTokens: totals.inputTokens,
+            outputTokens: totals.outputTokens,
+            cacheReadTokens: totals.cacheReadTokens,
+            cacheCreationTokens: totals.cacheCreationTokens,
+            totalTokens: totals.totalTokens,
+            uncachedTokens: totals.uncachedTokens,
+            requests: totals.requests,
+            sessions: sessionKeys.size
+        },
+        daily,
+        byAgent,
+        byModel,
+        updatedAt: now,
+        sourceMode: 'native',
+        dshBilling: dshData.billing,
+        contextWindowByAgent
     }
 }

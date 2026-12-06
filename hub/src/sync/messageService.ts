@@ -204,9 +204,6 @@ export class MessageService {
     }
 
     private queueGated(sessionId: string): boolean {
-        const session = this.store.sessions.getSession(sessionId)
-        const task = session ? this.store.harness.taskForSession(session.namespace, sessionId) : null
-        if (task?.control && task.control.phase !== 'synced') return true
         if (!this.controlled(sessionId)) return false
         return this.store.sessions.getSession(sessionId)?.queueControl?.phase !== 'synced'
             || this.queueReady?.(sessionId) !== true
@@ -1017,32 +1014,6 @@ export class MessageService {
             && (!original || original.status === 'absent')) {
             throw new QueueControlError('configuration_unconfirmed', session?.queueControl)
         }
-        let immutableSnapshot: HarnessConfigSnapshot | undefined
-        let piConfiguration: import('@hapi/protocol').HarnessInputConfiguration | undefined
-        if (session && metadata?.harnessTask && (!original || original.status === 'absent')) {
-            const model = metadata.harnessDesiredConfiguration?.model
-            const task = this.store.harness.taskForSession(session.namespace, sessionId)
-            const snapshotId = task?.mainMemberId === metadata.harnessTask.memberId ? task.configSnapshotId : metadata.harnessTask.configSnapshotId
-            const baseline = snapshotId ? this.store.harness.snapshot(session.namespace, snapshotId) : null
-            const actual = HarnessInputConfigurationSchema.safeParse({ configSnapshotId: randomUUID(), model, effort: metadata.harnessDesiredConfiguration?.effort })
-            if (!metadata.harnessTask.ready || metadata.runtimeConfiguration?.status !== 'applied' || !baseline || !actual.success
-                || metadata.piCatalogRefreshPending || baseline.main.model.providerId !== model?.provider) {
-                throw new QueueControlError('configuration_unconfirmed', session.queueControl)
-            }
-            const connections = baseline.connections.map(expected => this.store.harness.connection(session.namespace, expected.connectionId))
-            const mainConnection = this.store.harness.connection(session.namespace, baseline.main.model.connectionId)
-            if (connections.some(item => !item || item.credentialStatus !== 'configured' || item.catalogStatus !== 'available')
-                || !mainConnection?.models.some(item => item.providerId === model.provider && item.modelId === actual.data.model.modelId)) {
-                throw new QueueControlError('model_connection_unavailable', session.queueControl)
-            }
-            piConfiguration = actual.data
-            immutableSnapshot = { ...baseline, configSnapshotId: actual.data.configSnapshotId, createdAt: Date.now(), main: {
-                ...baseline.main,
-                model: { ...baseline.main.model, modelId: actual.data.model.modelId, providerId: actual.data.model.provider },
-                thinking: { mode: 'value', value: actual.data.effort },
-            }, connections: connections.map(item => ({ connectionId: item!.connectionId,
-                credentialRevision: item!.credentialRevision, catalogRevision: item!.catalogRevision })) }
-        }
 
         const content = {
             role: 'user',
@@ -1061,7 +1032,6 @@ export class MessageService {
         // it (Shared Codex clientUserMessageId), and (session, localId) is the
         // only dedupe key. A sender that omits one gets a hub-minted id.
         const inserted = this.store.runInTransaction(() => {
-            if (immutableSnapshot && session) this.store.harness.saveSnapshot(session.namespace, immutableSnapshot)
             const inserted = this.store.addMessageForCurrentSession(
             sessionId,
             content,
@@ -1072,14 +1042,10 @@ export class MessageService {
                 const target = this.store.sessions.getSession(inserted.sessionId)!
                 const targetMetadata = target.metadata as Metadata | null
                 const desiredDsh = targetMetadata?.dshDesiredConfiguration
-                const harnessTask = targetMetadata?.harnessTask ? this.store.harness.task(target.namespace, targetMetadata.harnessTask.taskId) : null
-                const member = harnessTask ? this.store.harness.members(target.namespace, harnessTask.taskId).find(item => item.sessionId === target.id) : null
-                const executionId = member?.role === 'worker' ? member.executionId ?? undefined
-                    : harnessTask ? (deliveryMode === 'steer' ? harnessTask.executionId ?? randomUUID() : randomUUID()) : undefined
-                const mode = { ...(executionId ? { executionId } : {}), model: target.model, ...(targetMetadata?.flavor === 'dsh' ? {
+                const mode = { model: target.model, ...(targetMetadata?.flavor === 'dsh' ? {
                     model: desiredDsh?.model !== undefined ? desiredDsh.model : target.model,
                     effort: desiredDsh?.effort !== undefined ? desiredDsh.effort : target.effort,
-                } : {}), ...(piConfiguration ? { pi: piConfiguration } : {}) }
+                } : {}) }
                 this.store.queueControls.saveMessageSnapshots(inserted.sessionId, target.namespace, [{ localId: inserted.message.localId, mode, held: false }])
                 inserted.message.queueMode = mode
             }

@@ -1,11 +1,11 @@
 # AnyHarness 文档中心（README）
 
 - **最近更新**：2026-12-05
-- **仓库模式**：纯本地 Git 仓库（`main` 为当前开发主线，当前活跃规划版本为 `v0.10.0`；`v0.9.0` 三轮演进已完工发版并归档，`anyharness/v0.4.0` 为 `v0.4.0` 正式封版基线，`archive/v0.3.0-pi` 为旧版完整快照，`base/hapi-upstream` 为上游分叉基线）
+- **仓库模式**：纯本地 Git 仓库（`main` 为当前开发主线，当前活跃规划版本为 `v0.12.0`；`v0.11.0` 代码与必要验证已完工归档，双端打包顺延至 `v0.13.0` 后统一出包；`v0.10.0` 及 `v0.9.0` 均已完工发版并归档，`anyharness/v0.4.0` 为 `v0.4.0` 正式封版基线，`archive/v0.3.0-pi` 为旧版完整快照，`base/hapi-upstream` 为上游分叉基线）
 
 > **致开发者与协作 Agent（渐进式披露入口）**  
 > 本项目按 **「长期总领文档 + 分版本三件套（`PRD.md` / `DESIGN.md` / `EXECUTION.md`）」** 组织。  
-> 当前活跃规划版本为 **`v0.10.0`（稳态修复与交互重构，两批五阶段，Draft 待执行）**；历史 `v0.7.0`–`v0.9.0` 三轮演进已**全部完工并归档只读**。
+> 当前规划了体量可控的新三轮演进路线：**`v0.11.0`（代码完工已归档，打包顺延）** → **`v0.12.0`（当前活跃 · 薄连接器注册表、通用 ACP 扩展与 DSH/Codex 官方直连）** → **`v0.13.0`（通用 Electron CDP 桥接与 Antigravity 桌面直连，并三轮统一双端出包）**；`v0.10.0` 及历史 `v0.7.0`–`v0.9.0` 均已完工交付。
 
 ---
 
@@ -14,16 +14,18 @@
 | 层级 | 文档 | 单一职责说明 |
 |---|---|---|
 | **项目宪章** | [PRODUCT（项目总纲与职责边界）](PRODUCT.md) | 电脑研发主体 + 桌面 Agent GUI 手机化适配定位、Claude Editorial 美学与四端契约 |
-| **演进治理** | [ROADMAP（版本矩阵与分支治理）](ROADMAP.md) | `v0.7.0` 待启动路线、`v0.6.0`–`v0.2.0` 归档基线、本地 Git 分支/Tag 规范与排除清单 |
+| **演进治理** | [ROADMAP（版本矩阵与分支治理）](ROADMAP.md) | `v0.11.0`–`v0.13.0` 新三轮路线、`v0.10.0`–`v0.2.0` 已交付/归档基线、本地 Git 分支/Tag 规范与排除清单 |
 | **视觉基准资产** | [灵动岛五态设计稿](design/) | 灵动岛交互状态参考资产（配色与排版以 Claude Editorial 规范为准） |
 
 ---
 
-## 2. 当前活跃版本（v0.10.0 · 待执行）
+## 2. 新三轮演进规划（v0.11.0 → v0.12.0 → v0.13.0 · 含红队暗坑 #1–#10 防护）
 
 | 触发口令 | 版本 | 核心范围 | 权威三件套入口 |
 |---|---|---|---|
-| **「开始第一批」** / **「开始 v0.10.0」** | **v0.10.0（已发布交付）** | **第一批（Stage 0–1）**：根治手机发消息闪退与重启死循环（含安全模式）、Windows 零黑框、休眠会话预切模型与自动恢复、统一状态词表/错误码/默认设置中心、AGY 权限与标题附件收口；<br>**第二批（Stage 2–4）**：灵动岛重构（目录排序/调高度/关闭）、聊天阅读减密与标点修复、图片预览、新建入口统一、电脑端已配对/未配对双态与可交互工作目录、真实自检降噪补单测及双端发版 | [EXECUTION（第一实现权威）](versions/v0.10.0/EXECUTION.md) · [PRD](versions/v0.10.0/PRD.md) · [DESIGN（含红线 RL-1–RL-9）](versions/v0.10.0/DESIGN.md) |
+| **「开始 v0.12.0」** / **「开始 Stage 0」** | **v0.12.0（当前活跃 · 薄注册表、ACP 扩展与官方直连）** | 落地轻量 `ConnectorRegistry`（完整 5 维契约 + 16 项能力标志位）+ **通用 ACP 新厂商配置化接入入口**（保留主力原生强协议不降级）；打通 **DSH Desktop（Cordis 插件 · 熔断/单入口防重/更新巡检/救砖）** 与 **Codex Desktop（补 Windows 内置二进制探测 + 共享 `app-server daemon`）** 两条官方协议直连 | [EXECUTION（第一实现权威）](versions/v0.12.0/EXECUTION.md) · [PRD](versions/v0.12.0/PRD.md) · [DESIGN（含红线 RL-1–RL-9）](versions/v0.12.0/DESIGN.md) |
+| **「开始 v0.13.0」** *(待 v0.12.0 收官后)* | **v0.13.0（下一轮 · 通用 Electron CDP 与 AGY 直连）** | 抽离通用仅限 `127.0.0.1` 的 **`ElectronCdpTransport` 积木**（默认端口 **`9333`** 避开 `9222`、Electron 宿主严格校验防误连 Chrome、热更新选择器表 + 唯一断言 + 防发错窗口），首批适配 **Antigravity Desktop 2.0** 与底座单实例锁检测一键启动（未来可复用于 Claude Desktop 等），并完成 `v0.11.0`–`v0.13.0` 双端统一出包 | [EXECUTION（预规划）](versions/v0.13.0/EXECUTION.md) · [PRD](versions/v0.13.0/PRD.md) · [DESIGN（含红线 RL-1–RL-9）](versions/v0.13.0/DESIGN.md) |
+| **「开始 v0.11.0」** *(已完工归档)* | **v0.11.0（代码完工并归档 · 打包顺延至 v0.13.0 后）** | 清 7 个废弃 CLI Agent、Hub `cursor/`、全链路 FCM/Firebase、12 张废表（v37→v39）；原生存储归位（异步直读 + `LiveStreamBuffer` 零双存）+ 原生 Token/DSH 余额直提；机器级能力快照与休眠预选 + `/api/agent-defaults`；四处多 Agent 多选筛选；合并 `hapi host` 单进程宿主与 `HostSupervisor` | [EXECUTION（已归档）](versions/v0.11.0/EXECUTION.md) · [PRD（已归档）](versions/v0.11.0/PRD.md) · [DESIGN（已归档）](versions/v0.11.0/DESIGN.md) |
 
 ---
 
@@ -41,6 +43,7 @@
 
 各版本 `PRD.md`、`DESIGN.md`、`EXECUTION.md` 均随对应版本归入只读历史，不回改历史规格与结论：
 
+- **v0.10.0（稳态修复与交互重构 · 前台服务防崩安全模式、Windows 全链路零黑框、休眠切模型与默认设置中心、灵动岛与双端交互降噪重整及双端发版）**：[EXECUTION（已交付）](versions/v0.10.0/EXECUTION.md) · [PRD](versions/v0.10.0/PRD.md) · [DESIGN](versions/v0.10.0/DESIGN.md)
 - **v0.9.0（第三轮 · 智能按需保活与零震动分级提醒、跨目录全文检索与单手提效、日常断头路清零、Windows 开发者快捷打开/托盘通知/加密组网放行/OTA 二维码及 `v0.5.0`–`v0.9.0` 双端统一发版）**：[EXECUTION（已归档）](versions/v0.9.0/EXECUTION.md) · [PRD](versions/v0.9.0/PRD.md) · [DESIGN](versions/v0.9.0/DESIGN.md)
 - **v0.8.0（第二轮 · 原生 CLI 能力单源驱动与 SSE 实时提速、Codex 便携式 Diff 与内联 Diff、原子化文件传输与 6 目录缓存治理）**：[EXECUTION（已归档）](versions/v0.8.0/EXECUTION.md) · [PRD](versions/v0.8.0/PRD.md) · [DESIGN](versions/v0.8.0/DESIGN.md)
 

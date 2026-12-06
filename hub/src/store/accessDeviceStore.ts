@@ -191,7 +191,6 @@ export class AccessDeviceStore {
             this.db.query('UPDATE access_devices SET revoked_at=?,version=version+1 WHERE namespace=? AND id=?')
                 .run(Date.now(), namespace, id)
         }
-        this.db.query('DELETE FROM fcm_devices WHERE namespace=? AND device_id=?').run(namespace, id)
         this.lastTouchedAt.delete(`${namespace}:${id}`)
         for (const listener of this.listeners) listener(namespace, id)
         return this.get(namespace, id)

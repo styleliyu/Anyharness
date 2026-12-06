@@ -118,16 +118,6 @@
                 android:value="true" />
         </service>
 
-        <!-- FCM entry point (B-M4a). Data-only messages per the companion
-             contract; inert when no Firebase config is present. -->
-        <service
-            android:name=".fcm.HapiFirebaseMessagingService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
-
         <!-- Notification action taps (Allow / Deny / Reply / Dismiss). -->
         <receiver
             android:name=".fcm.NotificationActionReceiver"

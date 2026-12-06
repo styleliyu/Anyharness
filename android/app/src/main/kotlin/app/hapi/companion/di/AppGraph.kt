@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.core.app.NotificationManagerCompat
 import app.hapi.companion.fcm.PushNotifications
-import app.hapi.companion.fcm.RegisterDeviceWorker
 import app.hapi.companion.feature.newsession.DataStoreNewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.pairing.PairingClient
@@ -25,10 +24,6 @@ import app.hapi.companion.feature.taskwatch.LocalAlertEngine
 import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchService
 import java.io.File
-import app.hapi.data.push.EncryptedPrefsPushIdentityStore
-import app.hapi.data.push.PushIdentityManager
-import app.hapi.data.push.PushMessageDecoder
-import app.hapi.companion.push.PushBinding
 import app.hapi.data.api.HapiApi
 import app.hapi.data.auth.AuthEvents
 import app.hapi.data.auth.AuthTerminalReason
@@ -36,8 +31,6 @@ import app.hapi.data.auth.CredentialStore
 import app.hapi.data.auth.EncryptedPrefsCredentialStore
 import app.hapi.data.auth.HubRegistry
 import app.hapi.data.auth.HubRegistryStorage
-import app.hapi.data.push.ApiPushDeviceGateway
-import app.hapi.data.push.DeviceRegistrar
 import app.hapi.data.push.PushActionRunner
 import app.hapi.data.push.PushHubAccess
 import app.hapi.protocol.pairing.BindLink
@@ -255,36 +248,10 @@ class AppGraph(context: Context) {
         },
     )
 
-    /** Executes notification actions with active-hub-first resolution. */
+    /** Executes local notification quick-actions with active-hub-first resolution. */
     fun pushActionRunner(hubUrl: String): PushActionRunner = PushActionRunner(pushHubAccess, hubUrl)
 
-    /**
-     * FCM device registration fan-out: every paired hub gets this install's
-     * token and persisted encryption identity (`POST /api/devices/register`).
-     * All entry points no-op when Firebase isn't configured
-     * ([PushBinding.currentToken] returns null).
-     */
-    val pushIdentityManager = PushIdentityManager(EncryptedPrefsPushIdentityStore(appContext))
-    val pushMessageDecoder = PushMessageDecoder(pushIdentityManager::existingKey)
-
-    val deviceRegistrar: DeviceRegistrar = DeviceRegistrar(
-        registry = hubRegistry,
-        gateway = ApiPushDeviceGateway(pushHubAccess),
-        tokenSource = { PushBinding.currentToken(appContext) },
-        identities = { withContext(Dispatchers.IO) { pushIdentityManager.getOrCreate() } },
-        retryScheduler = { hubUrl -> RegisterDeviceWorker.enqueueRetry(appContext, hubUrl) },
-        scope = scope,
-    )
-
-    /** `onNewToken` hook: waits for the roster load, then re-registers everywhere. */
-    fun onPushTokenRotated(token: String) {
-        scope.launch {
-            awaitReady()
-            deviceRegistrar.onNewToken(token)
-        }
-    }
-
-    /** Suspends until the persisted hub roster is loaded (workers, FCM paths). */
+    /** Suspends until the persisted hub roster is loaded (workers, notification actions). */
     suspend fun awaitReady() {
         ready.first { it }
     }
@@ -320,9 +287,6 @@ class AppGraph(context: Context) {
             }
             hubRegistry.load()
             mutableReady.value = true
-            // Roster is loaded: the registrar's first emission re-registers
-            // every persisted hub (cheap upsert), then fresh pairings as added.
-            deviceRegistrar.start()
             if (!app.hapi.companion.feature.settings.AppDiagnosticsLog.safeModeActive.value) {
                 startKeepAliveAndLocalAlerts()
             }
@@ -468,7 +432,6 @@ class AppGraph(context: Context) {
      * none). The active [HubGraph] swap follows via the registry observer.
      */
     suspend fun signOut(hubUrl: String) {
-        withTimeoutOrNull(UNREGISTER_TIMEOUT_MS) { deviceRegistrar.unregisterHub(hubUrl) }
         withContext(Dispatchers.IO) { credentialStore.delete(hubUrl) }
         hubRegistry.removeHub(hubUrl)
     }

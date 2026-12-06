@@ -34,7 +34,12 @@ const ALLOWED_CHANNELS = [
     'export-diagnostics',
     'rotate',
     'open-data',
-    'docs'
+    'docs',
+    'get-agent-defaults',
+    'save-agent-defaults',
+    'get-capabilities-catalog',
+    'get-storage-status',
+    'purge-legacy-messages'
 ];
 
 const bridge = Object.fromEntries(ALLOWED_CHANNELS.map(name => [name, call(name)]));

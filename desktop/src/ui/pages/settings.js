@@ -363,6 +363,26 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
     void refreshOta();
 
     $('open-data-btn').addEventListener('click', () => api['open-data']());
+    $('purge-legacy-btn')?.addEventListener('click', async () => {
+        const btn = $('purge-legacy-btn');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await api['purge-legacy-messages']();
+            const freedKb = ((res?.freedBytes || 0) / 1024).toFixed(1);
+            const deleted = res?.deletedMessages ?? 0;
+            setTextIfChanged(
+                $('storage-legacy-summary'),
+                deleted > 0
+                    ? `已清理 ${deleted} 条旧版冗余历史缓存（释放 ${freedKb} KB），待发与定时任务已保留。`
+                    : '当前已无旧版冗余历史缓存，磁盘处于最精简状态。'
+            );
+            showToast(deleted > 0 ? `已清理 ${deleted} 条旧版缓存` : '当前无旧版冗余缓存可清理');
+        } catch (error) {
+            showToast(error.message || '清理旧版历史缓存失败', true);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    });
     $('rotate-creds-btn').addEventListener('click', async () => {
         try {
             await api.rotate();

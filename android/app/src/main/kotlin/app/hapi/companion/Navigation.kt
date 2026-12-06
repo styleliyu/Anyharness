@@ -349,7 +349,6 @@ fun HapiNavigation() {
                 onOpenUsage = { navController.navigate(Routes.SETTINGS_USAGE) },
                 onOpenStorage = { navController.navigate(Routes.SETTINGS_STORAGE) },
                 connectionChrome = hubGraph.connectionChrome,
-                runnerSkewChrome = hubGraph.runnerSkewChrome,
             )
         }
 
@@ -835,6 +834,7 @@ private class StorageViewModelHolder(hubGraph: HubGraph) : ViewModel() {
     val viewModel = StorageViewModel(
         gateway = hubGraph.session.api::getSqliteStorageUsage,
         scope = scope,
+        purgeLegacyGateway = hubGraph.session.api::purgeLegacyMessages,
     )
 
     override fun onCleared() {

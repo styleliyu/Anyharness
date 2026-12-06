@@ -41,13 +41,9 @@ vi.mock('socket.io-client', () => ({
 import { ApiSessionClient } from '@/api/apiSession'
 import { PermissionAdapter } from './permissionAdapter'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
-import { CopilotPermissionHandler } from '@/copilot/utils/permissionHandler'
-import { GrokPermissionHandler } from '@/grok/utils/permissionHandler'
-import { OpencodePermissionHandler } from '@/opencode/utils/permissionHandler'
 
 describe.each([
-    PermissionAdapter, AcpPermissionHandler, CopilotPermissionHandler,
-    GrokPermissionHandler, OpencodePermissionHandler
+    PermissionAdapter, AcpPermissionHandler
 ].map(Handler => ({ name: Handler.name, Handler })))('$name JSON permission state', ({ Handler }) => {
 
     it.each([

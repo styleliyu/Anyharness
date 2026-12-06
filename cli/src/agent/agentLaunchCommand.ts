@@ -90,13 +90,40 @@ export function executableCandidates(
         .flatMap((directory) => extensions.map((extension) => pathApi.join(directory, command + extension)))
 }
 
+const EXECUTABLE_CACHE_TTL_MS = 60_000
+const executableResolutionCache = new Map<string, { resolved: string | null; expiresAt: number }>()
+
+/** Clear cached PATH executable resolutions (called on agent config hot-reload or in tests). */
+export function clearExecutableResolutionCache(): void {
+    executableResolutionCache.clear()
+}
+
 export function resolveExecutable(
     command: string,
     options: Parameters<typeof executableCandidates>[1] & {
         isExecutable?: (path: string) => boolean
+        bypassCache?: boolean
     } = {},
 ): string | null {
     const platform = options.platform ?? process.platform
+    const canCache = !options.isExecutable && !options.bypassCache
+    const cacheKey = canCache
+        ? JSON.stringify([
+            command,
+            platform,
+            options.pathValue ?? process.env.PATH ?? '',
+            options.pathExt ?? process.env.PATHEXT ?? '',
+            options.cwd ?? process.cwd(),
+        ])
+        : null
+
+    if (cacheKey) {
+        const cached = executableResolutionCache.get(cacheKey)
+        if (cached && Date.now() < cached.expiresAt) {
+            return cached.resolved
+        }
+    }
+
     const isExecutable = options.isExecutable ?? ((path: string) => {
         try {
             if (!existsSync(path) || !statSync(path).isFile()) return false
@@ -107,5 +134,12 @@ export function resolveExecutable(
         }
     })
 
-    return executableCandidates(command, options).find(isExecutable) ?? null
+    const resolved = executableCandidates(command, options).find(isExecutable) ?? null
+    if (cacheKey) {
+        executableResolutionCache.set(cacheKey, {
+            resolved,
+            expiresAt: Date.now() + EXECUTABLE_CACHE_TTL_MS,
+        })
+    }
+    return resolved
 }

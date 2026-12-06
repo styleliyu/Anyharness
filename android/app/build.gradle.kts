@@ -1,5 +1,4 @@
 import java.util.Properties
-import groovy.json.JsonSlurper
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -8,33 +7,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     // New-session form draft + prefs persist as JSON blobs in DataStore (B-M3d).
     alias(libs.plugins.kotlin.serialization)
-    // com.google.gms.google-services is applied CONDITIONALLY below (B-M4a):
-    // the plugin hard-fails when app/google-services.json is missing, and the
-    // repo must build green without any Firebase project configured.
-}
-
-// FCM (B-M4a): official builds inject google-services.json in CI; self-builders
-// drop in their own (see ../README.md "Firebase / push"); everyone else builds
-// without it — Firebase then never initializes and PushBinding reports push as
-// unavailable, so every push code path no-ops cleanly.
-val officialBuild = providers.gradleProperty("hapiOfficialBuild").map(String::toBooleanStrict).orElse(false).get()
-val googleServicesFile = file("google-services.json")
-if (officialBuild) {
-    require(googleServicesFile.isFile) { "Official builds require app/google-services.json" }
-    val expectedProject = providers.gradleProperty("hapiFirebaseProjectId").orNull?.trim()
-    require(!expectedProject.isNullOrBlank()) { "Official builds require -PhapiFirebaseProjectId=<official relay project>" }
-    val firebase = JsonSlurper().parse(googleServicesFile) as? Map<*, *>
-    val project = firebase?.get("project_info") as? Map<*, *>
-    require(project?.get("project_id") == expectedProject) { "Firebase project must match the official relay project" }
-    val clients = firebase?.get("client") as? List<*>
-    require(clients?.any { client ->
-        val info = (client as? Map<*, *>)?.get("client_info") as? Map<*, *>
-        val android = info?.get("android_client_info") as? Map<*, *>
-        android?.get("package_name") == "run.hapi.companion"
-    } == true) { "Official Firebase configuration must include run.hapi.companion" }
-}
-if (googleServicesFile.exists()) {
-    apply(plugin = "com.google.gms.google-services")
 }
 
 // Release signing: an UPLOAD key only — Play App Signing holds the real
@@ -58,6 +30,7 @@ fun signingSecret(property: String, env: String): String? =
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
         ?: localProperties.getProperty(property)?.takeIf { it.isNotBlank() }
 
+val officialBuild = providers.gradleProperty("hapiOfficialBuild").map(String::toBooleanStrict).orElse(false).get()
 val uploadKeystorePath = signingSecret("hapiUploadKeystore", "HAPI_UPLOAD_KEYSTORE")
     ?.replaceFirst(Regex("^~"), System.getProperty("user.home"))
 
@@ -78,9 +51,9 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("hapiVersionCode").map { value ->
             value.toInt().also { require(it > 0) { "hapiVersionCode must be positive" } }
-        }.orElse(10).get()
+        }.orElse(11).get()
         // AnyHarness distribution version; wire protocol is versioned independently.
-        versionName = providers.gradleProperty("hapiVersionName").orElse("0.10.0").get()
+        versionName = providers.gradleProperty("hapiVersionName").orElse("0.11.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -175,18 +148,8 @@ dependencies {
     // media (video/audio/file) through the same authed hub client Coil uses.
     implementation(libs.okhttp)
 
-    // FCM push + notification actions (B-M4a). firebase-messaging is always on
-    // the classpath; whether it *activates* depends on google-services.json
-    // (conditional plugin above) — PushBinding gates every use at runtime.
-    implementation(libs.firebase.messaging)
+    // Local notification quick-action workers (WorkManager).
     implementation(libs.androidx.work.runtime.ktx)
-    constraints {
-        // Version floor only: firebase-messaging → play-services-base drags in
-        // androidx.fragment 1.1.0, whose broken permission-result routing makes
-        // lintVital reject any ActivityResult use (MainActivity's
-        // POST_NOTIFICATIONS prompt). Nothing in the app uses fragments.
-        implementation(libs.androidx.fragment)
-    }
 
     // Markdown rendering (B-M2d1). commonmark comes through :core:protocol's
     // `api` too; declared here because ui/markdown walks the AST types directly.

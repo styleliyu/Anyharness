@@ -1,17 +1,13 @@
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
+import { LiveStreamBuffer } from './sync/liveStreamBuffer'
 import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
-import { startManagerServer, startWebServer } from './web/server'
+import { startManagerServer, startWebServer, type HostConfigHotReloadHandler } from './web/server'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { createSocketServer } from './socket/server'
 import { SSEManager } from './sse/sseManager'
-import { FcmService } from './fcm/fcmService'
-import { FcmNotificationChannel } from './fcm/fcmNotificationChannel'
-import { resolveAndroidPushConfig } from './fcm/androidPushConfig'
-import { AndroidRelayService } from './fcm/androidRelayService'
-import { RelayClient } from './push-native/relayClient'
 import { VisibilityTracker } from './visibility/visibilityTracker'
 import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
@@ -91,10 +87,12 @@ function mergeCorsOrigins(base: string[], extra: string[]): string[] {
 
 export interface HubInstance {
     stop(): Promise<void>
+    listenPort: number
 }
 
 export interface StartHubOptions {
     args?: string[]
+    onHotReloadConfig?: HostConfigHotReloadHandler
 }
 
 export async function startHub(options: StartHubOptions = {}): Promise<HubInstance> {
@@ -153,11 +151,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     visibilityTracker = new VisibilityTracker()
     sseManager = new SSEManager(30_000, visibilityTracker)
+    const liveStreamBuffer = new LiveStreamBuffer()
 
     const socketServer = createSocketServer({
         store,
         jwtSecret,
         corsOrigins,
+        liveStreamBuffer,
         getSession: (sessionId) => {
             if (syncEngine) {
                 return syncEngine.getSession(sessionId) ?? null
@@ -176,23 +176,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId)
     })
 
-    syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
+    syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager, { liveStreamBuffer })
 
-    const androidPushConfig = resolveAndroidPushConfig(config)
     const notificationChannels: NotificationChannel[] = []
-    if (androidPushConfig.mode === 'fcm') {
-        const { fcm } = androidPushConfig
-        const sender = new FcmService(fcm.projectId, fcm.serviceAccount, store)
-        notificationChannels.push(new FcmNotificationChannel(sender, sseManager, visibilityTracker, store))
-        console.log(`[Hub] Android push: fcm (project: ${fcm.projectId})`)
-    } else if (androidPushConfig.mode === 'relay') {
-        const sender = new AndroidRelayService(new RelayClient(androidPushConfig.relayUrl, 'android'), store)
-        notificationChannels.push(new FcmNotificationChannel(sender, sseManager, visibilityTracker, store))
-        console.log(`[Hub] Android push: relay (url: ${androidPushConfig.relayUrl})`)
-    } else {
-        console.log(`[Hub] Android push: off (${androidPushConfig.reason})`)
-    }
-
     notificationHub = new NotificationHub(syncEngine, notificationChannels)
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
@@ -216,7 +202,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             getSyncEngine: () => syncEngine,
             getSseManager: () => sseManager,
             jwtSecret,
-            store
+            store,
+            onHotReloadConfig: options.onHotReloadConfig
         })
     }
 
@@ -314,6 +301,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     console.log('HAPI Hub is ready!')
 
     return {
+        listenPort: config.listenPort,
         stop: async () => {
             await tunnelManager?.stop()
             notificationHub?.stop()
