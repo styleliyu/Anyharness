@@ -1,7 +1,7 @@
 package app.hapi.companion.feature.newsession
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import app.hapi.companion.testPreferencesDataStore
 import app.hapi.protocol.wire.HapiJson
 import java.io.File
 import kotlin.test.Test
@@ -55,7 +55,7 @@ class NewSessionPrefsTest {
 
         val firstScope = newScope()
         try {
-            val prefs = DataStoreNewSessionPrefs(PreferenceDataStoreFactory.create(scope = firstScope) { file })
+            val prefs = DataStoreNewSessionPrefs(testPreferencesDataStore(firstScope, file))
             prefs.writePrefs(data)
             assertEquals(data, prefs.readPrefs())
         } finally {
@@ -65,7 +65,7 @@ class NewSessionPrefsTest {
         // "Second process": a fresh DataStore over the same file.
         val secondScope = newScope()
         try {
-            val prefs = DataStoreNewSessionPrefs(PreferenceDataStoreFactory.create(scope = secondScope) { file })
+            val prefs = DataStoreNewSessionPrefs(testPreferencesDataStore(secondScope, file))
             assertEquals(data, prefs.readPrefs())
         } finally {
             secondScope.coroutineContext[Job]?.cancelAndJoin()
@@ -76,7 +76,7 @@ class NewSessionPrefsTest {
     fun `legacy blob without launch settings decodes with empty defaults`() = runTest {
         val scope = newScope()
         try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile("legacy") }
+            val dataStore = testPreferencesDataStore(scope, storeFile("legacy"))
             // The pre-launch-prefs shape: no `launchSettings` field at all.
             dataStore.edit {
                 it[DataStoreNewSessionPrefs.PREFS_KEY] =
@@ -95,7 +95,7 @@ class NewSessionPrefsTest {
     fun `corrupt prefs blob falls back to empty defaults`() = runTest {
         val scope = newScope()
         try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile("junk") }
+            val dataStore = testPreferencesDataStore(scope, storeFile("junk"))
             // Garbage JSON, and a launchSettings shape that is not a map of
             // maps — both must degrade to the empty defaults, never crash.
             dataStore.edit {
@@ -116,7 +116,7 @@ class NewSessionPrefsTest {
     fun `corrupt launch entry inside the map falls back to empty defaults`() = runTest {
         val scope = newScope()
         try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile("entry") }
+            val dataStore = testPreferencesDataStore(scope, storeFile("entry"))
             // A single malformed entry (model is a number) breaks the whole
             // blob decode → full defaults, matching the DirectoryExpandPrefs
             // degrade contract.
@@ -134,7 +134,7 @@ class NewSessionPrefsTest {
     fun `round-tripped launch entries decode with all four fields intact`() = runTest {
         val scope = newScope()
         try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile("fields") }
+            val dataStore = testPreferencesDataStore(scope, storeFile("fields"))
             val prefs = DataStoreNewSessionPrefs(dataStore)
             prefs.writePrefs(NewSessionPrefsData(launchSettings = sampleLaunchSettings()))
             val claude = prefs.readPrefs().launchSettings.getValue("m1").getValue("claude")

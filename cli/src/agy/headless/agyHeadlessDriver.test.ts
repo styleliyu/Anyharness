@@ -546,7 +546,7 @@ describe('AgyHeadlessDriver', () => {
         await launchPromise;
 
         expect(client.sendSessionEvent).toHaveBeenCalledWith(
-            expect.objectContaining({ type: 'message', message: expect.stringContaining('auto-denied') })
+            expect.objectContaining({ type: 'message', message: expect.stringContaining('自动拒绝了工具调用（run_command）') })
         );
     });
 
@@ -1532,6 +1532,6 @@ describe('AgyHeadlessDriver', () => {
         expect(spawned).toBe(3);
         const errorEvents = client.sendSessionEvent.mock.calls.filter(([e]) => e.type === 'error');
         expect(errorEvents.length).toBeGreaterThan(0);
-        expect(String(errorEvents[0][0].message)).toContain('exited with code 2');
+        expect(String(errorEvents[0][0].message)).toContain('退出码 2');
     }, 15000);
 });

@@ -1,7 +1,7 @@
 package app.hapi.companion.feature.settings
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import app.hapi.companion.testPreferencesDataStore
 import app.hapi.companion.ui.theme.ColorThemePreset
 import java.io.File
 import kotlin.test.Test
@@ -36,7 +36,7 @@ class ThemePrefsTest {
 
         val firstScope = newScope()
         try {
-            val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = firstScope) { file })
+            val prefs = ThemePrefs(testPreferencesDataStore(firstScope, file))
             assertEquals(ThemeSettings(ThemeMode.LIGHT, dynamicColor = false), prefs.settings.first())
 
             prefs.setMode(ThemeMode.OLED)
@@ -49,7 +49,7 @@ class ThemePrefsTest {
         // "Second process": a fresh DataStore over the same file.
         val secondScope = newScope()
         try {
-            val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = secondScope) { file })
+            val prefs = ThemePrefs(testPreferencesDataStore(secondScope, file))
             assertEquals(ThemeSettings(ThemeMode.OLED, dynamicColor = true), prefs.settings.first())
         } finally {
             secondScope.coroutineContext[Job]?.cancelAndJoin()
@@ -60,7 +60,7 @@ class ThemePrefsTest {
     fun `every theme mode round-trips through its storage key`() = runTest {
         val scope = newScope()
         try {
-            val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = scope) { storeFile("modes") })
+            val prefs = ThemePrefs(testPreferencesDataStore(scope, storeFile("modes")))
             for (mode in ThemeMode.entries) {
                 prefs.setMode(mode)
                 assertEquals(mode, prefs.settings.first().mode)
@@ -74,7 +74,7 @@ class ThemePrefsTest {
     fun `unknown stored values degrade to defaults`() = runTest {
         val scope = newScope()
         try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile("junk") }
+            val dataStore = testPreferencesDataStore(scope, storeFile("junk"))
             dataStore.edit {
                 it[ThemePrefs.MODE_KEY] = "amoled-ultra"
                 it[LanguagePrefs.LANGUAGE_KEY] = "klingon"
@@ -99,7 +99,7 @@ class ThemePrefsTest {
 
         val firstScope = newScope()
         try {
-            val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = firstScope) { file })
+            val prefs = ThemePrefs(testPreferencesDataStore(firstScope, file))
             prefs.setPreset(ColorThemePreset.NORD)
             assertEquals(
                 ColorThemePreset.NORD,
@@ -120,7 +120,7 @@ class ThemePrefsTest {
 
         val secondScope = newScope()
         try {
-            val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = secondScope) { file })
+            val prefs = ThemePrefs(testPreferencesDataStore(secondScope, file))
             assertEquals(
                 ColorThemePreset.NORD,
                 prefs.settings.first().preset,
@@ -134,7 +134,7 @@ class ThemePrefsTest {
     fun `language choice round-trips and coexists with theme keys`() = runTest {
         val scope = newScope()
         try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile("lang") }
+            val dataStore = testPreferencesDataStore(scope, storeFile("lang"))
             val language = LanguagePrefs(dataStore)
             val theme = ThemePrefs(dataStore)
 

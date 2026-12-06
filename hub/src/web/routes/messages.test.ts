@@ -24,6 +24,10 @@ type GetMessageContext = SyncEngine['getMessageContext']
 
 function createApp(opts: {
     active?: boolean
+    resumeSession?: (sessionId: string, namespace: string) => Promise<
+        | { type: 'ok'; sessionId?: string }
+        | { type: 'error'; code: string; message: string }
+    >
     sendMessage?: (sessionId: string, payload: unknown) => Promise<void>
     getMessagesPage?: GetMessagesPage
     getMessageContext?: GetMessageContext
@@ -73,6 +77,11 @@ function createApp(opts: {
             sessionId: 'session-1',
             session: { id: 'session-1', active: opts.active !== false }
         }),
+        resumeSession: opts.resumeSession ?? (async () => ({
+            type: 'error',
+            code: 'resume_unavailable',
+            message: 'Session is inactive'
+        })),
         sendMessage,
         getQueuedState,
         cancelQueuedMessage: async () => ({ status: 'cancelled' }),
@@ -483,7 +492,7 @@ describe('POST /api/sessions/:id/messages — scheduledAt + attachments rejected
 // ---------------------------------------------------------------------------
 
 describe('POST /api/sessions/:id/messages — inactive session response shape', () => {
-    it('returns 409 with code "session_inactive" when sending to an inactive session', async () => {
+    it('returns 409 with code "resume_unavailable" when auto-resume is unavailable for an inactive session', async () => {
         const { app, sentMessages } = createApp({ active: false })
 
         const response = await app.request('/api/sessions/session-1/messages', {
@@ -495,10 +504,29 @@ describe('POST /api/sessions/:id/messages — inactive session response shape', 
         expect(response.status).toBe(409)
         const body = await response.json() as { error: string; code: string }
         expect(body.error).toBe('Session is inactive')
-        // Web client discriminates this branch via `code` without string-matching
-        // the human message; see useSendMessage onError consumer in router.tsx.
-        expect(body.code).toBe('session_inactive')
+        expect(body.code).toBe('resume_unavailable')
         expect(sentMessages).toHaveLength(0)
+    })
+
+    it('auto-resumes an inactive session and delivers the message when resume succeeds', async () => {
+        const resumedIds: string[] = []
+        const { app, sentMessages } = createApp({
+            active: false,
+            resumeSession: async (sessionId) => {
+                resumedIds.push(sessionId)
+                return { type: 'ok', sessionId }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'wake up', localId: 'local-wake' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(resumedIds).toEqual(['session-1'])
+        expect(sentMessages).toHaveLength(1)
     })
 })
 

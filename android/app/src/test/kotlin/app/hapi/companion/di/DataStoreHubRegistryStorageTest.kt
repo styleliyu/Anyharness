@@ -1,6 +1,6 @@
 package app.hapi.companion.di
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import app.hapi.companion.testPreferencesDataStore
 import app.hapi.data.auth.HubRegistry
 import app.hapi.data.auth.HubRegistryState
 import java.io.File
@@ -39,7 +39,7 @@ class DataStoreHubRegistryStorageTest {
         try {
             val file = storeFile("raw")
             val storage = DataStoreHubRegistryStorage(
-                PreferenceDataStoreFactory.create(scope = scope) { file }
+                testPreferencesDataStore(scope, file)
             )
 
             assertNull(storage.read())
@@ -63,7 +63,7 @@ class DataStoreHubRegistryStorageTest {
         val scope = newDataStoreScope()
         try {
             val storage = DataStoreHubRegistryStorage(
-                PreferenceDataStoreFactory.create(scope = scope) { storeFile("registry") }
+                testPreferencesDataStore(scope, storeFile("registry"))
             )
 
             val first = HubRegistry(storage)
@@ -92,7 +92,7 @@ class DataStoreHubRegistryStorageTest {
         val firstScope = newDataStoreScope()
         try {
             val storage = DataStoreHubRegistryStorage(
-                PreferenceDataStoreFactory.create(scope = firstScope) { file }
+                testPreferencesDataStore(firstScope, file)
             )
             val registry = HubRegistry(storage)
             registry.load()
@@ -105,7 +105,7 @@ class DataStoreHubRegistryStorageTest {
         val secondScope = newDataStoreScope()
         try {
             val storage = DataStoreHubRegistryStorage(
-                PreferenceDataStoreFactory.create(scope = secondScope) { file }
+                testPreferencesDataStore(secondScope, file)
             )
             val registry = HubRegistry(storage)
             registry.load()

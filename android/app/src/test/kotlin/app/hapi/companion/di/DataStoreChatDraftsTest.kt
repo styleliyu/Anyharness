@@ -1,6 +1,6 @@
 package app.hapi.companion.di
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import app.hapi.companion.testPreferencesDataStore
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,7 +19,7 @@ class DataStoreChatDraftsTest {
     @Test fun `share append and receipt persist together across holder recreation and later edits`() = runTest {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         try {
-            val store = PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "drafts.preferences_pb") }
+            val store = testPreferencesDataStore(scope, File(tmp.root, "drafts.preferences_pb"))
             val first = DataStoreChatDrafts(store, "https://a.example")
             assertEquals("original\nshared", first.appendSharedText("session", "request", "original", "shared"))
             val restored = DataStoreChatDrafts(store, "https://a.example")
@@ -37,7 +37,7 @@ class DataStoreChatDraftsTest {
     @Test fun `superseding session migration carries receipts with its draft without replacing a target draft`() = runTest {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         try {
-            val store = PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "drafts.preferences_pb") }
+            val store = testPreferencesDataStore(scope, File(tmp.root, "drafts.preferences_pb"))
             val drafts = DataStoreChatDrafts(store, "https://a.example")
             drafts.appendSharedText("old", "request", "draft", "shared")
             drafts.move("old", "new")

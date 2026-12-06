@@ -299,7 +299,7 @@ describe('DiagnosticsRegistry & RL-5 Manager isolation', () => {
 
     it('Manager app exposes POST /api/host/reload-config strictly on loopback manager port (v0.11.0 Stage 2)', async () => {
         const store = new Store(':memory:')
-        const sse = new SSEManager(30_000)
+        const sse = new SSEManager(0, new VisibilityTracker())
         const prevMgrToken = process.env.HAPI_MANAGER_TOKEN
         const mgrToken = 'stage2-host-reload-token-1234567890abcdef'
         process.env.HAPI_MANAGER_TOKEN = mgrToken
