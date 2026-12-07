@@ -36,19 +36,26 @@ export {
 } from './selectorSchema'
 
 export {
+    BRIDGE_INPUT_FAILED_CODE,
+    BRIDGE_SUBMIT_UNCONFIRMED_CODE,
     BRIDGE_UI_MISMATCH_CODE,
+    BridgeInputError,
     BridgeUiMismatchError,
     DEFAULT_MUTATION_THROTTLE_MS,
     ElectronCdpTransport,
     conversationMatchesTarget,
+    isBridgeInputError,
     isBridgeUiMismatchError,
     type ActiveConversationSnapshot,
+    type BridgeInputErrorCode,
     type BridgeUiMismatchDetails,
     type BridgeUiMismatchKind,
     type ElectronCdpStreamEvent,
     type ElectronCdpTransportOptions,
     type ExpectedConversationTarget,
     type InjectPromptOptions,
+    type PermissionSelectResult,
     type StreamDomSnapshot,
+    type TurnBusyState,
     type UniqueElementAssertionResult,
 } from './electronCdpTransport'

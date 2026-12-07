@@ -20,7 +20,7 @@ import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle
 import { readAgyConversationTitle } from '../utils/agySessionTitle';
 import { resolveAgyTurnModels } from '../utils/agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
-import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel, type AgyExecutionMode } from '@hapi/protocol';
+import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, normalizeAgyModelId, splitAgyModelSelection, type AgyEffortLevel, type AgyExecutionMode } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { startIdleSleepMonitor, type IdleSleepMonitor } from '@/agent/runnerLifecycle';
@@ -31,7 +31,7 @@ import type { ConnectorRealtimeEvent } from '@/connectors/types';
 const AGY_PRINT_TIMEOUT = '30m';
 const AGY_STREAM_THROTTLE_MS = 100;
 const DESKTOP_TURN_IDLE_SETTLE_MS = 1_500;
-const DESKTOP_TURN_POST_THINKING_SETTLE_MS = 350;
+const DESKTOP_TURN_POST_THINKING_SETTLE_MS = 1_200;
 const DESKTOP_TURN_MAX_WAIT_MS = 30 * 60 * 1000;
 
 export const AGY_DESKTOP_BRIDGE_OFFLINE_CODE = 'AGY_DESKTOP_BRIDGE_OFFLINE' as const;
@@ -114,14 +114,15 @@ function defaultCheckAntigravityProcessRunning(): Promise<boolean> {
     });
 }
 
-function isCliOnlyAgyConversation(conversationId: string | null): boolean {
+function isCliOnlyAgyConversation(conversationId: string | null, homeDir: string = homedir()): boolean {
     if (!conversationId) return false;
-    const home = homedir();
-    const inDesktop = existsSync(join(home, '.gemini', 'antigravity', 'conversations', `${conversationId}.db`))
-        || existsSync(join(home, '.gemini', 'antigravity', 'brain', conversationId));
+    const inDesktop = existsSync(join(homeDir, '.gemini', 'antigravity', 'conversations', `${conversationId}.db`))
+        || existsSync(join(homeDir, '.gemini', 'antigravity', 'conversations', `${conversationId}.pb`))
+        || existsSync(join(homeDir, '.gemini', 'antigravity', 'brain', conversationId));
     if (inDesktop) return false;
-    const inCli = existsSync(join(home, '.gemini', 'antigravity-cli', 'conversations', `${conversationId}.db`))
-        || existsSync(join(home, '.gemini', 'antigravity-cli', 'brain', conversationId));
+    const inCli = existsSync(join(homeDir, '.gemini', 'antigravity-cli', 'conversations', `${conversationId}.db`))
+        || existsSync(join(homeDir, '.gemini', 'antigravity-cli', 'conversations', `${conversationId}.pb`))
+        || existsSync(join(homeDir, '.gemini', 'antigravity-cli', 'brain', conversationId));
     return inCli;
 }
 
@@ -261,6 +262,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         this.conversationId = this.session.sessionId;
         this.session.setKillHandler(() => this.abort());
         this.session.cancelRetryDelivery = this.cancelRetryItem;
+        this.session.onConfigChange = (change) => this.handleMobileConfigChange(change);
     }
 
     protected createDisplay(context: RemoteLauncherDisplayContext): React.ReactElement {
@@ -487,10 +489,10 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
     private shouldPreferDesktopBridge(): boolean {
         if (!this.cdpBridge) return false;
         if (!this.conversationId) {
-            return this.isPinnedDesktopConversation();
+            return true;
         }
         if (this.isPinnedDesktopConversation()) return true;
-        if (!this.cdpBridgeExplicit && isCliOnlyAgyConversation(this.conversationId)) {
+        if (!this.cdpBridgeExplicit && isCliOnlyAgyConversation(this.conversationId, this.homeDir)) {
             return false;
         }
         return true;
@@ -543,9 +545,13 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 this.unsubscribeDesktopBridge = this.cdpBridge.subscribe((event) => {
                     this.handleDesktopBridgeEvent(event);
                 });
-                this.updateBridgeMetadata('desktop-bridge', res.bridgeTarget ?? AGY_CDP_BRIDGE_TARGET);
+                // Defer stamping bridgeTarget until a desktop conversation is actually attached/created
+                // so a new session that fails desktop creation isn't falsely pinned as desktop-only.
+                if (this.conversationId || this.isPinnedDesktopConversation()) {
+                    this.updateBridgeMetadata('desktop-bridge', res.bridgeTarget ?? AGY_CDP_BRIDGE_TARGET);
+                }
                 this.startDesktopTranscriptWatcher();
-                void this.syncDesktopModelLabel();
+                void this.syncDesktopUiState();
                 logger.debug(`[agy-cdp] Connected to Antigravity Desktop on 127.0.0.1:${this.cdpBridge.port}`);
                 return true;
             }
@@ -588,17 +594,60 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         this.activeDesktopPreviewLocalId = null;
     }
 
-    private async syncDesktopModelLabel(): Promise<void> {
-        if (!this.cdpBridge) return;
+    private async syncDesktopUiState(): Promise<void> {
+        if (!this.cdpBridge || !this.cdpBridge.transport.isConnected) return;
         try {
-            const label = await this.cdpBridge.transport.readActiveModelLabel();
-            if (label) {
+            const [rawLabel, perm] = await Promise.all([
+                this.cdpBridge.transport.readActiveModelLabel().catch(() => null),
+                this.cdpBridge.readDesktopPermissionMode().catch(() => ({ mode: null, label: null })),
+            ]);
+            const normalizedModel = normalizeAgyModelId(rawLabel);
+            if (normalizedModel || perm.label) {
                 this.session.client.updateMetadata((metadata) => ({
                     ...metadata,
-                    agySelectedModel: label,
+                    ...(normalizedModel ? { agySelectedModel: normalizedModel } : {}),
+                    ...(perm.label ? { agyDesktopPermissionLabel: perm.label } : {}),
                 }));
             }
-        } catch { /* best-effort model sync */ }
+            if (perm.mode && perm.mode !== this.session.getPermissionMode()) {
+                this.session.setPermissionMode(perm.mode);
+                this.session.pushKeepAlive();
+            }
+        } catch { /* best-effort UI state sync */ }
+    }
+
+    private async handleMobileConfigChange(change: {
+        permissionMode?: PermissionMode;
+        model?: unknown;
+        effort?: unknown;
+    }): Promise<void> {
+        if (!change.permissionMode) return;
+        if (!this.cdpBridge || !this.desktopBridgeActive || !this.cdpBridge.transport.isConnected) {
+            return;
+        }
+        try {
+            const res = await this.cdpBridge.setDesktopPermissionMode(change.permissionMode);
+            if (res.label) {
+                this.session.client.updateMetadata((metadata) => ({
+                    ...metadata,
+                    agyDesktopPermissionLabel: res.label ?? undefined,
+                }));
+            }
+            if (!res.ok) {
+                if (res.mode && res.mode !== this.session.getPermissionMode()) {
+                    this.session.setPermissionMode(res.mode);
+                    this.session.pushKeepAlive();
+                }
+                if (res.reason) {
+                    this.session.client.sendSessionEvent({
+                        type: 'message',
+                        message: res.reason,
+                    });
+                }
+            }
+        } catch (error) {
+            logger.debug('[agy-cdp] Failed to apply desktop permission mode:', error);
+        }
     }
 
     private handleTranscriptWatchEvent(event: AgyTranscriptWatchEvent): void {
@@ -666,9 +715,28 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         if (!turn || turn.settled) return;
         if (turn.settleTimer) clearTimeout(turn.settleTimer);
         turn.settleTimer = setTimeout(() => {
-            this.finishDesktopTurn();
+            void this.verifyAndFinishDesktopTurn(turn);
         }, delayMs);
         turn.settleTimer.unref?.();
+    }
+
+    private async verifyAndFinishDesktopTurn(turn: NonNullable<AgyHeadlessDriver['desktopTurnState']>): Promise<void> {
+        if (turn.settled || this.desktopTurnState !== turn) return;
+        if (this.cdpBridge && this.cdpBridge.transport.isConnected) {
+            try {
+                const busy = await this.cdpBridge.transport.readTurnBusyState();
+                if (turn.settled || this.desktopTurnState !== turn) return;
+                if (busy.thinking || busy.approvalVisible) {
+                    if (busy.thinking) turn.sawThinking = true;
+                    // Still actively streaming or awaiting approval — extend instead of settling early.
+                    this.scheduleDesktopTurnSettle(Math.max(this.desktopTurnSettleMs, 2_000));
+                    return;
+                }
+            } catch {
+                // Fall through to finish on probe error
+            }
+        }
+        this.finishDesktopTurn();
     }
 
     private finishDesktopTurn(): void {
@@ -767,6 +835,11 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         }
 
         if (event.type === 'approval_request') {
+            const turn = this.desktopTurnState;
+            if (turn?.settleTimer) {
+                clearTimeout(turn.settleTimer);
+                turn.settleTimer = null;
+            }
             this.session.client.sendSessionEvent({
                 type: 'message',
                 message: 'Antigravity 桌面端正在等待工具审批，请在桌面端确认或取消。',
@@ -856,8 +929,13 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 if (created.ok && created.conversationId) {
                     this.conversationId = created.conversationId;
                     this.session.onSessionFound(created.conversationId);
+                    this.updateBridgeMetadata('desktop-bridge', AGY_CDP_BRIDGE_TARGET);
                     this.session.client.emitSessionReady();
                     this.startDesktopTranscriptWatcher();
+                    if (created.initialThinking) {
+                        turnState.sawThinking = true;
+                    }
+                    void this.syncDesktopUiState();
                     sendResult = { delivered: true };
                 } else {
                     sendResult = {
@@ -880,6 +958,9 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     allowSafeSwitch: true,
                     submitMode: 'button',
                 });
+                if (sendResult.delivered) {
+                    this.updateBridgeMetadata('desktop-bridge', AGY_CDP_BRIDGE_TARGET);
+                }
             }
 
             if (!sendResult.delivered) {
@@ -921,11 +1002,15 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             }, DESKTOP_TURN_MAX_WAIT_MS);
             turnState.maxTimer.unref?.();
 
-            // If desktop never shows a thinking indicator and responds quietly, settle after a short grace window.
-            this.scheduleDesktopTurnSettle(Math.max(this.desktopTurnSettleMs * 3, 4_500));
+            // Only schedule grace settle if thinking wasn't already confirmed; verifyAndFinishDesktopTurn
+            // will re-check readTurnBusyState() before settling.
+            if (!turnState.sawThinking) {
+                this.scheduleDesktopTurnSettle(Math.max(this.desktopTurnSettleMs * 3, 4_500));
+            }
 
             await turnDone;
             void this.syncTitleIfKnown();
+            void this.syncDesktopUiState();
             return 'handled';
         } finally {
             signal.removeEventListener('abort', onAbort);

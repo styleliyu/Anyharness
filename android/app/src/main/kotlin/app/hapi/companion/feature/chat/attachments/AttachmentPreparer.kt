@@ -151,6 +151,7 @@ class AttachmentPreparer(
                     mimeType = mimeType,
                     bytes = original,
                     previewBytes = if (AttachmentPolicy.isImageMime(mimeType)) thumbnail(original) else null,
+                    highResPreviewBytes = if (AttachmentPolicy.isImageMime(mimeType)) highResPreview(original) else null,
                 ),
             )
 
@@ -164,6 +165,7 @@ class AttachmentPreparer(
                             mimeType = "image/jpeg",
                             bytes = compressed,
                             previewBytes = thumbnail(compressed),
+                            highResPreviewBytes = highResPreview(compressed),
                         ),
                     )
                     // Undecodable (e.g. HEIC on API 26/27): fall back to the
@@ -175,6 +177,7 @@ class AttachmentPreparer(
                             mimeType = mimeType,
                             bytes = original,
                             previewBytes = thumbnail(original),
+                            highResPreviewBytes = highResPreview(original),
                         ),
                     )
                     else -> PrepareResult.TooLarge(filename, original.size.toLong())
@@ -200,6 +203,13 @@ class AttachmentPreparer(
         imageBytes,
         AttachmentPolicy.PREVIEW_MAX_DIMENSION,
         AttachmentPolicy.PREVIEW_JPEG_QUALITY,
+    )
+
+    /** Local-only 1440px preview JPEG (never sent on the wire, B19). */
+    private fun highResPreview(imageBytes: ByteArray): ByteArray? = encodeScaledJpeg(
+        imageBytes,
+        AttachmentPolicy.HIGH_RES_PREVIEW_MAX_DIMENSION,
+        AttachmentPolicy.HIGH_RES_PREVIEW_JPEG_QUALITY,
     )
 
     private fun encodeScaledJpeg(source: ByteArray, maxDimension: Int, quality: Int): ByteArray? {

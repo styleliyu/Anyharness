@@ -347,10 +347,15 @@ internal fun CapsulePanel(
                                         .thenByDescending { it.pinned == true }
                                         .thenByDescending { it.updatedAt },
                                 )
-                            if (activePeers.size > 1) {
-                                val index = activePeers.indexOfFirst { it.id == model.sessionId }.coerceAtLeast(0)
-                                val nextIndex = (index + if (moved < 0) 1 else -1 + activePeers.size) % activePeers.size
-                                activePeers.getOrNull(nextIndex)?.let { onSelect(it.id, expanded) }
+                            if (activePeers.any { it.id != model.sessionId }) {
+                                val currentIdx = activePeers.indexOfFirst { it.id == model.sessionId }
+                                val targetSession = if (currentIdx < 0) {
+                                    activePeers.firstOrNull()
+                                } else {
+                                    val nextIndex = (currentIdx + if (moved < 0) 1 else -1 + activePeers.size) % activePeers.size
+                                    activePeers.getOrNull(nextIndex)
+                                }
+                                targetSession?.let { onSelect(it.id, expanded) }
                             }
                         }
                         moved = 0f
@@ -411,6 +416,22 @@ internal fun CapsulePanel(
                             Text(
                                 text = "${watch.otherPendingCount} 待批",
                                 color = AnyHarnessColors.Amber,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else if (watch.otherRunningCount > 0 && watch.otherRunningSessionId != null && watch.stage != WatchStage.Running && watch.stage != WatchStage.Approval && watch.stage != WatchStage.Input) {
+                        Surface(
+                            onClick = { onSelect(watch.otherRunningSessionId, false) },
+                            shape = RoundedCornerShape(50),
+                            color = AnyHarnessColors.Terracotta.copy(alpha = 0.22f),
+                            border = BorderStroke(0.75.dp, AnyHarnessColors.Terracotta.copy(alpha = 0.65f)),
+                        ) {
+                            Text(
+                                text = "${watch.otherRunningCount} 运行",
+                                color = Color(0xFFF3B7A2),
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,

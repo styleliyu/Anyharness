@@ -188,7 +188,7 @@ internal fun DiffFileTreeSheet(
         }.toSortedMap()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    app.hapi.companion.ui.components.HapiModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

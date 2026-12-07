@@ -396,12 +396,35 @@ class ChatViewModel(
                     .onSubscription { sseEngine.subscribe(subscriptionKey) }
                     .collect {
                         router.route(subscriptionKey, it)
+                        if (it is app.hapi.data.sse.EngineEvent.Handshake &&
+                            it.resume == app.hapi.data.sse.EngineEvent.Resume.Ok &&
+                            !queueController.isSendInFlight() &&
+                            store.queuedReconcileCandidateLocalIds().isNotEmpty()
+                        ) {
+                            launch(workerContext) { runCatching { store.reconcileQueuedState() } }
+                        }
                         val event = (it as? app.hapi.data.sse.EngineEvent.Sync)?.event
                         if (event is app.hapi.protocol.wire.SyncEvent.HarnessChanged &&
                             event.resourceId == capabilityController.currentDetail()?.metadata?.harnessTask?.taskId
                         ) {
                             capabilityController.refreshTaskControl()
                         }
+                    }
+            }
+
+            // Self-heal ghost queued rows whenever a turn finishes (thinking: true -> false) (B05).
+            launch(workerContext) {
+                var wasThinking = false
+                sessionStateFlow()
+                    .map { it.thinking }
+                    .distinctUntilChanged()
+                    .collect { isThinking ->
+                        if (wasThinking && !isThinking && !queueController.isSendInFlight()) {
+                            if (store.queuedReconcileCandidateLocalIds().isNotEmpty()) {
+                                runCatching { store.reconcileQueuedState() }
+                            }
+                        }
+                        wasThinking = isThinking
                     }
             }
 
@@ -439,7 +462,12 @@ class ChatViewModel(
         sseEngine.requestReconnect(subscriptionKey)
         scope.launch {
             loadDetail()
-            windowStore.value?.let { store -> runCatching { store.syncTail(ensureAfterCurrent = true) } }
+            windowStore.value?.let { store ->
+                runCatching { store.syncTail(ensureAfterCurrent = true) }
+                if (!queueController.isSendInFlight() && store.queuedReconcileCandidateLocalIds().isNotEmpty()) {
+                    runCatching { store.reconcileQueuedState() }
+                }
+            }
         }
     }
 
@@ -689,11 +717,11 @@ class ChatViewModel(
         }
     }
 
-    fun deleteSession() {
+    fun deleteSession(force: Boolean = false) {
         if (!sessionOpPending.compareAndSet(expect = false, update = true)) return
         scope.launch {
             try {
-                sessionStore.deleteSession(sessionId)
+                sessionStore.deleteSession(sessionId, force = force)
                 _events.tryEmit(ChatEvent.SessionDeleted)
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -995,7 +1023,9 @@ class ChatViewModel(
 
     private fun buildUiState(inputs: PipelineInputs): ChatUiState {
         val window = inputs.window
-        val visibleMessages = window.messages.filter { !it.isQueuedForInvocation }
+        val visibleMessages = window.messages.filter {
+            !it.isQueuedForInvocation || queueController.shouldRenderInMainStream(it)
+        }
 
         val normalized = ArrayList<NormalizedMessage>(visibleMessages.size)
         val seen = HashSet<String>(visibleMessages.size * 2)

@@ -4,16 +4,16 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -35,6 +35,9 @@ import app.hapi.companion.feature.chat.LocalChatInteractions
 import app.hapi.companion.feature.chat.LocalChatInspection
 import app.hapi.companion.feature.chat.messagePreview
 import app.hapi.companion.ui.theme.HapiTypography
+import app.hapi.companion.feature.chat.attachments.InlineImagePreviewItem
+import app.hapi.companion.feature.chat.attachments.InlineImagePreviewState
+import app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview
 import app.hapi.companion.feature.chat.attachments.PreviewImage
 import app.hapi.companion.feature.chat.attachments.rememberPreviewImage
 import app.hapi.companion.ui.theme.HapiTheme
@@ -49,10 +52,19 @@ import app.hapi.protocol.chat.UserTextBlock
  * thumbnails appear instantly on send) or filename chips, and a failed-send
  * tap-to-retry hint (B-M3f upgrades the former chips-only rendering).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UserTextBlockView(block: UserTextBlock, modifier: Modifier = Modifier) {
     val preview = remember(block.text) { messagePreview(block.text) }
     val inspection = LocalChatInspection.current
+    val openImagePreview = LocalInlineImagePreview.current
+    val allAttachments = block.attachments.orEmpty()
+    val imageAttachments = remember(allAttachments) {
+        allAttachments.filter { it.mimeType.startsWith("image/") && it.previewUrl != null }
+    }
+    val fileAttachments = remember(allAttachments) {
+        allAttachments.filterNot { it.mimeType.startsWith("image/") && it.previewUrl != null }
+    }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val maxBubbleWidth = maxWidth * 0.85f
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -65,21 +77,52 @@ fun UserTextBlockView(block: UserTextBlock, modifier: Modifier = Modifier) {
                     modifier = Modifier.widthIn(max = maxBubbleWidth),
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        SelectionQuoteContainer(onQuote = LocalChatInteractions.current?.quoteText) {
-                            Text(text = preview.text, style = HapiTypography.body)
+                        // Compact 72dp square image grid placed ABOVE text (max 3 per row, B20).
+                        if (imageAttachments.isNotEmpty()) {
+                            FlowRow(
+                                maxItemsInEachRow = 3,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(bottom = if (preview.text.isNotBlank()) 8.dp else 0.dp),
+                            ) {
+                                imageAttachments.forEachIndexed { idx, att ->
+                                    BubbleImageTile(
+                                        attachment = att,
+                                        onClick = {
+                                            openImagePreview?.invoke(
+                                                InlineImagePreviewState(
+                                                    items = imageAttachments.map {
+                                                        InlineImagePreviewItem(
+                                                            id = it.id,
+                                                            filename = it.filename,
+                                                            previewUrl = it.previewUrl,
+                                                        )
+                                                    },
+                                                    initialIndex = idx,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (preview.text.isNotBlank()) {
+                            SelectionQuoteContainer(onQuote = LocalChatInteractions.current?.quoteText) {
+                                Text(text = preview.text, style = HapiTypography.body)
+                            }
                         }
                         if (preview.end < block.text.length) {
                             TextButton(onClick = { inspection?.openMessage(block.id) }, enabled = inspection != null) {
                                 Text(stringResource(R.string.chat_view_full_message))
                             }
                         }
-                        block.attachments?.takeIf { it.isNotEmpty() }?.let { attachments ->
+                        if (fileAttachments.isNotEmpty()) {
                             Column(
-                                modifier = Modifier.padding(top = 8.dp),
+                                modifier = Modifier.padding(top = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                 horizontalAlignment = Alignment.End,
                             ) {
-                                attachments.forEach { AttachmentView(it) }
+                                fileAttachments.forEach { AttachmentChip(it) }
                             }
                         }
                     }
@@ -111,34 +154,27 @@ fun UserTextBlockView(block: UserTextBlock, modifier: Modifier = Modifier) {
 }
 
 /**
- * One bubble attachment: image mimes with a decodable `previewUrl` render a
- * thumbnail (web `MessageAttachments` split); everything else — plus decode
- * failures — falls back to the filename chip.
+ * Compact 72dp × 72dp square bubble image tile (B20); taps launch the shared non-blocking
+ * high-res preview panel right above the composer.
  */
 @Composable
-private fun AttachmentView(attachment: ChatAttachment) {
-    val isImage = attachment.mimeType.startsWith("image/")
-    if (!isImage || attachment.previewUrl == null) {
-        AttachmentChip(attachment)
-        return
-    }
+private fun BubbleImageTile(attachment: ChatAttachment, onClick: () -> Unit) {
     val preview by rememberPreviewImage(attachment.previewUrl)
     when (val state = preview) {
         is PreviewImage.Ready -> Image(
             bitmap = state.bitmap,
             contentDescription = attachment.filename,
-            contentScale = ContentScale.Fit,
-            alignment = Alignment.CenterEnd,
+            contentScale = ContentScale.Crop,
             modifier = Modifier
-                .heightIn(max = 180.dp)
-                .clip(RoundedCornerShape(10.dp)),
+                .size(72.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onClick),
         )
-        // Sized placeholder while decoding keeps the bubble from jumping.
         PreviewImage.Loading -> Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
             shape = RoundedCornerShape(10.dp),
         ) {
-            Spacer(modifier = Modifier.size(width = 120.dp, height = 90.dp))
+            Spacer(modifier = Modifier.size(72.dp))
         }
         PreviewImage.Unavailable -> AttachmentChip(attachment)
     }

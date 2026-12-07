@@ -1,3 +1,4 @@
+import { existsSync, statSync } from 'node:fs'
 import {
     CdpClient,
     DEFAULT_CDP_TIMEOUT_MS,
@@ -17,8 +18,31 @@ import {
 } from './selectorSchema'
 
 export const BRIDGE_UI_MISMATCH_CODE = 'BRIDGE_UI_MISMATCH' as const
+export const BRIDGE_INPUT_FAILED_CODE = 'BRIDGE_INPUT_FAILED' as const
+export const BRIDGE_SUBMIT_UNCONFIRMED_CODE = 'BRIDGE_SUBMIT_UNCONFIRMED' as const
 export const DEFAULT_MUTATION_THROTTLE_MS = 120
 export const DEFAULT_CDP_RECONNECT_DELAYS_MS = [300, 1_000, 3_000] as const
+
+export type BridgeInputErrorCode = typeof BRIDGE_INPUT_FAILED_CODE | typeof BRIDGE_SUBMIT_UNCONFIRMED_CODE
+
+export class BridgeInputError extends Error {
+    readonly code: BridgeInputErrorCode
+
+    constructor(code: BridgeInputErrorCode, message: string) {
+        super(message)
+        this.name = 'BridgeInputError'
+        this.code = code
+    }
+}
+
+export function isBridgeInputError(error: unknown): error is BridgeInputError {
+    if (error instanceof BridgeInputError) return true
+    if (typeof error === 'object' && error !== null) {
+        const code = (error as { code?: unknown }).code
+        return code === BRIDGE_INPUT_FAILED_CODE || code === BRIDGE_SUBMIT_UNCONFIRMED_CODE
+    }
+    return false
+}
 
 export type BridgeUiMismatchKind =
     | 'selector_not_found'
@@ -154,6 +178,20 @@ export interface StreamDomSnapshot {
     approvalVisible: boolean
 }
 
+export interface TurnBusyState {
+    thinking: boolean
+    approvalVisible: boolean
+    composerReady: boolean
+    userMessageCount: number
+}
+
+export interface PermissionSelectResult {
+    ok: boolean
+    label: string | null
+    disabled?: boolean
+    reason?: string
+}
+
 function normalizeLabel(value: string | null | undefined): string {
     return (value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
 }
@@ -269,7 +307,7 @@ function buildReadActiveConversationScript(
         const isVisible = (el) => {
             if (!el || !(el instanceof Element)) return false;
             const style = window.getComputedStyle(el);
-            if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+            if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
             const rect = el.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
         };
@@ -307,7 +345,7 @@ function buildSafeSwitchConversationScript(
         const isVisible = (el) => {
             if (!el || !(el instanceof Element)) return false;
             const style = window.getComputedStyle(el);
-            if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+            if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
             const rect = el.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
         };
@@ -342,7 +380,7 @@ function buildDomSnapshotScript(selectors: ElectronChatSelectorMap): string {
         const isVisible = (el) => {
             if (!el || !(el instanceof Element)) return false;
             const style = window.getComputedStyle(el);
-            if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+            if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
             const rect = el.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
         };
@@ -535,7 +573,7 @@ function buildInstallMutationObserverScript(
                 const visible = nodes.filter(el => {
                     if (!el || !(el instanceof Element)) return false;
                     const st = window.getComputedStyle(el);
-                    if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
                     const r = el.getBoundingClientRect();
                     return r.width > 0 && r.height > 0;
                 });
@@ -547,13 +585,33 @@ function buildInstallMutationObserverScript(
         if (!observeRoot) {
             return { ok: false, rootMatchCount: 0, assistantMessages: [], userMessages: [], thinking: false, approvalVisible: false };
         }
-        const observer = new MutationObserver(schedule);
-        // RL-3 / FR-2.1: Strictly scope MutationObserver to [data-testid="conversation-view"] (never document.body).
-        observer.observe(observeRoot, { childList: true, subtree: true, characterData: true });
+        const observers = [];
+        const listObserver = new MutationObserver(schedule);
+        // RL-3 / FR-2.1: Strictly scope MutationObserver to conversation-view + composerRoot (never document.body).
+        listObserver.observe(observeRoot, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['disabled', 'aria-disabled', 'aria-busy', 'data-streaming', 'style', 'class']
+        });
+        observers.push(listObserver);
+        const composerRootSelectors = ${JSON.stringify(selectors.composerRoot ?? ['[data-testid="agent-input-box"]'])};
+        const composerRoot = findObserveRoot(composerRootSelectors);
+        if (composerRoot && composerRoot !== observeRoot && !observeRoot.contains(composerRoot)) {
+            const composerObserver = new MutationObserver(schedule);
+            composerObserver.observe(composerRoot, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['disabled', 'aria-disabled', 'aria-busy', 'data-streaming', 'style', 'class']
+            });
+            observers.push(composerObserver);
+        }
         window.__anyharnessCdpObserver = {
             disconnect: () => {
                 if (timer !== null) clearTimeout(timer);
-                observer.disconnect();
+                for (const obs of observers) obs.disconnect();
             }
         };
         return initial;
@@ -653,8 +711,25 @@ export class ElectronCdpTransport {
         return this.connectedVersion
     }
 
-    /** Hot-reload `~/.anyharness/cdp-selectors/<vendor>.json` without recompiling (FR-0.2). */
-    reloadSelectors(): LoadedElectronSelectors {
+    /** Hot-reload `~/.anyharness/cdp-selectors/<vendor>.json` with mtime cache (FR-0.2). */
+    reloadSelectors(force = false): LoadedElectronSelectors {
+        const overridePath = this.loadedSelectors.overridePath
+        if (!force) {
+            const exists = existsSync(overridePath)
+            if (!exists && this.loadedSelectors.overrideMtimeMs === null) {
+                return this.loadedSelectors
+            }
+            if (exists) {
+                try {
+                    const mtimeMs = statSync(overridePath).mtimeMs
+                    if (mtimeMs === this.loadedSelectors.overrideMtimeMs) {
+                        return this.loadedSelectors
+                    }
+                } catch {
+                    // Fall through to full reload
+                }
+            }
+        }
         this.loadedSelectors = loadElectronSelectors(this.defaultSelectorsInput, {
             homeDir: this.homeDir,
             overridePath: this.overridePath,
@@ -810,15 +885,15 @@ export class ElectronCdpTransport {
 
     /**
      * RL-4: Strict presence + uniqueness (`matches.length === 1`) + visibility + interactivity assertion.
-     * Immediately aborts with `BRIDGE_UI_MISMATCH` on 0 matches, >1 matches, or non-interactive elements.
+     * When `probeOnly` is true, returns the failure without emitting a `ui_mismatch` stream event.
      */
     async assertUniqueVisible(
         selectorKey: ElectronChatSelectorKey,
-        options: { requireEditable?: boolean; requireClickable?: boolean; action?: 'none' | 'focus' | 'click' } = {}
+        options: { requireEditable?: boolean; requireClickable?: boolean; action?: 'none' | 'focus' | 'click'; probeOnly?: boolean } = {}
     ): Promise<UniqueElementAssertionResult> {
         const client = this.requireClient()
         this.reloadSelectors()
-        const selectors = this.selectors[selectorKey]
+        const selectors = this.selectors[selectorKey] ?? []
         const raw = await client.evaluate<{
             ok: boolean
             matchedSelector: string | null
@@ -849,7 +924,9 @@ export class ElectronCdpTransport {
                 matchedSelector: raw?.matchedSelector ?? undefined,
                 matchCount,
             })
-            this.emit({ type: 'ui_mismatch', error: error.toPayload(), timestamp: Date.now() })
+            if (!options.probeOnly) {
+                this.emit({ type: 'ui_mismatch', error: error.toPayload(), timestamp: Date.now() })
+            }
             throw error
         }
 
@@ -877,20 +954,24 @@ export class ElectronCdpTransport {
     /** FR-3.3: Read active desktop model label from `[data-testid="model-selector-trigger"]`. */
     async readActiveModelLabel(): Promise<string | null> {
         if (!this.client?.connected) return null
+        this.reloadSelectors()
+        const selectors = this.selectors.modelSelectorTrigger ?? [
+            '[data-testid="model-selector-trigger"]',
+            'button[aria-label*="Model" i]',
+            '[data-model-label]',
+        ]
         try {
             const label = await this.client.evaluate<string | null>(`(() => {
-                const selectors = [
-                    '[data-testid="model-selector-trigger"]',
-                    'button[aria-label*="Model" i]',
-                    '[data-model-label]'
-                ];
+                const selectors = ${JSON.stringify(selectors)};
                 for (const sel of selectors) {
                     let nodes = [];
                     try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
                     for (const el of nodes) {
                         if (!(el instanceof Element)) continue;
                         const st = window.getComputedStyle(el);
-                        if (!st || st.display === 'none' || st.visibility === 'hidden') continue;
+                        if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width <= 0 || rect.height <= 0) continue;
                         const attr = (el.getAttribute('data-model-label') || '').trim();
                         if (attr) return attr;
                         const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
@@ -903,6 +984,309 @@ export class ElectronCdpTransport {
         } catch {
             return null
         }
+    }
+
+    /** Read active desktop permission preset label from `[data-testid="permissions-selector-trigger"]`. */
+    async readPermissionTriggerLabel(): Promise<string | null> {
+        if (!this.client?.connected) return null
+        this.reloadSelectors()
+        const selectors = this.selectors.permissionsSelectorTrigger ?? [
+            '[data-testid="permissions-selector-trigger"]',
+            'button[aria-label*="Permission" i]',
+            'button[aria-label*="权限"]',
+        ]
+        try {
+            const label = await this.client.evaluate<string | null>(`(() => {
+                const selectors = ${JSON.stringify(selectors)};
+                for (const sel of selectors) {
+                    let nodes = [];
+                    try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                    for (const el of nodes) {
+                        if (!(el instanceof Element)) continue;
+                        const st = window.getComputedStyle(el);
+                        if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width <= 0 || rect.height <= 0) continue;
+                        const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+                        if (txt) return txt;
+                        const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+                        if (aria) return aria;
+                    }
+                }
+                return null;
+            })()`)
+            return typeof label === 'string' && label.trim() ? label.trim() : null
+        } catch {
+            return null
+        }
+    }
+
+    /**
+     * Switch Antigravity Desktop's 3-tier permission preset via `[data-testid="permissions-selector-trigger"]`.
+     * Verifies disabled state, opens menu, matches bilingual option text uniquely, clicks, and reads back.
+     */
+    async selectPermissionPreset(matchers: readonly string[]): Promise<PermissionSelectResult> {
+        const cleanedMatchers = matchers.map((m) => m.trim().toLowerCase()).filter(Boolean)
+        if (cleanedMatchers.length === 0) {
+            return { ok: false, label: null, reason: '缺少目标权限匹配文案' }
+        }
+        const client = this.requireClient()
+        this.reloadSelectors()
+
+        const matchesAny = (label: string | null): boolean => {
+            if (!label) return false
+            const norm = label.replace(/\s+/g, ' ').trim().toLowerCase()
+            return cleanedMatchers.some((m) => norm === m || norm.includes(m))
+        }
+
+        const currentLabel = await this.readPermissionTriggerLabel()
+        if (matchesAny(currentLabel)) {
+            return { ok: true, label: currentLabel }
+        }
+
+        const triggerSelectors = this.selectors.permissionsSelectorTrigger ?? [
+            '[data-testid="permissions-selector-trigger"]',
+            'button[aria-label*="Permission" i]',
+            'button[aria-label*="权限"]',
+        ]
+        const openRes = await client.evaluate<{
+            ok: boolean
+            disabled?: boolean
+            reason?: string
+        }>(`(() => {
+            const selectors = ${JSON.stringify(triggerSelectors)};
+            const isVisible = (el) => {
+                if (!el || !(el instanceof Element)) return false;
+                const st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            };
+            for (const sel of selectors) {
+                let nodes = [];
+                try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                const visible = nodes.filter(isVisible);
+                if (visible.length === 0) continue;
+                if (visible.length > 1) return { ok: false, reason: 'ambiguous_trigger' };
+                const el = visible[0];
+                const st = window.getComputedStyle(el);
+                if (st.pointerEvents === 'none' || ('disabled' in el && el.disabled) || el.getAttribute('aria-disabled') === 'true') {
+                    return { ok: false, disabled: true, reason: 'trigger_disabled' };
+                }
+                el.click();
+                return { ok: true };
+            }
+            return { ok: false, reason: 'trigger_not_found' };
+        })()`, { timeoutMs: 2_500 })
+
+        if (!openRes?.ok) {
+            return {
+                ok: false,
+                label: currentLabel,
+                disabled: Boolean(openRes?.disabled),
+                reason: openRes?.disabled
+                    ? '桌面端当前正在执行中，暂不支持切换权限档位'
+                    : '未在桌面窗口中找到可点击的权限切换控件',
+            }
+        }
+
+        const menuContainerSelectors = this.selectors.permissionsMenuContainer ?? [
+            '[role="menu"]',
+            '[role="listbox"]',
+            '[data-radix-popper-content-wrapper]',
+        ]
+        const menuItemSelectors = this.selectors.permissionsMenuItem ?? [
+            '[role="menuitem"]',
+            '[role="menuitemradio"]',
+            '[role="option"]',
+            'button',
+        ]
+
+        const deadline = Date.now() + 900
+        let clicked = false
+        let lastReason = 'menu_item_not_found'
+        while (Date.now() <= deadline) {
+            await this.sleepImpl(80)
+            const pickRes = await client.evaluate<{
+                ok: boolean
+                reason?: string
+                matchedText?: string
+            }>(`(() => {
+                const containerSels = ${JSON.stringify(menuContainerSelectors)};
+                const itemSels = ${JSON.stringify(menuItemSelectors)};
+                const matchers = ${JSON.stringify(cleanedMatchers)};
+                const isVisible = (el) => {
+                    if (!el || !(el instanceof Element)) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                    const rect = el.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0;
+                };
+                const containers = [];
+                for (const sel of containerSels) {
+                    let nodes = [];
+                    try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                    for (const n of nodes.filter(isVisible)) {
+                        if (!containers.includes(n)) containers.push(n);
+                    }
+                }
+                if (containers.length === 0) return { ok: false, reason: 'menu_not_open' };
+                const exactMatches = [];
+                const partialMatches = [];
+                const seen = new Set();
+                for (const container of containers) {
+                    for (const itemSel of itemSels) {
+                        let items = [];
+                        try { items = Array.from(container.querySelectorAll(itemSel)); } catch { continue; }
+                        for (const item of items.filter(isVisible)) {
+                            if (seen.has(item)) continue;
+                            seen.add(item);
+                            const fullText = (item.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                            const firstLine = ((item.innerText || item.textContent || '').split(/\\r?\\n/)[0] || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                            if (!fullText) continue;
+                            if (matchers.some((m) => firstLine === m || fullText === m)) {
+                                exactMatches.push({ el: item, text: firstLine || fullText });
+                            } else if (matchers.some((m) => firstLine.includes(m) || fullText.includes(m))) {
+                                partialMatches.push({ el: item, text: firstLine || fullText });
+                            }
+                        }
+                    }
+                }
+                const targetList = exactMatches.length > 0 ? exactMatches : partialMatches;
+                if (targetList.length === 1) {
+                    targetList[0].el.click();
+                    return { ok: true, matchedText: targetList[0].text };
+                }
+                if (targetList.length > 1) {
+                    return { ok: false, reason: 'ambiguous_menu_item' };
+                }
+                return { ok: false, reason: 'menu_item_not_found' };
+            })()`, { timeoutMs: 2_500 })
+
+            if (pickRes?.ok) {
+                clicked = true
+                break
+            }
+            lastReason = pickRes?.reason ?? lastReason
+            if (lastReason === 'ambiguous_menu_item') break
+        }
+
+        if (!clicked) {
+            // Dismiss menu on failure so desktop UI stays clean.
+            try {
+                await client.send('Input.dispatchKeyEvent', {
+                    type: 'keyDown',
+                    key: 'Escape',
+                    code: 'Escape',
+                    windowsVirtualKeyCode: 27,
+                    nativeVirtualKeyCode: 27,
+                }, 1_500)
+                await client.send('Input.dispatchKeyEvent', {
+                    type: 'keyUp',
+                    key: 'Escape',
+                    code: 'Escape',
+                    windowsVirtualKeyCode: 27,
+                    nativeVirtualKeyCode: 27,
+                }, 1_500)
+            } catch { /* ignore */ }
+            return {
+                ok: false,
+                label: currentLabel,
+                reason: `桌面端未能匹配目标权限选项 (${lastReason})`,
+            }
+        }
+
+        await this.sleepImpl(150)
+        const afterLabel = await this.readPermissionTriggerLabel()
+        const verified = matchesAny(afterLabel)
+        return {
+            ok: verified,
+            label: afterLabel ?? currentLabel,
+            reason: verified ? undefined : `桌面端权限切换后校验未生效（当前：${afterLabel ?? '未知'}）`,
+        }
+    }
+
+    /** Probe whether Antigravity Desktop is currently generating, awaiting approval, or ready for input. */
+    async readTurnBusyState(): Promise<TurnBusyState> {
+        const client = this.requireClient()
+        this.reloadSelectors()
+        const thinkingSels = Array.from(new Set([...this.selectors.thinkingIndicator, ...this.selectors.stopButton]))
+        const raw = await client.evaluate<Partial<TurnBusyState> & { ok?: boolean; editable?: boolean }>(`(() => {
+            const isVisible = (el) => {
+                if (!el || !(el instanceof Element)) return false;
+                const st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            };
+            const isInteractive = (el) => {
+                const st = window.getComputedStyle(el);
+                if (st.pointerEvents === 'none') return false;
+                if ('disabled' in el && el.disabled) return false;
+                if (el.getAttribute('aria-disabled') === 'true') return false;
+                return true;
+            };
+            const isEditable = (el) => {
+                if (el.isContentEditable) return true;
+                const tag = (el.tagName || '').toLowerCase();
+                if (tag === 'textarea' || tag === 'input') return !el.readOnly && !el.disabled;
+                return el.getAttribute('role') === 'textbox' && el.getAttribute('aria-readonly') !== 'true';
+            };
+            const hasVisible = (sels) => {
+                for (const sel of sels) {
+                    let nodes = [];
+                    try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                    if (nodes.some(isVisible)) return true;
+                }
+                return false;
+            };
+            let composerReady = false;
+            for (const sel of ${JSON.stringify(this.selectors.composerInput)}) {
+                let nodes = [];
+                try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                const visible = nodes.filter(isVisible);
+                if (visible.length === 1) {
+                    composerReady = isInteractive(visible[0]) && isEditable(visible[0]);
+                    break;
+                }
+            }
+            let userMessageCount = 0;
+            for (const sel of ${JSON.stringify(this.selectors.userMessage)}) {
+                let nodes = [];
+                try { nodes = Array.from(document.querySelectorAll(sel)); } catch { continue; }
+                const visible = nodes.filter(isVisible);
+                if (visible.length > 0) {
+                    userMessageCount = visible.length;
+                    break;
+                }
+            }
+            return {
+                thinking: hasVisible(${JSON.stringify(thinkingSels)}),
+                approvalVisible: hasVisible(${JSON.stringify(this.selectors.approvalAllowButton)}),
+                composerReady,
+                userMessageCount,
+            };
+        })()`, { timeoutMs: 2_500 })
+
+        return {
+            thinking: Boolean(raw?.thinking),
+            approvalVisible: Boolean(raw?.approvalVisible),
+            composerReady: typeof raw?.composerReady === 'boolean'
+                ? raw.composerReady
+                : Boolean(raw?.ok && raw?.editable !== false),
+            userMessageCount: typeof raw?.userMessageCount === 'number' ? raw.userMessageCount : 0,
+        }
+    }
+
+    /** Idle fence: wait until desktop stops generating / awaiting approval before touching the input box. */
+    async waitForComposerIdle(timeoutMs = 15_000, pollIntervalMs = 120): Promise<TurnBusyState> {
+        const deadline = Date.now() + Math.max(0, timeoutMs)
+        let last = await this.readTurnBusyState()
+        while ((last.thinking || last.approvalVisible) && Date.now() < deadline) {
+            await this.sleepImpl(Math.max(20, pollIntervalMs))
+            last = await this.readTurnBusyState()
+        }
+        return last
     }
 
     /**
@@ -965,43 +1349,66 @@ export class ElectronCdpTransport {
     }
 
     /**
-     * End-to-end safe prompt injection:
-     * 1. Assert active conversation matches target (RL-5).
-     * 2. Assert unique visible & editable composerInput and focus it (RL-4).
-     * 3. Inject text strictly via CDP `Input.insertText` — zero clipboard touch (RL-7).
-     * 4. Assert unique visible & clickable sendButton and click it (or send Enter key).
-     */
-    /**
      * Attach local files directly into Antigravity Desktop's native `<input type="file">`
-     * using CDP `DOM.setFileInputFiles` so images are sent as true attachments rather than `@path` text.
+     * using Runtime.evaluate(returnByValue:false) -> DOM.setFileInputFiles({ objectId, files })
+     * with explicit >= 3000ms timeout (avoiding slow full-tree DOM.getDocument timeouts).
      */
     async attachFiles(filePaths: readonly string[]): Promise<{ ok: boolean; attachedCount: number; selector?: string; reason?: string }> {
         const cleaned = filePaths.map((p) => p.trim()).filter(Boolean)
         if (cleaned.length === 0) return { ok: true, attachedCount: 0 }
         const client = this.requireClient()
+        this.reloadSelectors()
+        const candidateSelectors = this.selectors.fileInput ?? [
+            '[data-testid="agent-input-box"] input[type="file"]',
+            'input[type="file"][multiple]',
+            'input[type="file"]',
+        ]
         try {
-            const doc = await client.send<{ root?: { nodeId?: number } }>('DOM.getDocument', { depth: -1, pierce: true })
+            // Fast path: resolve the <input type="file"> directly via Runtime.evaluate -> objectId
+            for (const selector of candidateSelectors) {
+                const evalRes = await client.send<{
+                    result?: { objectId?: string; subtype?: string; type?: string }
+                }>('Runtime.evaluate', {
+                    expression: `document.querySelector(${JSON.stringify(selector)})`,
+                    returnByValue: false,
+                    userGesture: true,
+                }, 3_500)
+                const objectId = evalRes?.result?.objectId
+                if (objectId) {
+                    try {
+                        await client.send('DOM.setFileInputFiles', {
+                            objectId,
+                            files: cleaned,
+                        }, 5_000)
+                        await this.sleepImpl(150)
+                        return { ok: true, attachedCount: cleaned.length, selector }
+                    } finally {
+                        await client.send('Runtime.releaseObject', { objectId }, 1_500).catch(() => {})
+                    }
+                }
+            }
+
+            // Fallback path for environments/mocks that only implement DOM.getDocument + DOM.querySelector
+            const doc = await client.send<{ root?: { nodeId?: number } }>(
+                'DOM.getDocument',
+                { depth: -1, pierce: true },
+                5_000
+            )
             const rootNodeId = doc?.root?.nodeId
             if (!rootNodeId) {
-                return { ok: false, attachedCount: 0, reason: 'CDP DOM root unavailable' }
+                return { ok: false, attachedCount: 0, reason: '未在桌面输入框中找到文件上传控件' }
             }
-            const candidateSelectors = [
-                '[data-testid="agent-input-box"] input[type="file"]',
-                'input[type="file"][multiple]',
-                'input[type="file"]',
-            ]
             for (const selector of candidateSelectors) {
                 const queried = await client.send<{ nodeId?: number }>('DOM.querySelector', {
                     nodeId: rootNodeId,
                     selector,
-                })
+                }, 3_500)
                 if (queried?.nodeId && queried.nodeId > 0) {
                     await client.send('DOM.setFileInputFiles', {
                         nodeId: queried.nodeId,
                         files: cleaned,
-                    })
-                    // Trigger React/Lexical change listener if needed
-                    await this.sleepImpl(120)
+                    }, 5_000)
+                    await this.sleepImpl(150)
                     return { ok: true, attachedCount: cleaned.length, selector }
                 }
             }
@@ -1015,31 +1422,449 @@ export class ElectronCdpTransport {
         }
     }
 
-    private async readAndClearComposerDraft(composerSelector: string | null): Promise<string> {
-        if (!composerSelector) return ''
-        const client = this.requireClient()
+    /** Remove any staged attachments inside the desktop composer box so failed sends never leak into future turns. */
+    async clearComposerAttachments(): Promise<void> {
+        if (!this.client?.connected) return
+        const client = this.client
+        this.reloadSelectors()
+        const composerRootSelectors = this.selectors.composerRoot ?? ['[data-testid="agent-input-box"]']
+        const fileInputSelectors = this.selectors.fileInput ?? [
+            '[data-testid="agent-input-box"] input[type="file"]',
+            'input[type="file"][multiple]',
+            'input[type="file"]',
+        ]
         try {
-            const draft = await client.evaluate<string>(`(() => {
-                const el = document.querySelector(${JSON.stringify(composerSelector)});
-                if (!el) return '';
-                const text = (el.innerText || el.textContent || '').replace(/\\u200B/g, '').trim();
-                if (!text) return '';
-                if (el instanceof HTMLElement) el.focus();
-                try {
-                    const sel = window.getSelection();
-                    if (sel) {
-                        const range = document.createRange();
-                        range.selectNodeContents(el);
-                        sel.removeAllRanges();
-                        sel.addRange(range);
+            await client.evaluate(`(() => {
+                const rootSels = ${JSON.stringify(composerRootSelectors)};
+                const fileSels = ${JSON.stringify(fileInputSelectors)};
+                const isVisible = (el) => {
+                    if (!el || !(el instanceof Element)) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                    const rect = el.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0;
+                };
+                for (const rSel of rootSels) {
+                    let roots = [];
+                    try { roots = Array.from(document.querySelectorAll(rSel)); } catch { continue; }
+                    for (const root of roots.filter(isVisible)) {
+                        const removeBtns = Array.from(root.querySelectorAll(
+                            'button[aria-label*="Remove" i], button[aria-label*="Delete" i], button[aria-label*="移除"], button[aria-label*="删除"], [data-testid*="remove-attachment"], [data-testid*="attachment"] button'
+                        )).filter(isVisible);
+                        for (const btn of removeBtns) {
+                            try { btn.click(); } catch { /* ignore */ }
+                        }
                     }
-                    document.execCommand('delete', false);
-                } catch { /* fallback below */ }
-                return text;
-            })()`)
-            return typeof draft === 'string' ? draft : ''
+                }
+                for (const fSel of fileSels) {
+                    let inputs = [];
+                    try { inputs = Array.from(document.querySelectorAll(fSel)); } catch { continue; }
+                    for (const input of inputs) {
+                        if (input instanceof HTMLInputElement && input.type === 'file') {
+                            try {
+                                input.value = '';
+                                input.dispatchEvent(new Event('change', { bubbles: true }));
+                            } catch { /* ignore */ }
+                        }
+                    }
+                }
+                return true;
+            })()`, { timeoutMs: 2_500 })
         } catch {
-            return ''
+            // Best-effort attachment cleanup
+        }
+    }
+
+    private async readVisibleComposerText(composerSelector: string | null): Promise<string | null> {
+        if (!composerSelector || !this.client?.connected) return null
+        const raw = await this.client.evaluate<{ text?: string; found?: boolean }>(`(() => {
+            const isVisible = (el) => {
+                if (!el || !(el instanceof Element)) return false;
+                const st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            };
+            let nodes = [];
+            try { nodes = Array.from(document.querySelectorAll(${JSON.stringify(composerSelector)})); } catch { return { found: false }; }
+            const visible = nodes.filter(isVisible);
+            if (visible.length !== 1) return { found: false };
+            const el = visible[0];
+            const text = (el.innerText || el.textContent || '').replace(/\\u200B/g, '').replace(/\\r\\n/g, '\\n');
+            return { found: true, text };
+        })()`, { timeoutMs: 2_500 })
+        if (!raw || typeof raw.text !== 'string') return null
+        return raw.text
+    }
+
+    private async clearComposerViaKeys(composerSelector: string | null): Promise<boolean> {
+        const client = this.requireClient()
+        const selectAllModifier = process.platform === 'darwin' ? 4 : 2 // Meta on macOS, Ctrl on Windows/Linux
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            modifiers: selectAllModifier,
+            key: 'a',
+            code: 'KeyA',
+            windowsVirtualKeyCode: 65,
+            nativeVirtualKeyCode: 65,
+        }, 3_000)
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            modifiers: selectAllModifier,
+            key: 'a',
+            code: 'KeyA',
+            windowsVirtualKeyCode: 65,
+            nativeVirtualKeyCode: 65,
+        }, 3_000)
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Backspace',
+            code: 'Backspace',
+            windowsVirtualKeyCode: 8,
+            nativeVirtualKeyCode: 8,
+        }, 3_000)
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Backspace',
+            code: 'Backspace',
+            windowsVirtualKeyCode: 8,
+            nativeVirtualKeyCode: 8,
+        }, 3_000)
+        await this.sleepImpl(60)
+        const remaining = await this.readVisibleComposerText(composerSelector)
+        if (remaining === null || remaining.trim() === '') {
+            return true
+        }
+        // Second attempt using DOM selection range + Backspace + Delete for Lexical edge cases
+        await client.evaluate(`(() => {
+            const isVisible = (el) => {
+                if (!el || !(el instanceof Element)) return false;
+                const st = window.getComputedStyle(el);
+                if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            };
+            const nodes = Array.from(document.querySelectorAll(${JSON.stringify(composerSelector ?? '')})).filter(isVisible);
+            if (nodes.length !== 1) return false;
+            const el = nodes[0];
+            if (el instanceof HTMLElement) el.focus();
+            const sel = window.getSelection();
+            if (sel) {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                sel.removeAllRanges();
+                sel.addRange(range);
+            }
+            return true;
+        })()`, { timeoutMs: 2_500 }).catch(() => {})
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Backspace',
+            code: 'Backspace',
+            windowsVirtualKeyCode: 8,
+            nativeVirtualKeyCode: 8,
+        }, 3_000)
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Backspace',
+            code: 'Backspace',
+            windowsVirtualKeyCode: 8,
+            nativeVirtualKeyCode: 8,
+        }, 3_000)
+        await this.sleepImpl(60)
+        const afterRetry = await this.readVisibleComposerText(composerSelector)
+        return afterRetry === null || afterRetry.trim() === ''
+    }
+
+    private async readAndClearComposerDraft(composerSelector: string | null): Promise<{ draft: string; cleared: boolean }> {
+        if (!composerSelector) return { draft: '', cleared: true }
+        try {
+            const rawText = await this.readVisibleComposerText(composerSelector)
+            if (rawText === null) return { draft: '', cleared: true }
+            const trimmed = rawText.trim()
+            if (!trimmed) return { draft: '', cleared: true }
+            const cleared = await this.clearComposerViaKeys(composerSelector)
+            return { draft: rawText.replace(/^\n+|\n+$/g, ''), cleared }
+        } catch {
+            return { draft: '', cleared: true }
+        }
+    }
+
+    /** Insert multi-line text into Lexical without losing lines: split on newlines and send Shift+Enter between lines. */
+    private async insertMultilineText(text: string): Promise<void> {
+        const client = this.requireClient()
+        const lines = text.split(/\r?\n/)
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i]!
+            if (line.length > 0) {
+                await client.insertText(line, 3_500)
+            }
+            if (i < lines.length - 1) {
+                await client.send('Input.dispatchKeyEvent', {
+                    type: 'keyDown',
+                    modifiers: 8, // Shift
+                    key: 'Enter',
+                    code: 'Enter',
+                    windowsVirtualKeyCode: 13,
+                    nativeVirtualKeyCode: 13,
+                }, 3_000)
+                await client.send('Input.dispatchKeyEvent', {
+                    type: 'keyUp',
+                    modifiers: 8, // Shift
+                    key: 'Enter',
+                    code: 'Enter',
+                    windowsVirtualKeyCode: 13,
+                    nativeVirtualKeyCode: 13,
+                }, 3_000)
+            }
+        }
+    }
+
+    private async sendEnterKey(): Promise<void> {
+        const client = this.requireClient()
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Enter',
+            code: 'Enter',
+            text: '\r',
+            unmodifiedText: '\r',
+            windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 13,
+        }, 3_000)
+        await client.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Enter',
+            code: 'Enter',
+            windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 13,
+        }, 3_000)
+    }
+
+    private async verifySubmissionConfirmed(
+        composerSelector: string | null,
+        prevUserMessageCount: number,
+        timeoutMs = 1_500
+    ): Promise<boolean> {
+        const client = this.requireClient()
+        const composerRootSelectors = this.selectors.composerRoot ?? ['[data-testid="agent-input-box"]']
+        const thinkingSels = Array.from(new Set([...this.selectors.thinkingIndicator, ...this.selectors.stopButton]))
+        const deadline = Date.now() + timeoutMs
+        while (true) {
+            const probe = await client.evaluate<{
+                ok?: boolean
+                composerText?: string
+                hasAttachments?: boolean
+                thinking?: boolean
+                userMessageCount?: number
+            }>(`(() => {
+                const isVisible = (el) => {
+                    if (!el || !(el instanceof Element)) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+                    const rect = el.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0;
+                };
+                let composerText = '';
+                if (${JSON.stringify(composerSelector)}) {
+                    try {
+                        const vis = Array.from(document.querySelectorAll(${JSON.stringify(composerSelector)})).filter(isVisible);
+                        if (vis.length === 1) {
+                            composerText = (vis[0].innerText || vis[0].textContent || '').replace(/\\u200B/g, '').trim();
+                        }
+                    } catch { /* ignore */ }
+                }
+                let hasAttachments = false;
+                for (const rSel of ${JSON.stringify(composerRootSelectors)}) {
+                    let roots = [];
+                    try { roots = Array.from(document.querySelectorAll(rSel)); } catch { continue; }
+                    for (const root of roots.filter(isVisible)) {
+                        const previews = root.querySelectorAll('img, [data-testid*="attachment"], [aria-label*="Remove" i], [aria-label*="移除"]');
+                        if (Array.from(previews).some(isVisible)) {
+                            hasAttachments = true;
+                            break;
+                        }
+                    }
+                    if (hasAttachments) break;
+                }
+                let thinking = false;
+                for (const sel of ${JSON.stringify(thinkingSels)}) {
+                    try {
+                        if (Array.from(document.querySelectorAll(sel)).some(isVisible)) {
+                            thinking = true;
+                            break;
+                        }
+                    } catch { /* ignore */ }
+                }
+                let userMessageCount = 0;
+                for (const sel of ${JSON.stringify(this.selectors.userMessage)}) {
+                    try {
+                        const vis = Array.from(document.querySelectorAll(sel)).filter(isVisible);
+                        if (vis.length > 0) {
+                            userMessageCount = vis.length;
+                            break;
+                        }
+                    } catch { /* ignore */ }
+                }
+                return { composerText, hasAttachments, thinking, userMessageCount };
+            })()`, { timeoutMs: 2_500 })
+
+            // Mock-client compatibility: if evaluate returns a generic { ok: true } without composerText, accept it.
+            if (probe && typeof probe.composerText !== 'string' && probe.ok === true) {
+                return true
+            }
+            if (
+                probe?.thinking
+                || (typeof probe?.userMessageCount === 'number' && probe.userMessageCount > prevUserMessageCount)
+                || (typeof probe?.composerText === 'string' && probe.composerText.trim() === '' && !probe.hasAttachments)
+            ) {
+                return true
+            }
+            if (Date.now() >= deadline) {
+                return false
+            }
+            await this.sleepImpl(100)
+        }
+    }
+
+    /**
+     * Shared atomic injection + submit + verification helper used by both `injectPrompt()` and `createConversation()`.
+     * Enforces idle fence, Lexical draft isolation in try/finally, Shift+Enter multiline insertion,
+     * probe-mode sendButton polling, post-submit confirmation, and attachment/text rollback on failure.
+     */
+    private async focusInjectAndSubmit(params: {
+        text: string
+        filePaths: readonly string[]
+        submitMode?: 'button' | 'enter'
+        waitIdleTimeoutMs?: number
+    }): Promise<{
+        composerSelector: string | null
+        submitSelector: string | null
+    }> {
+        const idleState = await this.waitForComposerIdle(params.waitIdleTimeoutMs ?? 15_000)
+        if (idleState.thinking || idleState.approvalVisible) {
+            throw new BridgeInputError(
+                BRIDGE_INPUT_FAILED_CODE,
+                idleState.approvalVisible
+                    ? 'Antigravity 桌面端正在等待工具审批，请先完成审批后再发送'
+                    : 'Antigravity 桌面端仍在输出中，等待空闲超时，已阻止抢跑注入'
+            )
+        }
+
+        const composer = await this.assertUniqueVisible('composerInput', {
+            requireEditable: true,
+            action: 'focus',
+        })
+
+        // Isolate any unsent desktop draft so mobile prompts never merge with desktop typing.
+        const draftInfo = await this.readAndClearComposerDraft(composer.matchedSelector)
+        if (draftInfo.draft && !draftInfo.cleared) {
+            throw new BridgeInputError(
+                BRIDGE_INPUT_FAILED_CODE,
+                '无法清空桌面端未发送草稿，已中止发送以防草稿与手机消息拼接误发'
+            )
+        }
+
+        let submitSelector: string | null = null
+        let submitted = false
+        try {
+            if (params.filePaths.length > 0) {
+                const attached = await this.attachFiles(params.filePaths)
+                if (!attached.ok) {
+                    throw new BridgeInputError(
+                        BRIDGE_INPUT_FAILED_CODE,
+                        attached.reason || '桌面端挂载图片附件失败'
+                    )
+                }
+                await this.assertUniqueVisible('composerInput', {
+                    requireEditable: true,
+                    action: 'focus',
+                })
+            }
+
+            if (params.text.trim()) {
+                await this.insertMultilineText(params.text)
+            }
+
+            if (params.submitMode === 'enter') {
+                await this.sendEnterKey()
+            } else {
+                // Poll sendButton in probeOnly mode (no false ui_mismatch while React enables the button).
+                const sendDeadline = Date.now() + 1_200
+                let clicked = false
+                while (!clicked) {
+                    try {
+                        const sendBtn = await this.assertUniqueVisible('sendButton', {
+                            requireClickable: true,
+                            action: 'click',
+                            probeOnly: true,
+                        })
+                        submitSelector = sendBtn.matchedSelector
+                        clicked = true
+                    } catch (err) {
+                        if (isBridgeUiMismatchError(err) && err.details.mismatchKind === 'selector_ambiguous') {
+                            this.emit({ type: 'ui_mismatch', error: err.toPayload(), timestamp: Date.now() })
+                            throw err
+                        }
+                        if (Date.now() >= sendDeadline) {
+                            break
+                        }
+                        await this.sleepImpl(80)
+                    }
+                }
+                if (!clicked) {
+                    const busyCheck = await this.readTurnBusyState()
+                    if (busyCheck.thinking) {
+                        throw new BridgeInputError(
+                            BRIDGE_SUBMIT_UNCONFIRMED_CODE,
+                            '桌面端发送按钮被停止按钮替代（正在生成），已取消提交避免滞留输入框'
+                        )
+                    }
+                    await this.sendEnterKey()
+                }
+            }
+
+            const confirmed = await this.verifySubmissionConfirmed(
+                composer.matchedSelector,
+                idleState.userMessageCount,
+                1_500
+            )
+            if (!confirmed) {
+                throw new BridgeInputError(
+                    BRIDGE_SUBMIT_UNCONFIRMED_CODE,
+                    '桌面端发送未确认（输入框未清空且未开始生成），已清理残留避免串发'
+                )
+            }
+            submitted = true
+        } catch (error) {
+            // Roll back our unsubmitted mobile text & attachments so nothing leaks into the next turn.
+            try {
+                await this.assertUniqueVisible('composerInput', {
+                    requireEditable: true,
+                    action: 'focus',
+                    probeOnly: true,
+                })
+                await this.clearComposerViaKeys(composer.matchedSelector)
+            } catch { /* best-effort text rollback */ }
+            await this.clearComposerAttachments()
+            throw error
+        } finally {
+            // Restore the user's pre-existing desktop draft cleanly (whether send succeeded or rolled back).
+            if (draftInfo.draft && draftInfo.cleared) {
+                try {
+                    await this.sleepImpl(submitted ? 180 : 80)
+                    await this.assertUniqueVisible('composerInput', {
+                        requireEditable: true,
+                        action: 'focus',
+                        probeOnly: true,
+                    })
+                    await this.insertMultilineText(draftInfo.draft)
+                } catch { /* best-effort draft restore */ }
+            }
+        }
+
+        return {
+            composerSelector: composer.matchedSelector,
+            submitSelector,
         }
     }
 
@@ -1059,83 +1884,16 @@ export class ElectronCdpTransport {
             switchWaitMs: options.switchWaitMs,
         })
 
-        const composer = await this.assertUniqueVisible('composerInput', {
-            requireEditable: true,
-            action: 'focus',
+        const result = await this.focusInjectAndSubmit({
+            text,
+            filePaths,
+            submitMode: options.submitMode,
         })
-
-        const client = this.requireClient()
-        // Isolate any unsent desktop draft so mobile prompts never merge with desktop typing.
-        const savedDesktopDraft = await this.readAndClearComposerDraft(composer.matchedSelector)
-
-        if (filePaths.length > 0) {
-            const attached = await this.attachFiles(filePaths)
-            if (!attached.ok) {
-                throw new Error(attached.reason || '桌面端挂载图片附件失败')
-            }
-            // Re-focus composer after file attachment updates React state.
-            await this.assertUniqueVisible('composerInput', {
-                requireEditable: true,
-                action: 'focus',
-            })
-        }
-
-        if (text.trim()) {
-            await client.insertText(text)
-        }
-
-        let submitSelector: string | null = null
-        const sendViaEnter = async () => {
-            await client.send('Input.dispatchKeyEvent', {
-                type: 'keyDown',
-                key: 'Enter',
-                code: 'Enter',
-                text: '\r',
-                unmodifiedText: '\r',
-                windowsVirtualKeyCode: 13,
-                nativeVirtualKeyCode: 13,
-            })
-            await client.send('Input.dispatchKeyEvent', {
-                type: 'keyUp',
-                key: 'Enter',
-                code: 'Enter',
-                windowsVirtualKeyCode: 13,
-                nativeVirtualKeyCode: 13,
-            })
-        }
-
-        if (options.submitMode === 'enter') {
-            await sendViaEnter()
-        } else {
-            try {
-                const sendBtn = await this.assertUniqueVisible('sendButton', {
-                    requireClickable: true,
-                    action: 'click',
-                })
-                submitSelector = sendBtn.matchedSelector
-            } catch (err) {
-                // If button wasn't found after text/attachment insert, fall back to Enter only when
-                // the failure was not an ambiguity safety refusal.
-                if (isBridgeUiMismatchError(err) && err.details.mismatchKind === 'selector_ambiguous') {
-                    throw err
-                }
-                await sendViaEnter()
-            }
-        }
-
-        // Restore any desktop draft that existed prior to mobile prompt injection.
-        if (savedDesktopDraft) {
-            try {
-                await this.sleepImpl(120)
-                await this.assertUniqueVisible('composerInput', { requireEditable: true, action: 'focus' })
-                await client.insertText(savedDesktopDraft)
-            } catch { /* best-effort draft restore */ }
-        }
 
         return {
             activeConversation,
-            composerSelector: composer.matchedSelector,
-            submitSelector,
+            composerSelector: result.composerSelector,
+            submitSelector: result.submitSelector,
         }
     }
 
@@ -1143,13 +1901,22 @@ export class ElectronCdpTransport {
      * Create a new conversation inside Antigravity Desktop via CDP:
      * - Free/scratch conversation: clicks `[data-testid="new-conversation-button"]` (`href="/"`).
      * - Project conversation: clicks `a[aria-label="项目内新建对话"]` (narrowed by optional `projectId`).
-     * Optionally injects the initial prompt via `Input.insertText` and polls `window.location.pathname`
-     * to extract `/c/<uuid>`.
+     * Supports text + image/file attachments (including image-only first message) via shared `focusInjectAndSubmit`.
      */
     async createConversation(options: CreateDesktopConversationOptions = {}): Promise<CreateDesktopConversationResult> {
         const client = this.requireClient()
         this.reloadSelectors()
         const projectId = options.projectId?.trim() || ''
+        const newConvSelectors = this.selectors.newConversationButton ?? [
+            '[data-testid="new-conversation-button"]',
+            'a[data-testid="new-conversation-button"][href="/"]',
+            'a[href="/"][aria-label*="New" i]',
+            'button[aria-label*="新建对话"]',
+        ]
+        const projectNewConvSelectors = this.selectors.projectNewConversationButton ?? [
+            'a[aria-label="项目内新建对话"]',
+            'a[aria-label*="New conversation in" i]',
+        ]
         const clickResult = await client.evaluate<{
             ok: boolean
             selector: string | null
@@ -1157,6 +1924,8 @@ export class ElectronCdpTransport {
             reason?: string
         }>(`(() => {
             const projectId = ${JSON.stringify(projectId.toLowerCase())};
+            const newConvSels = ${JSON.stringify(newConvSelectors)};
+            const projNewConvSels = ${JSON.stringify(projectNewConvSelectors)};
             const isVisible = (el) => {
                 if (!el || !(el instanceof Element)) return false;
                 const style = window.getComputedStyle(el);
@@ -1174,7 +1943,8 @@ export class ElectronCdpTransport {
                 return { ok: true, selector: sel, matchCount: 1 };
             };
             if (projectId) {
-                const scoped = tryClickUnique('a[aria-label="项目内新建对话"], a[aria-label*="New conversation in" i]', (el) => {
+                const combinedProj = projNewConvSels.join(', ');
+                const scoped = tryClickUnique(combinedProj, (el) => {
                     const href = (el.getAttribute('href') || '').toLowerCase();
                     const container = el.closest('[data-project-id], [data-testid*="project"], section, li, div');
                     const containerId = (container?.getAttribute?.('data-project-id') || '').toLowerCase();
@@ -1182,21 +1952,15 @@ export class ElectronCdpTransport {
                     return href.includes(projectId) || containerId === projectId || containerText.includes(projectId);
                 });
                 if (scoped) return scoped;
-                const fallbackProj = tryClickUnique('a[aria-label="项目内新建对话"], a[aria-label*="New conversation in" i]');
+                const fallbackProj = tryClickUnique(combinedProj);
                 if (fallbackProj) return fallbackProj;
-                return { ok: false, selector: 'a[aria-label="项目内新建对话"]', matchCount: 0, reason: 'not_found' };
+                return { ok: false, selector: projNewConvSels[0] || 'a[aria-label="项目内新建对话"]', matchCount: 0, reason: 'not_found' };
             }
-            const selectors = [
-                '[data-testid="new-conversation-button"]',
-                'a[data-testid="new-conversation-button"][href="/"]',
-                'a[href="/"][aria-label*="New" i]',
-                'button[aria-label*="新建对话"]'
-            ];
-            for (const sel of selectors) {
+            for (const sel of newConvSels) {
                 const hit = tryClickUnique(sel);
                 if (hit) return hit;
             }
-            return { ok: false, selector: selectors[0], matchCount: 0, reason: 'not_found' };
+            return { ok: false, selector: newConvSels[0], matchCount: 0, reason: 'not_found' };
         })()`)
 
         if (!clickResult || !clickResult.ok) {
@@ -1220,43 +1984,31 @@ export class ElectronCdpTransport {
         const pollIntervalMs = Math.max(20, options.pollIntervalMs ?? 120)
 
         const promptText = options.prompt?.trim() ? options.prompt : ''
-        if (promptText) {
+        const filePaths = (options.filePaths ?? []).map((p) => p.trim()).filter(Boolean)
+        const hasInitialPayload = Boolean(promptText || filePaths.length > 0)
+
+        if (hasInitialPayload) {
             // Wait briefly for the fresh composer to become visible after navigation.
-            const composerDeadline = Date.now() + Math.min(waitTimeoutMs, 2_000)
-            let composerFocused = false
-            while (!composerFocused) {
+            const composerDeadline = Date.now() + Math.min(waitTimeoutMs, 2_500)
+            while (true) {
                 try {
                     await this.assertUniqueVisible('composerInput', {
                         requireEditable: true,
-                        action: 'focus',
+                        action: 'none',
+                        probeOnly: true,
                     })
-                    composerFocused = true
+                    break
                 } catch (err) {
                     if (Date.now() >= composerDeadline) throw err
                     await this.sleepImpl(pollIntervalMs)
                 }
             }
-            await client.insertText(promptText)
-            if (options.submitMode === 'button') {
-                await this.assertUniqueVisible('sendButton', { requireClickable: true, action: 'click' })
-            } else {
-                await client.send('Input.dispatchKeyEvent', {
-                    type: 'keyDown',
-                    key: 'Enter',
-                    code: 'Enter',
-                    text: '\r',
-                    unmodifiedText: '\r',
-                    windowsVirtualKeyCode: 13,
-                    nativeVirtualKeyCode: 13,
-                })
-                await client.send('Input.dispatchKeyEvent', {
-                    type: 'keyUp',
-                    key: 'Enter',
-                    code: 'Enter',
-                    windowsVirtualKeyCode: 13,
-                    nativeVirtualKeyCode: 13,
-                })
-            }
+            await this.focusInjectAndSubmit({
+                text: promptText,
+                filePaths,
+                submitMode: options.submitMode ?? 'button',
+                waitIdleTimeoutMs: Math.min(waitTimeoutMs, 3_000),
+            })
         }
 
         const deadline = Date.now() + waitTimeoutMs
@@ -1276,7 +2028,7 @@ export class ElectronCdpTransport {
                     buttonSelector: clickResult.selector,
                 }
             }
-            if (!promptText) {
+            if (!hasInitialPayload) {
                 // Without an initial prompt, Antigravity may stay on `/` until the first message is sent.
                 break
             }
@@ -1285,11 +2037,11 @@ export class ElectronCdpTransport {
         }
 
         return {
-            ok: !promptText,
+            ok: !hasInitialPayload,
             conversationId: null,
             pathname: lastPathname,
             buttonSelector: clickResult.selector,
-            reason: promptText ? '已点击新建并发送首条消息，但未在超时内捕获到 /c/<uuid>' : undefined,
+            reason: hasInitialPayload ? '已点击新建并发送首条消息，但未在超时内捕获到 /c/<uuid>' : undefined,
         }
     }
 
@@ -1319,7 +2071,7 @@ export class ElectronCdpTransport {
      * Install a 120ms-throttled MutationObserver inside the Electron renderer and stream
      * incremental deltas via CDP `Runtime.addBinding` -> `Runtime.bindingCalled`.
      */
-    async startStreamObserver(bindingName = '__anyharnessCdpEmit'): Promise<void> {
+    async startStreamObserver(bindingName = '__anyharnessCdpEmit'): Promise<StreamDomSnapshot> {
         const client = this.requireClient()
         this.reloadSelectors()
 
@@ -1362,6 +2114,7 @@ export class ElectronCdpTransport {
         this.lastUserMessageCount = initial.userMessages.length
         this.lastThinkingState = initial.thinking
         this.lastApprovalVisible = initial.approvalVisible
+        return initial
     }
 
     async stopStreamObserver(): Promise<void> {

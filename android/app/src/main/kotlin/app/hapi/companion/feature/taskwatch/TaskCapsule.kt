@@ -120,6 +120,7 @@ internal class TaskCapsule(
     private var permissionError = false
     private var panelBack: () -> Boolean = { false }
     private var expanded by mutableStateOf(target.expandImmediately)
+    val isExpanded: Boolean get() = expanded
     private var state by mutableStateOf(TaskWatchState())
     private var status by mutableStateOf("")
     private var sync by mutableStateOf("")

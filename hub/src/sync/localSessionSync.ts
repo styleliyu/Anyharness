@@ -84,6 +84,13 @@ function buildMirrorMetadata(
     const resolvedPath = isScratch
         ? (trimmedCwd || existing?.path || '')
         : (trimmedCwd || existing?.path || dirname(local.file))
+    const resolvedOrigin = existing?.sessionOrigin === 'remote'
+        ? 'remote'
+        : local.origin
+    const preserveBridgeTarget = resolvedOrigin !== 'local-cli'
+    const nextMirrorMessageCount = existingMirror?.messageCount && existingMirror.messageCount > 0
+        ? existingMirror.messageCount
+        : undefined
     return {
         ...(existing ?? {}),
         path: resolvedPath,
@@ -94,13 +101,15 @@ function buildMirrorMetadata(
         machineId: existing?.machineId || machine.id,
         flavor: local.flavor,
         [field]: local.nativeSessionId,
-        sessionOrigin: existing?.sessionOrigin ?? local.origin,
+        sessionOrigin: resolvedOrigin,
+        ...(preserveBridgeTarget ? {} : { bridgeTarget: undefined, bridgeChannel: undefined }),
         workspaceKind: existing?.workspaceKind ?? (isScratch ? 'scratch' : 'project'),
         localSessionMirror: {
             file: local.file,
             modifiedAt: local.modifiedAt,
             hydratedModifiedAt: existingMirror?.hydratedModifiedAt ?? 0,
-            resumable: local.resumable
+            resumable: local.resumable,
+            ...(nextMirrorMessageCount !== undefined ? { messageCount: nextMirrorMessageCount } : {})
         }
     } as Metadata
 }
@@ -186,9 +195,13 @@ export class LocalSessionSynchronizer {
             if (existing) {
                 const prevMirror = existing.metadata?.localSessionMirror
                 const cleanTitle = sanitizeLocalSummaryText(local.flavor, local.title) || local.title
+                const originDrifted = existing.metadata?.sessionOrigin !== 'remote'
+                    && existing.metadata?.sessionOrigin !== local.origin
                 const needsMetaRefresh = !existing.active && (
                     !prevMirror
-                    || prevMirror.messageCount === undefined
+                    || prevMirror.messageCount === 0
+                    || prevMirror.file !== local.file
+                    || originDrifted
                     || prevMirror.modifiedAt < local.modifiedAt
                     || (!existing.metadata?.titleLocked && existing.metadata?.name !== cleanTitle)
                 )

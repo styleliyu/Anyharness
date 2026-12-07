@@ -369,9 +369,11 @@ class HapiApi internal constructor(
         request<Unit>("POST", url("api", "sessions", sessionId, "unarchive").build(), EMPTY_JSON)
     }
 
-    /** `DELETE /api/sessions/:id` — 409 while active (archive first). */
-    suspend fun deleteSession(sessionId: String) {
-        request<Unit>("DELETE", url("api", "sessions", sessionId).build())
+    /** `DELETE /api/sessions/:id[?force=true]` — 409 while active unless [force] is true. */
+    suspend fun deleteSession(sessionId: String, force: Boolean = false) {
+        val builder = url("api", "sessions", sessionId)
+        if (force) builder.addQueryParameter("force", "true")
+        request<Unit>("DELETE", builder.build())
     }
 
     /** `PATCH /api/sessions/:id` — rename (1–255 chars). */

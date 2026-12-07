@@ -179,6 +179,13 @@ export async function runAgy(opts: {
                         agySandbox: sandboxEnabled,
                     }));
                 }
+                const sessionInstance = sessionWrapperRef.current;
+                if (sessionInstance?.onConfigChange && (config.permissionMode !== undefined || selection !== undefined)) {
+                    await sessionInstance.onConfigChange({
+                        ...(config.permissionMode !== undefined ? { permissionMode: currentPermissionMode } : {}),
+                        ...(selection ? { model: sessionModel, effort: sessionEffort } : {}),
+                    });
+                }
                 return selection;
             },
             onAfterApply: syncSessionMode

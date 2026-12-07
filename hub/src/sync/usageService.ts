@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { UsageSummaryBucket, UsageSummaryResponse } from '@hapi/protocol/apiTypes'
+import type { QuotaWindowSnapshot, UsageSummaryBucket, UsageSummaryResponse } from '@hapi/protocol/apiTypes'
 import { readCustomAcpAgentsFromDisk } from '../web/routes/connectors'
 
 export type NativeUsageRange = 'today' | '7d' | '30d' | 'all'
@@ -10,6 +10,7 @@ export type NativeUsageRange = 'today' | '7d' | '30d' | 'all'
 export interface DshBillingSnapshot {
     lastBalance: number | null
     todayUsage: number | null
+    recent7dUsage?: number | null
     totalInputTokens: number
     totalOutputTokens: number
     currency: 'CNY'
@@ -20,6 +21,7 @@ export interface NativeUsageSummaryResponse extends UsageSummaryResponse {
     sourceMode: 'native'
     dshBilling?: DshBillingSnapshot | null
     contextWindowByAgent?: Record<string, number>
+    quotaWindows?: QuotaWindowSnapshot[]
 }
 
 export interface NativeUsageRecord {
@@ -41,10 +43,16 @@ export interface NativeUsageScanOptions {
     customAcpConfigPath?: string
 }
 
+interface CachedQuotaSnapshot {
+    timestamp: number
+    windows: QuotaWindowSnapshot[]
+}
+
 interface CachedFileUsage {
     mtimeMs: number
     records: NativeUsageRecord[]
     latestContextWindow: number | null
+    latestQuota?: CachedQuotaSnapshot | null
 }
 
 const fileUsageCache = new Map<string, CachedFileUsage>()
@@ -148,14 +156,25 @@ export function recordLiveUsageEvent(
     if (!data) return
     if (data.type !== 'usage' && data.type !== 'token_count') return
     const info = asRecord(data.info) ?? data
-    const last = asRecord(info.last) ?? asRecord(info.last_token_usage) ?? asRecord(info.lastTokenUsage) ?? info
+    const last = asRecord(info.last)
+        ?? asRecord(info.last_token_usage)
+        ?? asRecord(info.lastTokenUsage)
+        ?? asRecord(info.total)
+        ?? asRecord(info.total_token_usage)
+        ?? info
     const inputTokens = firstInt(last, 'inputTokens', 'input_tokens')
     const outputTokens = firstInt(last, 'outputTokens', 'output_tokens')
     const cacheReadTokens = firstInt(last, 'cachedInputTokens', 'cached_input_tokens', 'cacheReadTokens', 'cache_read_input_tokens')
     const cacheCreationTokens = firstInt(last, 'cacheWriteInputTokens', 'cache_write_input_tokens', 'cacheCreationTokens', 'cache_creation_input_tokens')
     if (inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) return
 
-    const contextWindowTokens = asNumber(info.model_context_window ?? info.contextWindowTokens ?? info.context_window ?? data.contextWindowTokens)
+    const contextWindowTokens = asNumber(
+        info.modelContextWindow
+        ?? info.model_context_window
+        ?? info.contextWindowTokens
+        ?? info.context_window
+        ?? data.contextWindowTokens
+    )
     const model = typeof data.model === 'string' && data.model.trim() ? data.model.trim() : null
     liveStreamingUsage.push({
         timestamp: now,
@@ -190,6 +209,46 @@ async function collectFilesRecursive(root: string, predicate: (name: string) => 
     return results
 }
 
+function formatQuotaWindowLabel(windowMinutes: number, slot: 'primary' | 'secondary'): string {
+    if (windowMinutes >= 10080 && windowMinutes % 1440 === 0) {
+        const days = Math.round(windowMinutes / 1440)
+        return days === 7 ? '本周额度' : `${days} 天额度`
+    }
+    if (windowMinutes >= 60 && windowMinutes % 60 === 0) {
+        return `${Math.round(windowMinutes / 60)} 小时额度`
+    }
+    if (windowMinutes > 0) {
+        return `${windowMinutes} 分钟额度`
+    }
+    return slot === 'primary' ? '5 小时额度' : '本周额度'
+}
+
+function parseCodexRateLimits(rawRateLimits: unknown, timestamp: number): CachedQuotaSnapshot | null {
+    const rl = asRecord(rawRateLimits)
+    if (!rl) return null
+    const planType = typeof rl.plan_type === 'string' && rl.plan_type.trim() ? rl.plan_type.trim() : null
+    const windows: QuotaWindowSnapshot[] = []
+    for (const slot of ['primary', 'secondary'] as const) {
+        const win = asRecord(rl[slot])
+        if (!win) continue
+        const usedPercent = asNumber(win.used_percent)
+        const windowMinutes = asNumber(win.window_minutes)
+        if (usedPercent === null || windowMinutes === null || windowMinutes <= 0) continue
+        const resetsAtRaw = asNumber(win.resets_at)
+        const resetsAt = resetsAtRaw && resetsAtRaw > 0 ? parseTimestamp(resetsAtRaw, 0) : null
+        windows.push({
+            agent: 'codex',
+            label: formatQuotaWindowLabel(Math.round(windowMinutes), slot),
+            usedPercent: Math.max(0, Math.min(100, usedPercent)),
+            windowMinutes: Math.round(windowMinutes),
+            resetsAt,
+            planType,
+        })
+    }
+    if (windows.length === 0) return null
+    return { timestamp, windows }
+}
+
 async function extractCodexFileUsage(file: string): Promise<CachedFileUsage | null> {
     let mtimeMs = 0
     try { mtimeMs = (await stat(file)).mtimeMs } catch { return null }
@@ -201,6 +260,7 @@ async function extractCodexFileUsage(file: string): Promise<CachedFileUsage | nu
 
     const records: NativeUsageRecord[] = []
     let latestContextWindow: number | null = null
+    let latestQuota: CachedQuotaSnapshot | null = null
     let activeModel: string | null = null
     let prevTotalInput = 0
     let prevTotalOutput = 0
@@ -223,6 +283,12 @@ async function extractCodexFileUsage(file: string): Promise<CachedFileUsage | nu
         }
 
         if (obj.type === 'event_msg' && payload.type === 'token_count') {
+            const eventTs = parseTimestamp(obj.timestamp, mtimeMs)
+            const parsedQuota = parseCodexRateLimits(payload.rate_limits, eventTs)
+            if (parsedQuota && (!latestQuota || parsedQuota.timestamp >= latestQuota.timestamp)) {
+                latestQuota = parsedQuota
+            }
+
             const info = asRecord(payload.info)
             if (!info) continue
             const ctxWin = asNumber(info.model_context_window)
@@ -253,7 +319,7 @@ async function extractCodexFileUsage(file: string): Promise<CachedFileUsage | nu
             if (inputTokens + outputTokens + cacheReadTokens > 0) {
                 records.push({
                     sessionKey: file,
-                    timestamp: parseTimestamp(obj.timestamp, mtimeMs),
+                    timestamp: eventTs,
                     agent: 'codex',
                     model: activeModel,
                     inputTokens,
@@ -266,7 +332,7 @@ async function extractCodexFileUsage(file: string): Promise<CachedFileUsage | nu
         }
     }
 
-    const entry: CachedFileUsage = { mtimeMs, records, latestContextWindow }
+    const entry: CachedFileUsage = { mtimeMs, records, latestContextWindow, latestQuota }
     fileUsageCache.set(file, entry)
     return entry
 }
@@ -290,13 +356,17 @@ async function extractAgyFileUsage(file: string): Promise<CachedFileUsage | null
         if (!obj || obj.type !== 'PLANNER_RESPONSE') continue
 
         const usage = asRecord(obj.usage) ?? obj
-        const inputTokens = firstInt(usage, 'input_tokens', 'inputTokens')
+        const uncachedInputTokens = firstInt(usage, 'input_tokens', 'inputTokens')
         const outputTokens = firstInt(usage, 'output_tokens', 'outputTokens')
         const cacheReadTokens = firstInt(usage, 'cache_read_tokens', 'cache_read_input_tokens', 'cacheReadTokens')
         const cacheCreationTokens = firstInt(usage, 'cache_creation_tokens', 'cache_creation_input_tokens', 'cacheCreationTokens')
+        // AGY transcript input_tokens excludes cache_read_tokens & cache_creation_tokens;
+        // normalize to inclusive inputTokens (matching Codex/DSH/Anthropic inclusive semantics) so
+        // totalTokens & cacheHitRate (0..100%) are mathematically consistent across all agents.
+        const inputTokens = uncachedInputTokens + cacheReadTokens + cacheCreationTokens
         const ctxWin = asNumber(usage.context_window ?? usage.contextWindowTokens ?? obj.context_window)
         if (ctxWin && ctxWin > 0) latestContextWindow = Math.floor(ctxWin)
-        if (inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) continue
+        if (inputTokens + outputTokens <= 0) continue
 
         const model = typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : null
         records.push({
@@ -335,10 +405,30 @@ async function readDshBilling(dshHomes: readonly string[]): Promise<{ billing: D
             const totalOutput = firstInt(obj, 'totalOutputTokens', 'outputTokens', 'output_tokens')
             const updatedAt = parseTimestamp(obj.updatedAt ?? obj.timestamp, st.mtimeMs)
 
+            let recent7dUsage: number | null = null
+            const historyObj = asRecord(obj.history)
+            if (historyObj) {
+                const cutoff7d = Date.now() - 7 * 86_400_000
+                let sum = 0
+                let matchedAny = false
+                for (const [dayKey, rawCost] of Object.entries(historyObj)) {
+                    const cost = asNumber(rawCost)
+                    const dayTs = Date.parse(`${dayKey}T12:00:00Z`)
+                    if (cost !== null && Number.isFinite(dayTs) && dayTs >= cutoff7d) {
+                        sum += cost
+                        matchedAny = true
+                    }
+                }
+                if (matchedAny) {
+                    recent7dUsage = Math.round(sum * 100) / 100
+                }
+            }
+
             if (!billing || (updatedAt > (billing.updatedAt ?? 0))) {
                 billing = {
                     lastBalance,
                     todayUsage,
+                    recent7dUsage,
                     totalInputTokens: totalInput,
                     totalOutputTokens: totalOutput,
                     currency: 'CNY',
@@ -440,6 +530,7 @@ export async function getNativeUsageSummary(
 
     const allRecords: NativeUsageRecord[] = []
     const contextWindowByAgent: Record<string, number> = {}
+    let latestCodexQuota: CachedQuotaSnapshot | null = null
 
     // 1. Codex native .jsonl
     const codexFiles = await collectFilesRecursive(join(codexHome, 'sessions'), name => name.endsWith('.jsonl'), 4)
@@ -448,6 +539,9 @@ export async function getNativeUsageSummary(
         if (!extracted) continue
         if (extracted.latestContextWindow) {
             contextWindowByAgent.codex = extracted.latestContextWindow
+        }
+        if (extracted.latestQuota && (!latestCodexQuota || extracted.latestQuota.timestamp >= latestCodexQuota.timestamp)) {
+            latestCodexQuota = extracted.latestQuota
         }
         for (const rec of extracted.records) allRecords.push(rec)
     }
@@ -544,6 +638,7 @@ export async function getNativeUsageSummary(
         sourceMode: 'native',
         dshBilling: dshData.billing,
         contextWindowByAgent,
+        ...(latestCodexQuota && latestCodexQuota.windows.length > 0 ? { quotaWindows: latestCodexQuota.windows } : {}),
         ...(unreportedAgents.length > 0 ? { unreportedAgents } : {})
     }
 }

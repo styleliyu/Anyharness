@@ -44,13 +44,16 @@ object UsageMath {
         return "$formatted ${BYTE_UNITS[unitIndex]}"
     }
 
-    /** `cacheReadTokens / inputTokens` as `"37.4%"`; `"0%"` when there is no input. */
-    fun cacheHitRate(totals: UsageSummaryTotals): String =
-        if (totals.inputTokens > 0) {
-            "${fixed(totals.cacheReadTokens * 100.0 / totals.inputTokens, decimals = 1)}%"
+    /** `cacheReadTokens / inputTokens` as `"37.4%"` (clamped 0..100%); `"0%"` when there is no input. */
+    fun cacheHitRate(totals: UsageSummaryTotals): String {
+        val denominator = maxOf(totals.inputTokens, totals.cacheReadTokens)
+        return if (denominator > 0L) {
+            val pct = (totals.cacheReadTokens * 100.0 / denominator).coerceIn(0.0, 100.0)
+            "${fixed(pct, decimals = 1)}%"
         } else {
             "0%"
         }
+    }
 
     /** One bar of the daily chart; [bucket] is null for a zero-usage fill day. */
     data class DailyBar(

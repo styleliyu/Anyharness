@@ -71,7 +71,11 @@ fun SessionConfigSheet(
         if (section != ConfigSheetSection.PERMISSION) onLoadModelOptions()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    app.hapi.companion.ui.components.HapiModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
         SessionConfigSheetContent(
             config = config,
             onSetPermissionMode = onSetPermissionMode,
@@ -139,13 +143,19 @@ internal fun SessionConfigSheetContent(
         val permissionSwitchWithheld = config.flavor == "copilot" && config.controlledByUser
         if (section != ConfigSheetSection.MODEL && config.permissionModes.isNotEmpty() && !permissionSwitchWithheld) {
             SectionTitle(stringResource(R.string.chat_config_permission_mode))
+            val effectivePermission = when {
+                config.flavor == "agy" && (config.permissionMode.isNullOrBlank() || config.permissionMode == "default") -> "request-review"
+                else -> config.permissionMode ?: "default"
+            }
             config.permissionModes.forEach { mode ->
                 val localizedLabel = when (mode.wireId) {
                     "default" -> "逐条确认"
-                    "request-review" -> "请求审查"
-                    "always-proceed", "yolo" -> "自动执行（跳过审批）"
+                    "request-review" -> if (config.flavor == "agy") "询问审查" else "请求审查"
+                    "agent-decides" -> "智能体自主决定"
+                    "always-proceed" -> if (config.flavor == "agy") "无限制" else "自动执行（跳过审批）"
+                    "yolo" -> "自动执行（跳过审批）"
                     "auto" -> "自动执行"
-                    "auto-review" -> "自动审核"
+                    "autoReview", "auto-review" -> "自动审核"
                     "read-only" -> "仅阅读"
                     "acceptEdits", "accept-edits" -> "自动接受编辑"
                     "plan" -> "仅规划"
@@ -153,7 +163,7 @@ internal fun SessionConfigSheetContent(
                 }
                 OptionRow(
                     label = localizedLabel,
-                    selected = mode.wireId == (config.permissionMode ?: "default"),
+                    selected = mode.wireId == effectivePermission,
                     tone = mode.tone,
                     onClick = {
                         if (mode.wireId == "always-proceed" || mode.wireId == "yolo") {
@@ -168,8 +178,11 @@ internal fun SessionConfigSheetContent(
         pendingDangerousMode?.let { dangerousMode ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { pendingDangerousMode = null },
-                title = { Text("确认开启自动执行？") },
-                text = { Text("开启后，Agent 将不再逐条请求审批，直接执行终端命令和文件修改。建议仅在可信工作目录中开启。") },
+                title = { Text(if (config.flavor == "agy") "确认切换为「无限制」？" else "确认开启自动执行？") },
+                text = {
+                    app.hapi.companion.ui.components.SyncDialogSystemBars()
+                    Text("开启后，Agent 将不再逐条请求审批，直接执行终端命令和文件修改。建议仅在可信工作目录中开启。")
+                },
                 confirmButton = {
                     TextButton(onClick = {
                         onSetPermissionMode(dangerousMode)
@@ -233,6 +246,14 @@ internal fun SessionConfigSheetContent(
                     modelOptions.filter { it.label.contains(modelQuery, true) || it.value?.contains(modelQuery, true) == true }
                 } else {
                     modelOptions
+                }
+                if (modelQuery.isBlank() && modelOptions.none { it.value == null }) {
+                    OptionRow(
+                        label = "默认模型",
+                        selected = currentModel == null,
+                        onClick = { onSetModel(null) },
+                        enabled = !config.changeDisabled,
+                    )
                 }
                 val groups = visible.sortedByDescending { it.value in favorites }.groupBy { option ->
                     if (option.value in favorites) "常用模型" else if (config.flavor == "pi") option.value?.substringBefore('/') ?: "" else ""
@@ -356,12 +377,31 @@ internal fun SessionConfigSheetContent(
     }
 }
 
-/** Claude models normalize `auto`/`default` to the null Default row. */
-private fun normalizedCurrentModel(config: SessionConfigUi): String? =
-    if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
+/** Normalize active model so AGY composite slugs (`gemini-4-neon-high`) match base catalog items (`gemini-4-neon`) (B10). */
+private fun normalizedCurrentModel(config: SessionConfigUi): String? {
+    if (config.flavor == "claude") return ModelCatalog.normalizeClaudeModel(config.model)
+    val raw = config.model?.trim() ?: return null
+    if (raw.isEmpty() || raw.equals("default", ignoreCase = true)) return null
+    val options = config.modelOptions.orEmpty()
+    if (options.any { it.value == raw }) return raw
+    if (config.flavor == "agy") {
+        val (base, _) = ModelLabelFormatter.splitAgyCompositeModel(raw)
+        if (base != null && options.any { it.value.equals(base, ignoreCase = true) }) {
+            return options.first { it.value.equals(base, ignoreCase = true) }.value
+        }
+    }
+    return raw
+}
 
-private fun normalizedCurrentEffort(config: SessionConfigUi): String? =
-    if (config.flavor == "claude") ModelCatalog.normalizeClaudeEffort(config.effort) else config.effort
+private fun normalizedCurrentEffort(config: SessionConfigUi): String? {
+    if (config.flavor == "claude") return ModelCatalog.normalizeClaudeEffort(config.effort)
+    if (!config.effort.isNullOrBlank()) return config.effort
+    if (config.flavor == "agy") {
+        val (_, embeddedEffort) = ModelLabelFormatter.splitAgyCompositeModel(config.model)
+        if (embeddedEffort != null) return embeddedEffort
+    }
+    return config.effort
+}
 
 @Composable
 private fun SectionTitle(text: String) {

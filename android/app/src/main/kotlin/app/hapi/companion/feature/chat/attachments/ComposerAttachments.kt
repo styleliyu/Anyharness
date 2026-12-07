@@ -34,6 +34,8 @@ class PreparedAttachment(
     val bytes: ByteArray,
     /** Small JPEG thumbnail for the chip + wire `previewUrl`; null for non-images. */
     val previewBytes: ByteArray? = null,
+    /** Local-only 1440px JPEG bytes for sharp in-app preview (never sent on the wire, B19). */
+    val highResPreviewBytes: ByteArray? = null,
 ) {
     val sizeBytes: Long get() = bytes.size.toLong()
 }
@@ -50,6 +52,8 @@ data class ComposerAttachmentUi(
     val sizeBytes: Long,
     /** JPEG thumbnail bytes for image picks; null renders a file glyph. */
     val previewBytes: ByteArray?,
+    /** Local-only 1440px JPEG bytes for non-blocking high-res preview (never serialized to wire). */
+    val highResPreviewBytes: ByteArray? = null,
     val status: ComposerAttachmentStatus,
     /** 0f..1f real byte upload progress while [ComposerAttachmentStatus.Uploading]. */
     val progress: Float? = null,
@@ -121,9 +125,19 @@ class ComposerAttachments(
         val existing = entries.value.associateBy { it.ui.id }
         entries.value = saved.distinctBy { it.metadata.id }.map { savedEntry ->
             val meta = savedEntry.metadata
-            existing[meta.id]?.takeIf { it.path.orEmpty() == meta.path } ?: Entry(ComposerAttachmentUi(meta.id, meta.filename, meta.mimeType, meta.size, null,
-                if (meta.path.isBlank()) ComposerAttachmentStatus.Failed else ComposerAttachmentStatus.Ready),
-                path = meta.path.takeIf { it.isNotBlank() }, ownedUpload = savedEntry.ownedUpload, computerReference = savedEntry.computerReference)
+            existing[meta.id]?.takeIf { it.path.orEmpty() == meta.path } ?: Entry(
+                ComposerAttachmentUi(
+                    id = meta.id,
+                    filename = meta.filename,
+                    mimeType = meta.mimeType,
+                    sizeBytes = meta.size,
+                    previewBytes = null,
+                    status = if (meta.path.isBlank()) ComposerAttachmentStatus.Failed else ComposerAttachmentStatus.Ready,
+                ),
+                path = meta.path.takeIf { it.isNotBlank() },
+                ownedUpload = savedEntry.ownedUpload,
+                computerReference = savedEntry.computerReference,
+            )
         }
     }
 
@@ -148,6 +162,7 @@ class ComposerAttachments(
             mimeType = prepared.mimeType,
             sizeBytes = prepared.sizeBytes,
             previewBytes = prepared.previewBytes,
+            highResPreviewBytes = prepared.highResPreviewBytes,
             status = ComposerAttachmentStatus.Uploading,
         )
         entries.update { it + Entry(ui, bytes = prepared.bytes) }

@@ -271,17 +271,20 @@ internal fun ChatTranscript(
                     app.hapi.companion.ui.theme.ReadingColumn(modifier = rowModifier) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             ChatBlockCard(block = row.block, basePath = state.basePath, processSteps = state.processSteps[row.id])
-                            // Usage info (model / tokens / cost / timing) under
-                            // blocks that carry it; aggregated groups expose the
-                            // summed view through the same popup.
+                            // Subtle formatted model caption directly under assistant reply (replaces redundant (i) popup, B21).
                             val metadata = remember(row.block, messageAggregates) {
                                 messageMetadataForBlock(row.block, messageAggregates)
                             }
-                            val labels = remember(metadata) {
-                                metadata?.let(::buildMessageMetadataLabels).orEmpty()
+                            val modelCaption = remember(metadata, state.flavor) {
+                                ModelLabelFormatter.formatModelLabel(metadata?.model, state.flavor)
                             }
-                            if (labels.isNotEmpty()) {
-                                MessageInfoEntry(onClick = { onShowMessageInfo(row.block) })
+                            if (modelCaption != null) {
+                                Text(
+                                    text = modelCaption,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                                    modifier = Modifier.padding(top = 4.dp, start = 2.dp),
+                                )
                             }
                         }
                     }

@@ -41,7 +41,7 @@ fun AttachmentPickerSheet(
     onTakePhoto: () -> Unit,
     onPickFiles: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    app.hapi.companion.ui.components.HapiModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.padding(bottom = 20.dp)) {
             Text(
                 text = stringResource(R.string.chat_picker_title),

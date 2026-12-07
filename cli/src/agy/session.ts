@@ -21,6 +21,12 @@ export class AgySession extends AgentSessionBase<AgyMode> {
     localLaunchFailure: LocalLaunchFailure | null = null;
     /** Set by the headless driver; lets the CLI cancel a batch held in retry backoff. */
     cancelRetryDelivery: ((localId: string) => boolean) | null = null;
+    /** Set by the headless driver; called when mobile updates permissionMode/model/effort. */
+    onConfigChange: ((change: {
+        permissionMode?: PermissionMode;
+        model?: SessionModel;
+        effort?: SessionEffort;
+    }) => void | Promise<void>) | null = null;
 
     constructor(opts: {
         api: ApiClient;

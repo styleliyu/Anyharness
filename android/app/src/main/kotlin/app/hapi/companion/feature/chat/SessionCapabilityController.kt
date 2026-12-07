@@ -429,6 +429,11 @@ internal class SessionCapabilityController(
             profile.fetchesRemoteModels -> {
                 when (models) {
                     is RemoteModelCatalogState.Loaded -> {
+                        val (splitBase, splitEffort) = if (flavor == "agy") {
+                            ModelLabelFormatter.splitAgyCompositeModel(model)
+                        } else {
+                            model to null
+                        }
                         modelOptions = models.models.map { row ->
                             CatalogOption(
                                 value = row.id,
@@ -436,13 +441,19 @@ internal class SessionCapabilityController(
                             )
                         }
                         val selected = models.models.firstOrNull { it.id == model }
+                            ?: splitBase?.let { base -> models.models.firstOrNull { it.id.equals(base, ignoreCase = true) } }
                             ?: models.models.firstOrNull { it.isDefault }
-                        val rawEfforts = selected?.supportedReasoningEfforts
+                        val rawEfforts = (selected?.supportedReasoningEfforts
                             ?.takeIf { it.isNotEmpty() }
                             ?: loadedCatalog?.effortLevels?.takeIf { it.isNotEmpty() }
-                            ?: if (flavor == "agy") listOf("low", "medium", "high", "xhigh") else emptyList()
+                            ?: if (flavor == "agy") listOf("low", "medium", "high", "xhigh") else emptyList())
+                            .distinctBy { it.lowercase() }
                         if (rawEfforts.isNotEmpty()) {
-                            effort = if (profile.usesReasoningEffort) detail?.modelReasoningEffort else (detail?.effort ?: loadedCatalog?.currentEffort)
+                            effort = if (profile.usesReasoningEffort) {
+                                detail?.modelReasoningEffort
+                            } else {
+                                detail?.effort ?: loadedCatalog?.currentEffort ?: splitEffort
+                            }
                             effortOptions = listOf(CatalogOption(null, "默认")) + rawEfforts.map { level ->
                                 CatalogOption(level, localizeEffortLabel(level))
                             }
@@ -533,7 +544,8 @@ internal class SessionCapabilityController(
         "low" -> "低"
         "medium" -> "中"
         "high" -> "高"
-        "xhigh", "max" -> "极高"
+        "xhigh" -> "极高"
+        "max" -> "最高"
         else -> level.replaceFirstChar { it.uppercaseChar() }
     }
 

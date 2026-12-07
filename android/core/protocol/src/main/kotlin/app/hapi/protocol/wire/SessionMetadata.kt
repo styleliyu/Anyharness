@@ -57,6 +57,7 @@ data class SessionMetadata(
     val agyExecutionMode: String? = null,
     val agySandbox: Boolean? = null,
     val agySelectedModel: String? = null,
+    val agyDesktopPermissionLabel: String? = null,
     val runtimeConfiguration: RuntimeConfigurationStatus? = null,
     val harnessTask: HarnessTaskIdentity? = null,
     val sessionOrigin: String? = null,

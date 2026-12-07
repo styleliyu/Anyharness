@@ -1175,6 +1175,15 @@ export type UsageSummaryBucket = {
     requests: number
 }
 
+export type QuotaWindowSnapshot = {
+    agent: string
+    label: string
+    usedPercent: number
+    windowMinutes: number
+    resetsAt: number | null
+    planType?: string | null
+}
+
 export type UsageSummaryResponse = {
     range: {
         from: number | null
@@ -1196,6 +1205,8 @@ export type UsageSummaryResponse = {
     updatedAt: number
     /** Agent ids whose transport/adapter does not report token usage (e.g. custom ACP). */
     unreportedAgents?: string[]
+    /** Optional native rate-limit / quota windows (e.g. Codex 5h & 7d rolling windows). */
+    quotaWindows?: QuotaWindowSnapshot[]
 }
 
 /** A stretch an agent was working: from `thinking` turning on to it turning

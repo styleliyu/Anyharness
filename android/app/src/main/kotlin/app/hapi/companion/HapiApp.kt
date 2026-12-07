@@ -45,13 +45,9 @@ class HapiApp : Application(), Configuration.Provider {
         AppDiagnosticsLog.installCrashHandler(this)
         appGraph = AppGraph(this)
         appGraph.start()
-        // Offload SharedPreferences, safe-mode disk checks, and notification channel registration
-        // off the main thread so cold start never stalls Choreographer (#9).
+        // Offload SharedPreferences and notification channel registration off the main thread.
+        // SafeMode evaluation runs sequentially inside AppGraph.start() BEFORE starting keep-alive (B01).
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            val safeMode = AppDiagnosticsLog.evaluateSafeModeOnLaunch(this@HapiApp)
-            if (safeMode) {
-                runCatching { app.hapi.companion.feature.taskwatch.TaskWatchService.stop(this@HapiApp) }
-            }
             HarnessPrefsRuntime.syncFrom(this@HapiApp)
             NotificationChannels.ensureCreated(this@HapiApp)
         }

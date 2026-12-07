@@ -1559,8 +1559,17 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
+        const force = c.req.query('force') === 'true' || c.req.query('force') === '1'
         if (sessionResult.session.active) {
-            return c.json({ error: 'Cannot delete active session. Archive it first.' }, 409)
+            if (!force) {
+                return c.json({ error: 'Cannot delete active session. Archive it first.' }, 409)
+            }
+            try {
+                await engine.archiveSession(sessionResult.sessionId)
+            } catch (archiveErr) {
+                const msg = archiveErr instanceof Error ? archiveErr.message : 'Failed to stop active session before delete'
+                return c.json({ error: msg }, 500)
+            }
         }
 
         try {

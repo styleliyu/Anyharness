@@ -114,6 +114,7 @@ private fun UsageRangeControl(selected: UsageRange, onSelect: (UsageRange) -> Un
                 selected = option == selected,
                 onClick = { onSelect(option) },
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                colors = app.hapi.companion.ui.components.hapiSegmentedButtonColors(),
             ) {
                 Text(stringResource(rangeLabelRes(option)))
             }
@@ -136,15 +137,19 @@ internal fun UsageSummaryContent(
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
                 text = "已聚合电脑原生 + 手机端真实用量（直接读取 AGY / Codex / DSH 原生账本）",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
+        }
+
+        summary.quotaWindows?.takeIf { it.isNotEmpty() }?.let { windows ->
+            QuotaWindowsCard(windows = windows)
         }
 
         summary.dshBilling?.let { billing ->
@@ -224,12 +229,87 @@ private fun DshBillingCard(billing: DshBillingSnapshot) {
                     )
                 }
             }
-            Text(
-                text = "DSH 累计输入 ${UsageMath.formatTokens(billing.totalInputTokens)} · 输出 ${UsageMath.formatTokens(billing.totalOutputTokens)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (billing.totalInputTokens > 0L || billing.totalOutputTokens > 0L) {
+                Text(
+                    text = "DSH 累计输入 ${UsageMath.formatTokens(billing.totalInputTokens)} · 输出 ${UsageMath.formatTokens(billing.totalOutputTokens)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (billing.recent7dUsage != null) {
+                Text(
+                    text = "近 7 日累计花费 $symbol${String.format(Locale.US, "%.2f", billing.recent7dUsage)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun QuotaWindowsCard(windows: List<app.hapi.protocol.wire.QuotaWindowSnapshot>) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val planSuffix = windows.firstOrNull()?.planType?.uppercase()?.let { " · $it" }.orEmpty()
+            Text(
+                text = "Codex 额度窗口$planSuffix",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            windows.forEach { win ->
+                val pct = win.usedPercent.coerceIn(0.0, 100.0)
+                val resetHint = formatQuotaResetCountdown(win.resetsAt)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = win.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = buildString {
+                                append("已用 ${String.format(Locale.US, "%.0f", pct)}%")
+                                if (resetHint != null) append(" · $resetHint")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (pct / 100.0).toFloat() },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = if (pct >= 85.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun formatQuotaResetCountdown(resetsAtMs: Long?): String? {
+    if (resetsAtMs == null || resetsAtMs <= 0L) return null
+    val remainingMs = resetsAtMs - System.currentTimeMillis()
+    if (remainingMs <= 0L) return "已重置"
+    val totalMinutes = remainingMs / 60_000L
+    val days = totalMinutes / 1440L
+    val hours = (totalMinutes % 1440L) / 60L
+    val mins = totalMinutes % 60L
+    return when {
+        days > 0L -> "${days}天${hours}小时后重置"
+        hours > 0L -> "${hours}小时${mins}分后重置"
+        else -> "${mins.coerceAtLeast(1L)}分钟后重置"
     }
 }
 

@@ -557,8 +557,17 @@ object MessageWindowLogic {
             if (message.localId != localId || message.status == status) {
                 message
             } else {
-                changed = true
-                message.copy(status = status)
+                // Monotonic guard (B05): never regress an already-invoked or Sent row back to Sending/Queued/Indeterminate.
+                val alreadyConsumed = message.invokedAtOrNull != null || message.status == MessageStatus.Sent
+                val regressiveTarget = status == MessageStatus.Sending ||
+                    status == MessageStatus.Queued ||
+                    status == MessageStatus.Indeterminate
+                if (alreadyConsumed && regressiveTarget) {
+                    message
+                } else {
+                    changed = true
+                    message.copy(status = status)
+                }
             }
         }
         return if (changed) previous.withMessages(messages) else previous
@@ -634,11 +643,13 @@ object MessageWindowLogic {
 
     // -------------------------------------------------- queued reconciliation --
 
-    /** Web `isQueuedReconcileCandidate`. */
+    /** Web `isQueuedReconcileCandidate` + Indeterminate self-healing (B05). */
     private fun isQueuedReconcileCandidate(message: WindowMessage): Boolean {
         if (message.localId == null || !message.isQueuedForInvocation) return false
         if (!message.isOptimistic) return true
-        return message.status == MessageStatus.Queued || message.status == MessageStatus.Sent
+        return message.status == MessageStatus.Queued ||
+            message.status == MessageStatus.Sent ||
+            message.status == MessageStatus.Indeterminate
     }
 
     /** Candidate localIds for the queued-state round trip, in window order. */

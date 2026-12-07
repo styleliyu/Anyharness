@@ -268,6 +268,7 @@ internal fun DirectoriesTab(
                             prefs.setSelectedAgentFlavors(next)
                         },
                         label = { Text(label, fontSize = 12.sp) },
+                        colors = app.hapi.companion.ui.components.hapiFilterChipColors(),
                     )
                 }
             }

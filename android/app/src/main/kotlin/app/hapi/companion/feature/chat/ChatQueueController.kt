@@ -361,6 +361,18 @@ internal class ChatQueueController(
         return SendPayload(text, attachments)
     }
 
+    /** Optimistic localIds sent while session was idle; rendered directly in main transcript to prevent vanish flicker (B06). */
+    private val idleOptimisticLocalIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun isSendInFlight(): Boolean = sendInFlight.value
+
+    fun shouldRenderInMainStream(row: WindowMessage): Boolean {
+        if (!row.isOptimistic || row.wire.scheduledAt != null) return false
+        val localId = row.localId ?: return false
+        if (row.status != MessageStatus.Sending && row.status != MessageStatus.Sent) return false
+        return localId in idleOptimisticLocalIds
+    }
+
     private suspend fun performSend(
         text: String,
         localId: String,
@@ -372,6 +384,13 @@ internal class ChatQueueController(
     ) {
         check(scheduledAt == null || attachments.isNullOrEmpty()) {
             "scheduled sends cannot carry attachments"
+        }
+        // Snapshot thinking state BEFORE POST so SSE turn-start never causes a Sent -> Queued regression (B05/B06).
+        val wasThinkingBeforeSend = isSessionThinking()
+        if (!wasThinkingBeforeSend && scheduledAt == null) {
+            idleOptimisticLocalIds.add(localId)
+        } else {
+            idleOptimisticLocalIds.remove(localId)
         }
         sendInFlight.value = true
         try {
@@ -402,6 +421,7 @@ internal class ChatQueueController(
                 _agyBridgeOffline.value = null
                 composer.finishQueuedEditAfterSend()
                 val resolvedSessionId = response.sessionId?.takeIf { it.isNotBlank() } ?: sessionId
+                val postStatus = successStatus(wasThinkingBeforeSend)
                 if (resolvedSessionId != sessionId) {
                     val optimisticRow = store.state.value.messages.firstOrNull { it.localId == localId }
                     messageWindows.seed(sessionId, resolvedSessionId)
@@ -411,12 +431,12 @@ internal class ChatQueueController(
                         store.removeMessage(localId)
                     }
                     drafts?.let { runCatching { it.move(sessionId, resolvedSessionId) } }
-                    targetStore.updateStatus(localId, successStatus())
+                    targetStore.updateStatus(localId, postStatus)
                     sessionStore.updateDetailLocal(sessionId) { it.copy(active = true) }
                     sessionStore.scheduleRefresh()
                     emitEvent(ChatEvent.SessionSuperseded(resolvedSessionId))
                 } else {
-                    store.updateStatus(localId, successStatus())
+                    store.updateStatus(localId, postStatus)
                     if (!wasActive) {
                         sessionStore.updateDetailLocal(sessionId) { it.copy(active = true) }
                         sessionStore.scheduleRefresh()
@@ -429,23 +449,27 @@ internal class ChatQueueController(
                 val mismatch = error.parseBridgeMismatch()
                 when {
                     agyOffline != null -> {
+                        idleOptimisticLocalIds.remove(localId)
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
                         _agyBridgeOffline.value = agyOffline
                     }
                     mismatch != null -> {
+                        idleOptimisticLocalIds.remove(localId)
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
                         _bridgeMismatch.value = mismatch
                         emitEvent(ChatEvent.Notice(ChatNotice.BridgeUiMismatch(mismatch.message)))
                     }
                     error is ApiError && error.code == "control_unsettled" -> {
+                        idleOptimisticLocalIds.remove(localId)
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
                         emitEvent(ChatEvent.Notice(ChatNotice.AbortFailed("Queue control is not yet confirmed; input retained.")))
                     }
                     error.isSessionInactive() -> resumeAndRetry(store, request, localId)
                     else -> {
+                        idleOptimisticLocalIds.remove(localId)
                         store.updateStatus(localId, MessageStatus.Failed)
                         emitEvent(ChatEvent.Notice(ChatNotice.SendFailed(error.userReadableSendError())))
                     }
@@ -456,8 +480,8 @@ internal class ChatQueueController(
         }
     }
 
-    private fun successStatus(): MessageStatus =
-        if (isSessionThinking()) MessageStatus.Queued else MessageStatus.Sent
+    private fun successStatus(wasThinkingBeforeSend: Boolean): MessageStatus =
+        if (wasThinkingBeforeSend) MessageStatus.Queued else MessageStatus.Sent
 
     private suspend fun resumeAndRetry(
         store: MessageWindowStore,
@@ -491,10 +515,11 @@ internal class ChatQueueController(
 
         try {
             api.sendMessage(targetSessionId, request)
-            targetStore.updateStatus(localId, successStatus())
+            targetStore.updateStatus(localId, successStatus(wasThinkingBeforeSend = false))
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
+            idleOptimisticLocalIds.remove(localId)
             targetStore.updateStatus(localId, MessageStatus.Failed)
             emitEvent(ChatEvent.Notice(ChatNotice.SendFailed(error.userReadableSendError())))
         }
@@ -648,7 +673,7 @@ internal class ChatQueueController(
         opPending: Boolean,
         thinking: Boolean,
     ): List<QueuedRowUi> {
-        val queued = window.messages.filter { it.isQueuedForInvocation }
+        val queued = window.messages.filter { it.isQueuedForInvocation && !shouldRenderInMainStream(it) }
         val sorted = queued.sortedWith(
             compareBy<WindowMessage> { it.wire.scheduledAt != null }
                 .thenBy { it.wire.scheduledAt ?: it.createdAt },

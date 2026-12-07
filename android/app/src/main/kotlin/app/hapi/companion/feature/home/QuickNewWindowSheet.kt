@@ -3,16 +3,20 @@ package app.hapi.companion.feature.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -20,8 +24,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +52,9 @@ import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.NewTaskChoice
 import app.hapi.companion.feature.taskwatch.createDirectoryTask
+import app.hapi.companion.ui.components.HapiModalBottomSheet
+import app.hapi.companion.ui.components.SyncDialogSystemBars
+import app.hapi.companion.ui.components.hapiFilterChipColors
 import app.hapi.data.api.ApiError
 import app.hapi.protocol.wire.SendMessageRequest
 import java.util.UUID
@@ -88,13 +97,12 @@ internal fun QuickNewWindowSheet(
     val sessions by hub.sessionStore.sessions.collectAsState()
 
     val candidates = remember(machines, projectState.snapshot.projects, sessions, initialMachineId, initialDirectory, initialDisplayName) {
-        val visibleProjects = projectState.snapshot.projects.filter { it.visibility != "removed" }
-        val projectPathsByMachine = visibleProjects.groupBy { it.machineId }.mapValues { (_, list) ->
-            list.map { it.path }.toSet()
-        }
-        val scratchByMachine = machines.mapNotNull { m ->
-            resolveMachineScratchRoot(m, projectPathsByMachine[m.id].orEmpty())?.let { m.id to it }
-        }.toMap()
+        val grouping = buildDirectoryGrouping(
+            projects = projectState.snapshot.projects,
+            sessions = sessions,
+            machines = machines,
+        )
+        val scratchByMachine = grouping.scratchRootsByMachine
         val scratchPathKeys = scratchByMachine.map { (mId, p) -> directoryKey(mId, p) }.toSet()
 
         buildList {
@@ -105,14 +113,14 @@ internal fun QuickNewWindowSheet(
                     DirectoryCandidate(
                         machineId = initialMachineId,
                         path = initialDirectory,
-                        displayName = initialDisplayName?.takeIf { it.isNotBlank() }
-                            ?: if (initIsScratch) "自由对话（不绑定项目目录）" else displayNameForPath(initialDirectory),
+                        displayName = if (initIsScratch) "自由对话"
+                        else (initialDisplayName?.takeIf { it.isNotBlank() } ?: displayNameForPath(initialDirectory)),
                         machineLabel = m?.metadata?.displayName ?: m?.metadata?.host ?: initialMachineId,
                         isScratch = initIsScratch,
                     ),
                 )
             }
-            // Dedicated 1-tap Scratch Chat option targeting the controlled scratch directory (FR-3.2, RL-8).
+            // Compact 1-tap Scratch Chat pill targeting the controlled scratch directory (B17).
             machines.filter { it.active }.forEach { m ->
                 val scratchPath = scratchByMachine[m.id] ?: return@forEach
                 val label = m.metadata?.displayName ?: m.metadata?.host ?: m.id
@@ -120,37 +128,30 @@ internal fun QuickNewWindowSheet(
                     DirectoryCandidate(
                         machineId = m.id,
                         path = scratchPath,
-                        displayName = "自由对话（不绑定项目目录）",
+                        displayName = "自由对话",
                         machineLabel = label,
                         isScratch = true,
                     ),
                 )
             }
-            visibleProjects.forEach { proj ->
-                if (directoryKey(proj.machineId, proj.path) in scratchPathKeys) return@forEach
-                val m = machines.find { it.id == proj.machineId }
+            // Dynamically list ALL active directories that have real sessions, ordered by most recent activity (B17).
+            // Never mix in 0-window empty workspaceRoots.
+            val nonEmptyDirs = grouping.directories
+                .filter { dir -> !dir.isScratch && grouping.sessionsByDir[dir.key].orEmpty().isNotEmpty() }
+                .sortedByDescending { dir ->
+                    grouping.sessionsByDir[dir.key].orEmpty().maxOfOrNull { it.updatedAt } ?: 0L
+                }
+            nonEmptyDirs.forEach { dir ->
+                if (directoryKey(dir.machineId, dir.path) in scratchPathKeys) return@forEach
+                val m = machines.find { it.id == dir.machineId }
                 add(
                     DirectoryCandidate(
-                        machineId = proj.machineId,
-                        path = proj.path,
-                        displayName = proj.displayName.ifBlank { displayNameForPath(proj.path) },
-                        machineLabel = m?.metadata?.displayName ?: m?.metadata?.host ?: proj.machineId,
+                        machineId = dir.machineId,
+                        path = dir.path,
+                        displayName = dir.displayName.ifBlank { displayNameForPath(dir.path) },
+                        machineLabel = m?.metadata?.displayName ?: m?.metadata?.host ?: dir.machineId,
                     ),
                 )
-            }
-            machines.filter { it.active }.forEach { m ->
-                val label = m.metadata?.displayName ?: m.metadata?.host ?: m.id
-                m.metadata?.workspaceRoots.orEmpty().forEach { root ->
-                    if (directoryKey(m.id, root) in scratchPathKeys) return@forEach
-                    add(
-                        DirectoryCandidate(
-                            machineId = m.id,
-                            path = root,
-                            displayName = displayNameForPath(root),
-                            machineLabel = label,
-                        ),
-                    )
-                }
             }
         }.distinctBy { directoryKey(it.machineId, it.path) }
     }
@@ -225,7 +226,7 @@ internal fun QuickNewWindowSheet(
         }
     }
 
-    ModalBottomSheet(
+    HapiModalBottomSheet(
         onDismissRequest = { if (!creating) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
@@ -291,12 +292,17 @@ internal fun QuickNewWindowSheet(
                             label = {
                                 Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
+                            colors = hapiFilterChipColors(),
                         )
                     }
                 }
                 selectedCandidate?.let { current ->
                     Text(
-                        "${current.machineLabel} · ${current.path}",
+                        if (current.isScratch) {
+                            "自由对话（不绑定项目目录）· ${current.machineLabel}"
+                        } else {
+                            "${current.machineLabel} · ${current.path}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -491,25 +497,38 @@ private fun MachineFolderBrowserDialog(
 ) {
     var currentPath by remember(initialPath) { mutableStateOf(initialPath) }
     var entries by remember { mutableStateOf<List<app.hapi.protocol.wire.MachineDirectoryEntry>>(emptyList()) }
+    var hasLoadedOnce by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
+    var showDelayedProgress by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var filterQuery by remember { mutableStateOf("") }
+
+    // Only surface slim progress bar if directory listing takes > 150ms (zero flash on fast LAN, B18).
+    LaunchedEffect(loading) {
+        if (loading) {
+            delay(150)
+            showDelayedProgress = true
+        } else {
+            showDelayedProgress = false
+        }
+    }
 
     LaunchedEffect(machineId, currentPath) {
         loading = true
         loadError = null
+        filterQuery = ""
         try {
             val res = hub.session.api.listMachineDirectory(machineId, currentPath, includeHidden = false)
             if (!res.success) {
                 loadError = res.error ?: "无法读取该目录"
-                entries = emptyList()
             } else {
                 entries = res.entries.orEmpty().filter { it.type == "directory" }.sortedBy { it.name.lowercase() }
+                hasLoadedOnce = true
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Exception) {
             loadError = err.message ?: "无法读取电脑目录"
-            entries = emptyList()
         } finally {
             loading = false
         }
@@ -526,68 +545,217 @@ private fun MachineFolderBrowserDialog(
         }?.takeIf { !it.equals(currentPath, ignoreCase = true) }
     }
 
+    val breadcrumbs = remember(currentPath) {
+        val isWin = currentPath.contains('\\') || (currentPath.length >= 2 && currentPath[1] == ':')
+        val sep = if (isWin) '\\' else '/'
+        val parts = currentPath.replace('\\', '/').trimEnd('/').split('/').filter { it.isNotEmpty() }
+        buildList {
+            var acc = ""
+            parts.forEachIndexed { idx, seg ->
+                acc = when {
+                    idx == 0 && isWin -> "$seg\\"
+                    idx == 0 && !isWin -> "/$seg"
+                    acc.endsWith("\\") || acc.endsWith("/") -> "$acc$seg"
+                    else -> "$acc$sep$seg"
+                }
+                add(seg to acc)
+            }
+        }
+    }
+
+    val filteredEntries = remember(entries, filterQuery) {
+        val q = filterQuery.trim()
+        if (q.isEmpty()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择电脑目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = currentPath,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (parentPath != null) {
-                    TextButton(onClick = { currentPath = parentPath }) {
-                        Text("↑ 返回上级目录")
-                    }
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("选择电脑目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                TextButton(
+                    enabled = parentPath != null,
+                    onClick = { parentPath?.let { currentPath = it } },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("↑ 上级", style = MaterialTheme.typography.labelMedium)
                 }
-                if (loading) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text("正在读取电脑文件夹…", style = MaterialTheme.typography.bodySmall)
-                    }
-                } else if (loadError != null) {
-                    Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                } else if (entries.isEmpty()) {
-                    Text("此目录下暂无子文件夹", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    androidx.compose.foundation.lazy.LazyColumn(
-                        modifier = Modifier.fillMaxWidth().height(260.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+            }
+        },
+        text = {
+            SyncDialogSystemBars()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Compact horizontal breadcrumb bar
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        items(entries.size) { index ->
-                            val item = entries[index]
-                            val nextPath = if (currentPath.endsWith("\\") || currentPath.endsWith("/")) {
-                                "$currentPath${item.name}"
-                            } else {
-                                val sep = if (currentPath.contains('\\')) '\\' else '/'
-                                "$currentPath$sep${item.name}"
-                            }
-                            Surface(
-                                onClick = { currentPath = nextPath },
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                        if (breadcrumbs.isEmpty()) {
+                            Text(
+                                text = currentPath,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            breadcrumbs.forEachIndexed { idx, (label, path) ->
+                                if (idx > 0) {
+                                    Text(
+                                        text = "›",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.padding(horizontal = 2.dp),
+                                    )
+                                }
+                                val isLast = idx == breadcrumbs.lastIndex
+                                Surface(
+                                    onClick = { if (!isLast) currentPath = path },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isLast) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else androidx.compose.ui.graphics.Color.Transparent,
                                 ) {
                                     Text(
-                                        text = item.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isLast) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
-                                    if (item.isGitRepo == true) {
-                                        Text("Git", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick folder filter input
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("过滤当前目录文件夹…", style = MaterialTheme.typography.bodySmall) },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                )
+
+                // Fixed-height 320dp container: zero collapse/flicker during directory transitions (B18).
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().height(320.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when {
+                            loadError != null && !loading -> {
+                                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            !hasLoadedOnce && loading -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Text("正在读取电脑文件夹…", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             }
+                            filteredEntries.isEmpty() -> {
+                                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        if (filterQuery.isNotBlank()) "未找到匹配「${filterQuery.trim()}」的文件夹" else "此目录下暂无子文件夹",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            else -> {
+                                androidx.compose.foundation.lazy.LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(vertical = 4.dp),
+                                ) {
+                                    items(filteredEntries.size, key = { filteredEntries[it].name }) { index ->
+                                        val item = filteredEntries[index]
+                                        val nextPath = if (currentPath.endsWith("\\") || currentPath.endsWith("/")) {
+                                            "$currentPath${item.name}"
+                                        } else {
+                                            val sep = if (currentPath.contains('\\')) '\\' else '/'
+                                            "$currentPath$sep${item.name}"
+                                        }
+                                        Surface(
+                                            onClick = { currentPath = nextPath },
+                                            color = androidx.compose.ui.graphics.Color.Transparent,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = app.hapi.companion.feature.files.FolderGlyph,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Text(
+                                                    text = item.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (item.isGitRepo == true) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                    ) {
+                                                        Text(
+                                                            "Git",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "›",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                )
+                                            }
+                                        }
+                                        if (index < filteredEntries.lastIndex) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(start = 40.dp, end = 12.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (showDelayedProgress) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .align(Alignment.TopCenter),
+                            )
                         }
                     }
                 }

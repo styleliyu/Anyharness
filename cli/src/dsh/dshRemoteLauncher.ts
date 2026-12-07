@@ -382,7 +382,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleAgentMessage(message: AgentMessage): void {
-        const converted = convertAgentMessage(message)
+        const activeModel = this.currentBackendModel ?? this.session.getModel() ?? null
+        const converted = convertAgentMessage(message, activeModel)
         if (converted) {
             const streamId = (converted.type === 'message' && converted.streamSnapshot && converted.id)
                 ? converted.id

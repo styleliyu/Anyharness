@@ -82,11 +82,23 @@ data class UsageSummaryTotals(
 data class DshBillingSnapshot(
     val lastBalance: Double? = null,
     val todayUsage: Double? = null,
+    val recent7dUsage: Double? = null,
     val totalInputTokens: Long = 0L,
     val totalOutputTokens: Long = 0L,
     val currency: String = "CNY",
     @Serializable(with = FlexibleEpochMsSerializer::class)
     val updatedAt: Long? = null,
+)
+
+@Serializable
+data class QuotaWindowSnapshot(
+    val agent: String,
+    val label: String,
+    val usedPercent: Double,
+    val windowMinutes: Int,
+    @Serializable(with = FlexibleEpochMsSerializer::class)
+    val resetsAt: Long? = null,
+    val planType: String? = null,
 )
 
 /**
@@ -107,6 +119,7 @@ data class UsageSummaryResponse(
     val sourceMode: String? = null,
     val dshBilling: DshBillingSnapshot? = null,
     val contextWindowByAgent: Map<String, Long>? = null,
+    val quotaWindows: List<QuotaWindowSnapshot>? = null,
     val unreportedAgents: List<String>? = null,
 )
 

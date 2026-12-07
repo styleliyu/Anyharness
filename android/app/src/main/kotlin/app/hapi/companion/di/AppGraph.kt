@@ -269,6 +269,7 @@ class AppGraph(context: Context) {
     val ready: StateFlow<Boolean> = mutableReady.asStateFlow()
 
     private var keepAliveAlertsJob: Job? = null
+    @Volatile private var pendingKeepAliveHubUrl: String? = null
 
     fun resumeFromSafeMode() {
         app.hapi.companion.feature.settings.AppDiagnosticsLog.exitSafeMode(appContext)
@@ -280,16 +281,20 @@ class AppGraph(context: Context) {
     /** Idempotent-enough for the single Application.onCreate call site. */
     fun start() {
         scope.launch {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val safeMode = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val safe = app.hapi.companion.feature.settings.AppDiagnosticsLog.evaluateSafeModeOnLaunch(appContext)
                 try {
                     shareInbox.load()
                 } catch (_: Exception) {
                     shareIntakeFailed.value = true
                 }
                 hubRegistry.load()
+                safe
             }
             mutableReady.value = true
-            if (!app.hapi.companion.feature.settings.AppDiagnosticsLog.safeModeActive.value) {
+            if (safeMode) {
+                runCatching { TaskWatchService.stop(appContext) }
+            } else {
                 startKeepAliveAndLocalAlerts()
             }
             hubRegistry.state
@@ -316,6 +321,8 @@ class AppGraph(context: Context) {
             },
         ) {
             var graceTimerJob: Job? = null
+            var hadHub = false
+            var lastKeepAliveEdge: Pair<String, Boolean>? = null
             activeHubGraph.collectLatest { hub ->
                 graceTimerJob?.cancel()
                 graceTimerJob = null
@@ -326,9 +333,14 @@ class AppGraph(context: Context) {
                         phase = KeepAlivePhase.STOPPED,
                         shouldRunForegroundService = false,
                     )
-                    TaskWatchService.releaseKeepAlive(appContext)
+                    pendingKeepAliveHubUrl = null
+                    lastKeepAliveEdge = null
+                    if (hadHub) {
+                        TaskWatchService.releaseKeepAlive(appContext)
+                    }
                     return@collectLatest
                 }
+                hadHub = true
 
                 // Error & rate-limit interrupt local alerts
                 launch {
@@ -404,9 +416,21 @@ class AppGraph(context: Context) {
                             hub.setBackgroundKeepAlive(decision.shouldRunForegroundService)
                             graceTimerJob?.cancel()
                             graceTimerJob = null
+                            val edge = hub.hubUrl to decision.shouldRunForegroundService
+                            val edgeChanged = lastKeepAliveEdge != edge
                             if (decision.shouldRunForegroundService) {
                                 if (NotificationManagerCompat.from(appContext).areNotificationsEnabled()) {
-                                    TaskWatchService.ensureKeepAlive(appContext, hub.hubUrl)
+                                    if (foreground || TaskWatchService.isRunning) {
+                                        pendingKeepAliveHubUrl = null
+                                        if (edgeChanged || !TaskWatchService.isRunning) {
+                                            lastKeepAliveEdge = edge
+                                            TaskWatchService.ensureKeepAlive(appContext, hub.hubUrl)
+                                        }
+                                    } else {
+                                        // Avoid blind background FGS launch on Android 12+/15; flush when returning foreground.
+                                        pendingKeepAliveHubUrl = hub.hubUrl
+                                        lastKeepAliveEdge = null
+                                    }
                                 }
                                 decision.remainingGraceMs?.takeIf { it > 0L }?.let { waitMs ->
                                     graceTimerJob = launch {
@@ -415,7 +439,11 @@ class AppGraph(context: Context) {
                                     }
                                 }
                             } else if (overlayTarget == null) {
-                                TaskWatchService.releaseKeepAlive(appContext)
+                                pendingKeepAliveHubUrl = null
+                                if (edgeChanged || TaskWatchService.isRunning) {
+                                    lastKeepAliveEdge = edge
+                                    TaskWatchService.releaseKeepAlive(appContext)
+                                }
                             }
                         }
                     }
@@ -469,6 +497,15 @@ class AppGraph(context: Context) {
     fun setForeground(foreground: Boolean) {
         isForeground = foreground
         mutableActiveHubGraph.value?.setLifecycleForeground(foreground)
+        if (foreground) {
+            val pendingHub = pendingKeepAliveHubUrl
+            if (pendingHub != null && mutableKeepAliveDecision.value.shouldRunForegroundService) {
+                pendingKeepAliveHubUrl = null
+                if (NotificationManagerCompat.from(appContext).areNotificationsEnabled()) {
+                    TaskWatchService.ensureKeepAlive(appContext, pendingHub)
+                }
+            }
+        }
     }
 
     private companion object {

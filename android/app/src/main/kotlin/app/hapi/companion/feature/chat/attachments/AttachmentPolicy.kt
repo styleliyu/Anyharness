@@ -38,6 +38,12 @@ object AttachmentPolicy {
     /** JPEG quality for the embedded preview thumbnail. */
     const val PREVIEW_JPEG_QUALITY: Int = 80
 
+    /** Longest edge for local-only high-res non-blocking preview (never sent on the wire, B19). */
+    const val HIGH_RES_PREVIEW_MAX_DIMENSION: Int = 1440
+
+    /** JPEG quality for local-only high-res preview. */
+    const val HIGH_RES_PREVIEW_JPEG_QUALITY: Int = 88
+
     /**
      * Heap guard for reading picked content whose provider reports no size:
      * recompressible images may legitimately exceed 50 MB pre-compression,

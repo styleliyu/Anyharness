@@ -51,6 +51,31 @@ fun rememberChipThumbnail(previewBytes: ByteArray?): ImageBitmap? = remember(pre
     previewBytes?.let { decodeDownsampled(it, AttachmentPolicy.PREVIEW_MAX_DIMENSION) }
 }
 
+/**
+ * Off-main-thread decode for the 1440px non-blocking image preview panel (B19).
+ * Prefers local in-memory [highResBytes] when available and falls back to [previewUrl].
+ */
+@Composable
+fun rememberHighResPreviewImage(
+    highResBytes: ByteArray?,
+    previewUrl: String?,
+    maxDimension: Int = AttachmentPolicy.HIGH_RES_PREVIEW_MAX_DIMENSION,
+): State<PreviewImage> = produceState<PreviewImage>(
+    initialValue = PreviewImage.Loading,
+    highResBytes,
+    previewUrl,
+) {
+    if (highResBytes == null && previewUrl == null) {
+        value = PreviewImage.Unavailable
+        return@produceState
+    }
+    value = withContext(Dispatchers.Default) {
+        val bytes = highResBytes ?: previewUrl?.let(AttachmentPolicy::bytesFromDataUrl)
+        val bitmap = bytes?.let { decodeDownsampled(it, maxDimension) }
+        if (bitmap != null) PreviewImage.Ready(bitmap) else PreviewImage.Unavailable
+    }
+}
+
 private fun decodeDownsampled(bytes: ByteArray, maxDimension: Int): ImageBitmap? {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

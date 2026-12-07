@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import {
     AGY_CDP_CAPABILITY_FLAGS,
     BUILTIN_CONNECTOR_MANIFESTS,
+    type AgyPermissionMode,
     type ConnectorBridgeChannel,
     type ConnectorCapabilityFlags,
 } from '@hapi/protocol'
@@ -14,11 +15,15 @@ import type {
     TransportProbeResult,
 } from '@/connectors/types'
 import {
+    BRIDGE_INPUT_FAILED_CODE,
+    BRIDGE_SUBMIT_UNCONFIRMED_CODE,
     BRIDGE_UI_MISMATCH_CODE,
     DEFAULT_CDP_TIMEOUT_MS,
     DEFAULT_ELECTRON_CDP_PORT,
     ElectronCdpTransport,
+    isBridgeInputError,
     isBridgeUiMismatchError,
+    type BridgeInputErrorCode,
     type BridgeUiMismatchKind,
     type CdpClientLike,
     type DiscoverElectronTargetResult,
@@ -26,10 +31,12 @@ import {
     type ExpectedConversationTarget,
 } from '@/transports/cdp'
 import {
+    AGY_DESKTOP_PERMISSION_MATCHERS,
     ANTIGRAVITY_CDP_VENDOR,
     ANTIGRAVITY_DEFAULT_SELECTORS,
     ANTIGRAVITY_TARGET_TITLE_PATTERN,
     ANTIGRAVITY_TARGET_URL_PATTERN,
+    mapDesktopPermissionLabelToMode,
 } from './cdpSelectors'
 
 export const AGY_CDP_BRIDGE_TARGET = 'antigravity-desktop' as const
@@ -59,7 +66,7 @@ export interface AgyBridgeConnectResult {
 
 export interface AgyBridgeSendResult {
     delivered: boolean
-    errorCode?: typeof BRIDGE_UI_MISMATCH_CODE | 'CDP_DISCONNECTED'
+    errorCode?: typeof BRIDGE_UI_MISMATCH_CODE | BridgeInputErrorCode | 'CDP_DISCONNECTED'
     mismatchKind?: BridgeUiMismatchKind
     message?: string
     recoverableViaCliFallback?: boolean
@@ -376,18 +383,27 @@ export class AgyCdpBridge {
                     recoverableViaCliFallback: true,
                 }
             }
+            if (isBridgeInputError(error)) {
+                return {
+                    delivered: false,
+                    errorCode: error.code,
+                    message: error.message,
+                    recoverableViaCliFallback: false,
+                }
+            }
+            const disconnected = !this.transport.isConnected
             return {
                 delivered: false,
-                errorCode: 'CDP_DISCONNECTED',
+                errorCode: disconnected ? 'CDP_DISCONNECTED' : BRIDGE_INPUT_FAILED_CODE,
                 message: error instanceof Error ? error.message : String(error),
-                recoverableViaCliFallback: true,
+                recoverableViaCliFallback: disconnected,
             }
         }
     }
 
     /**
      * Mobile -> Antigravity Desktop: open a new free or project-scoped conversation via CDP,
-     * optionally inject the first message, capture `/c/<uuid>`, and mount the stream observer.
+     * optionally inject the first message (text and/or files), capture `/c/<uuid>`, and mount the stream observer.
      */
     async createConversationFromMobile(params: {
         sessionId: string
@@ -401,7 +417,8 @@ export class AgyCdpBridge {
     }): Promise<{
         ok: boolean
         conversationId: string | null
-        errorCode?: typeof BRIDGE_UI_MISMATCH_CODE | 'CDP_DISCONNECTED'
+        initialThinking?: boolean
+        errorCode?: typeof BRIDGE_UI_MISMATCH_CODE | BridgeInputErrorCode | 'CDP_DISCONNECTED'
         mismatchKind?: BridgeUiMismatchKind
         message?: string
     }> {
@@ -426,11 +443,21 @@ export class AgyCdpBridge {
                 submitMode: params.submitMode,
                 waitTimeoutMs: params.waitTimeoutMs,
             })
+            let initialThinking = false
             if (res.conversationId) {
                 try {
-                    await this.transport.startStreamObserver()
+                    const initialSnap = await this.transport.startStreamObserver()
                     this.observerMounted = true
                     this.observedConversationId = res.conversationId
+                    initialThinking = Boolean(initialSnap?.thinking)
+                    if (initialThinking) {
+                        this.emit({
+                            type: 'turn_state',
+                            sessionId: params.sessionId,
+                            state: 'started',
+                            timestamp: Date.now(),
+                        })
+                    }
                 } catch {
                     // Best-effort observer mount on newly created conversation.
                 }
@@ -438,6 +465,7 @@ export class AgyCdpBridge {
             return {
                 ok: res.ok,
                 conversationId: res.conversationId,
+                initialThinking,
                 message: res.reason,
             }
         } catch (error) {
@@ -450,12 +478,53 @@ export class AgyCdpBridge {
                     message: error.message,
                 }
             }
+            if (isBridgeInputError(error)) {
+                return {
+                    ok: false,
+                    conversationId: null,
+                    errorCode: error.code,
+                    message: error.message,
+                }
+            }
+            const disconnected = !this.transport.isConnected
             return {
                 ok: false,
                 conversationId: null,
-                errorCode: 'CDP_DISCONNECTED',
+                errorCode: disconnected ? 'CDP_DISCONNECTED' : BRIDGE_INPUT_FAILED_CODE,
                 message: error instanceof Error ? error.message : String(error),
             }
+        }
+    }
+
+    /** Read Antigravity Desktop's current 3-tier permission preset and map to canonical AgyPermissionMode. */
+    async readDesktopPermissionMode(): Promise<{ mode: AgyPermissionMode | null; label: string | null }> {
+        if (!this.transport.isConnected) return { mode: null, label: null }
+        const label = await this.transport.readPermissionTriggerLabel()
+        return {
+            mode: mapDesktopPermissionLabelToMode(label),
+            label,
+        }
+    }
+
+    /** Switch Antigravity Desktop's 3-tier permission preset from mobile. */
+    async setDesktopPermissionMode(mode: AgyPermissionMode): Promise<{
+        ok: boolean
+        mode: AgyPermissionMode | null
+        label: string | null
+        disabled?: boolean
+        reason?: string
+    }> {
+        if (!this.transport.isConnected) {
+            return { ok: false, mode: null, label: null, reason: 'Antigravity 桌面直连未连接' }
+        }
+        const matchers = AGY_DESKTOP_PERMISSION_MATCHERS[mode]
+        const res = await this.transport.selectPermissionPreset(matchers)
+        return {
+            ok: res.ok,
+            mode: mapDesktopPermissionLabelToMode(res.label) ?? (res.ok ? mode : null),
+            label: res.label,
+            disabled: res.disabled,
+            reason: res.reason,
         }
     }
 

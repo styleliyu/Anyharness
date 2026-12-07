@@ -278,6 +278,7 @@ internal fun WorkbenchTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val chipColors = app.hapi.companion.ui.components.hapiFilterChipColors()
                         val flavors = rememberDynamicFilterFlavors(hub = hub, sessions = sessions)
                         flavors.forEach { (key, label) ->
                             val chipSelected = if (key == null) filter.selectedFlavors.isEmpty() else key in filter.selectedFlavors
@@ -288,22 +289,26 @@ internal fun WorkbenchTab(
                                     prefs.setSelectedAgentFlavors(next)
                                 },
                                 label = { Text(label, fontSize = 12.sp) },
+                                colors = chipColors,
                             )
                         }
                         FilterChip(
                             selected = filter.onlyRunning,
                             onClick = { statusFilter = statusFilter.copy(onlyRunning = !statusFilter.onlyRunning) },
                             label = { Text("运行中", fontSize = 12.sp) },
+                            colors = chipColors,
                         )
                         FilterChip(
                             selected = filter.onlyPending,
                             onClick = { statusFilter = statusFilter.copy(onlyPending = !statusFilter.onlyPending) },
                             label = { Text("待审批", fontSize = 12.sp) },
+                            colors = chipColors,
                         )
                         FilterChip(
                             selected = filter.onlyUnread,
                             onClick = { statusFilter = statusFilter.copy(onlyUnread = !statusFilter.onlyUnread) },
                             label = { Text("未读", fontSize = 12.sp) },
+                            colors = chipColors,
                         )
                         FilterChip(
                             selected = filter.timeWindow != SearchTimeWindow.ALL,
@@ -316,6 +321,7 @@ internal fun WorkbenchTab(
                                 statusFilter = statusFilter.copy(timeWindow = nextWindow)
                             },
                             label = { Text(filter.timeWindow.labelZh, fontSize = 12.sp) },
+                            colors = chipColors,
                         )
                         if (unreadSessions.isNotEmpty()) {
                             TextButton(
@@ -785,9 +791,9 @@ internal fun WorkbenchTab(
         )
     }
 
-    // Lightweight bulk cleanup for stopped historical sessions (FR-1.1)
+    // Lightweight bulk cleanup for stopped historical sessions (FR-1.1, B15: never delete active sessions)
     if (confirmBulkCleanup) {
-        val cleanupTargets = recentLocalOrStopped.filter { it.pinned != true && it.globalPinned != true }
+        val cleanupTargets = recentLocalOrStopped.filter { !it.active && it.pinned != true && it.globalPinned != true }
         AlertDialog(
             onDismissRequest = { confirmBulkCleanup = false },
             title = { Text("批量清理已停止历史会话？") },

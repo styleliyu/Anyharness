@@ -112,7 +112,9 @@ fun HomeScreen(
             ?: primaryMachine?.metadata?.host?.takeIf { it.isNotBlank() }
             ?: "工作电脑"
     }
-    val hostOnline = remember(machines) { machines.any { it.active } }
+    val globalSseState = hubGraph?.sseEngine?.connectionState(app.hapi.data.sse.SseSubscriptionKey.Global)?.collectAsState()?.value
+    val sseConnected = globalSseState?.phase == app.hapi.data.sse.ConnectionState.Phase.Connected
+    val hostOnline = remember(machines, sseConnected) { sseConnected && machines.any { it.active } }
     val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     val selectedFlavors by HarnessPrefsRuntime.selectedAgentFlavors.collectAsState()
     val islandTarget by app.hapi.companion.feature.taskwatch.TaskWatchRuntime.target.collectAsState()

@@ -9,9 +9,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -185,8 +188,19 @@ internal fun ChatScreen(
     var resultsOpen by remember { mutableStateOf(false) }
     var cooldownDialogOpen by remember { mutableStateOf(false) }
     var projectFilePickerOpen by remember { mutableStateOf(false) }
-    var dismissedCooldownHintBlockId by rememberSaveable(viewModel.sessionId) { mutableStateOf<String?>(null) }
+    var inlineImagePreview by remember(viewModel.sessionId) {
+        mutableStateOf<app.hapi.companion.feature.chat.attachments.InlineImagePreviewState?>(null)
+    }
     var showChangesTab by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
+    // Intercept system back inside Changes/Diff or in-chat search so it returns to conversation first (B14).
+    BackHandler(enabled = showChangesTab || chatSearchOpen) {
+        if (showChangesTab) {
+            showChangesTab = false
+        } else if (chatSearchOpen) {
+            chatSearchOpen = false
+            chatSearchQuery = ""
+        }
+    }
     var gitChanges by remember(viewModel.sessionId) { mutableStateOf<GitStatusFiles?>(null) }
     var gitChangesLoading by remember(viewModel.sessionId) { mutableStateOf(false) }
     var gitChangesError by remember(viewModel.sessionId) { mutableStateOf<String?>(null) }
@@ -208,6 +222,24 @@ internal fun ChatScreen(
         TranscriptExporter.findFirstPendingApprovalIndex(state.blocks)
     }
     val effectiveHub = hub ?: activeHubGraph
+    var cachedUsageSummary by remember(effectiveHub?.hubUrl) {
+        mutableStateOf<Pair<Long, app.hapi.protocol.wire.UsageSummaryResponse>?>(null)
+    }
+    LaunchedEffect(windowPopoverOpen, effectiveHub) {
+        val currentHub = effectiveHub ?: return@LaunchedEffect
+        if (!windowPopoverOpen) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val cached = cachedUsageSummary
+        if (cached != null && now - cached.first < 60_000L) return@LaunchedEffect
+        runCatching {
+            currentHub.session.api.getUsageSummary(
+                range = "7d",
+                timeZone = java.util.TimeZone.getDefault().id,
+            )
+        }.onSuccess { summary ->
+            cachedUsageSummary = System.currentTimeMillis() to summary
+        }
+    }
     val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     val watchTarget by TaskWatchRuntime.target.collectAsState()
     val isWatchedOnIsland = islandEnabled && activeHubGraph != null &&
@@ -227,7 +259,6 @@ internal fun ChatScreen(
     if (watchDialogOpen) activeHubGraph?.let { active ->
         TaskWatchDialog(active.hubUrl, viewModel.sessionId, task?.taskId) { watchDialogOpen = false }
     }
-    var messageInfoBlock by remember { mutableStateOf<VisibleChatBlock?>(null) }
     val quotes by viewModel.quotes.collectAsState()
 
     DisposableEffect(viewModel) {
@@ -397,7 +428,18 @@ internal fun ChatScreen(
                     titleContentColor = MaterialTheme.colorScheme.onBackground,
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = {
+                            when {
+                                showChangesTab -> showChangesTab = false
+                                chatSearchOpen -> {
+                                    chatSearchOpen = false
+                                    chatSearchQuery = ""
+                                }
+                                else -> onBack()
+                            }
+                        },
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.chat_back))
                     }
                 },
@@ -440,8 +482,10 @@ internal fun ChatScreen(
                             expanded = windowPopoverOpen,
                             onDismiss = { windowPopoverOpen = false },
                             header = state.header,
+                            flavor = state.flavor,
                             gitChanges = gitChanges,
                             contextUsage = state.contextUsage,
+                            usageSummary = cachedUsageSummary?.second,
                             islandEnabled = islandEnabled,
                             isWatchedOnIsland = isWatchedOnIsland,
                             onToggleWatchOnIsland = ::toggleWatchOnIsland,
@@ -538,31 +582,13 @@ internal fun ChatScreen(
                             onDismiss = viewModel::dismissBridgeMismatch,
                         )
                     }
-                    if (!state.header.active && !state.isInitialLoading && !state.loadFailed && agyBridgeOffline == null) {
-                        if (state.header.bridgeChannel == "desktop-bridge") {
-                            BridgeDisconnectedBar(
-                                target = state.header.bridgeTarget,
-                                onFallbackCli = viewModel::reopenSession,
-                            )
-                        }
-                    }
+                    // Dormant desktop sessions are NOT broken — omit false-positive BridgeDisconnectedBar (B13).
                     val scheduledCooldownRows = remember(queuedRows) { queuedRows.filter { it.scheduledAt != null } }
                     val regularQueuedRows = remember(queuedRows) { queuedRows.filter { it.scheduledAt == null } }
-                    val cooldownHint = remember(state.blocks) {
-                        app.hapi.companion.feature.chat.composer.CooldownHintDetector.detectLatestHit(state.blocks)
-                    }
                     if (scheduledCooldownRows.isNotEmpty()) {
                         app.hapi.companion.feature.chat.composer.CooldownCountdownBar(
                             rows = scheduledCooldownRows,
                             onCancel = viewModel::cancelQueuedMessage,
-                        )
-                    } else if (cooldownHint != null && cooldownHint.blockId != dismissedCooldownHintBlockId) {
-                        app.hapi.companion.feature.chat.composer.CooldownAutoHintPill(
-                            onOpenPlugin = {
-                                dismissedCooldownHintBlockId = cooldownHint.blockId
-                                cooldownDialogOpen = true
-                            },
-                            onDismiss = { dismissedCooldownHintBlockId = cooldownHint.blockId },
                         )
                     }
                     QueuedMessagesBar(
@@ -578,8 +604,20 @@ internal fun ChatScreen(
                     if (state.contextUsage?.warning == ContextUsageWarning.CRITICAL) {
                         ContextUsageChip(indicator = state.contextUsage)
                     }
+                    // Non-blocking 1440px high-res image preview panel docked right above composer (B19, B20).
+                    AnimatedVisibility(visible = inlineImagePreview != null) {
+                        inlineImagePreview?.let { previewState ->
+                            app.hapi.companion.feature.chat.attachments.InlineImagePreviewPanel(
+                                state = previewState,
+                                onClose = { inlineImagePreview = null },
+                            )
+                        }
+                    }
                     app.hapi.companion.feature.chat.composer.QuoteDraftBar(viewModel)
-                    ChatComposer(
+                    CompositionLocalProvider(
+                        app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview provides { inlineImagePreview = it },
+                    ) {
+                        ChatComposer(
                         supportsSteer = configState.supportsSteer,
                         referencesPresent = quotes.isNotEmpty(),
                         state = composerState,
@@ -634,6 +672,7 @@ internal fun ChatScreen(
                             viewModel.sendMessage()
                         },
                     )
+                    }
                 }
             }
         },
@@ -646,6 +685,7 @@ internal fun ChatScreen(
             LocalChatMedia provides media,
             LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
             LocalChatInteractions provides interactions,
+            app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview provides { inlineImagePreview = it },
         ) {
             Column(
                 modifier = Modifier
@@ -760,7 +800,7 @@ internal fun ChatScreen(
                                 onJumpToLatest = viewModel::jumpToLatest,
                                 listState = transcriptList, readingState = readingState,
                                 messageAggregates = state.messageAggregates,
-                                onShowMessageInfo = { messageInfoBlock = it },
+                                onShowMessageInfo = {},
                             )
                         }
                         if (!state.loadFailed) state.warning?.let { warning ->
@@ -818,7 +858,7 @@ internal fun ChatScreen(
             else -> emptyList()
         } }
         val recorded = tools.filter { it.tool.result != null && opensToolProcess(it) }.takeLast(5).asReversed()
-        ModalBottomSheet(onDismissRequest = { resultsOpen = false }) {
+        app.hapi.companion.ui.components.HapiModalBottomSheet(onDismissRequest = { resultsOpen = false }) {
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
                 item { Text("任务结果", style = MaterialTheme.typography.titleLarge) }
                 item {
@@ -930,11 +970,12 @@ internal fun ChatScreen(
         )
     }
     if (deleteDialogOpen) {
+        val isActiveSession = state.header.active
         DeleteSessionDialog(
             sessionTitle = state.header.title,
             onConfirm = {
                 deleteDialogOpen = false
-                viewModel.deleteSession()
+                viewModel.deleteSession(force = isActiveSession)
             },
             onDismiss = { deleteDialogOpen = false },
         )
@@ -962,19 +1003,6 @@ internal fun ChatScreen(
             },
         )
     }
-    messageInfoBlock?.let { infoBlock ->
-        val labels = remember(infoBlock, state.messageAggregates) {
-            messageMetadataForBlock(infoBlock, state.messageAggregates)
-                ?.let(::buildMessageMetadataLabels)
-                .orEmpty()
-        }
-        if (labels.isNotEmpty()) {
-            MessageMetadataDialog(
-                labels = labels,
-                onDismiss = { messageInfoBlock = null },
-            )
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -982,7 +1010,7 @@ internal fun ChatScreen(
 private fun ProjectTaskSwitcher(hub: HubGraph, current: HarnessTask, onDismiss: () -> Unit, onOpen: (HarnessTask) -> Unit) {
     val tasks = remember { emptyList<HarnessTask>() }
     var search by rememberSaveable { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    app.hapi.companion.ui.components.HapiModalBottomSheet(onDismissRequest = onDismiss) {
         LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             item { OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("搜索同项目任务") }) }
             val matches = tasks.filter { it.title.contains(search, ignoreCase = true) }
@@ -1008,8 +1036,10 @@ private fun WindowStatusPopover(
     expanded: Boolean,
     onDismiss: () -> Unit,
     header: ChatHeaderUi,
+    flavor: String?,
     gitChanges: GitStatusFiles?,
     contextUsage: ContextUsageIndicator?,
+    usageSummary: app.hapi.protocol.wire.UsageSummaryResponse?,
     islandEnabled: Boolean,
     isWatchedOnIsland: Boolean,
     onToggleWatchOnIsland: (Boolean) -> Unit,
@@ -1083,7 +1113,7 @@ private fun WindowStatusPopover(
             }
             val bridgeLabel = when {
                 header.bridgeChannel == "desktop-bridge" && header.active -> "已同步至桌面"
-                header.bridgeChannel == "desktop-bridge" && !header.active -> "桌面直连已断开"
+                header.bridgeChannel == "desktop-bridge" && !header.active -> "桌面同步 · 待唤醒"
                 header.active -> "后台运行"
                 else -> null
             }
@@ -1091,7 +1121,7 @@ private fun WindowStatusPopover(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (header.bridgeChannel == "desktop-bridge" && header.active) {
-                        MaterialTheme.colorScheme.secondaryContainer
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHighest
                     },
@@ -1104,7 +1134,7 @@ private fun WindowStatusPopover(
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (header.bridgeChannel == "desktop-bridge" && header.active) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
+                            MaterialTheme.colorScheme.onPrimaryContainer
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -1130,36 +1160,128 @@ private fun WindowStatusPopover(
             }
         }
 
-        // Hidden session metadata (origin / ctx / native id)
+        // Hidden session metadata + compact Context % & Codex 5h/7d or DSH Quota card (B12)
         val originLabel = when (header.sessionOrigin) {
             "local-gui" -> "来源：电脑本地桌面"
             "local-cli" -> "来源：电脑本地 CLI"
             else -> "来源：AnyHarness 远端操控"
         }
-        val ctxLabel = contextUsage?.let { usage ->
-            if (usage.remainingPercent != null && usage.budget != null) {
-                "上下文：${usage.budget} · 剩余 ${usage.remainingPercent}%"
-            } else {
-                "上下文：已用 ${usage.used}"
-            }
-        }
+        val codexQuotas = usageSummary?.quotaWindows
+            ?.filter { it.agent.equals("codex", ignoreCase = true) }
+            .orEmpty()
+        val dshBilling = usageSummary?.dshBilling
+        val showQuotaSection = contextUsage != null ||
+            (flavor == "codex" && codexQuotas.isNotEmpty()) ||
+            (flavor == "dsh" && dshBilling != null && (dshBilling.lastBalance != null || dshBilling.todayUsage != null))
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = originLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (ctxLabel != null) {
-                Text(
-                    text = ctxLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = contextUsageColor(contextUsage.warning, MaterialTheme.hapi, MaterialTheme.colorScheme),
-                )
+            if (showQuotaSection) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (contextUsage != null) {
+                            val usedPct = contextUsage.usedPercent?.coerceIn(0, 100)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "上下文",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (usedPct != null) append("已用 $usedPct% · ")
+                                        append(contextUsage.used)
+                                        if (contextUsage.budget != null) append(" / ${contextUsage.budget}")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = contextUsageColor(contextUsage.warning, MaterialTheme.hapi, MaterialTheme.colorScheme),
+                                )
+                            }
+                            if (usedPct != null) {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { usedPct / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp),
+                                    color = contextUsageColor(contextUsage.warning, MaterialTheme.hapi, MaterialTheme.colorScheme),
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                )
+                            }
+                        }
+                        if (flavor == "codex" && codexQuotas.isNotEmpty()) {
+                            codexQuotas.forEach { win ->
+                                val pct = win.usedPercent.coerceIn(0.0, 100.0)
+                                val resetHint = app.hapi.companion.feature.settings.formatQuotaResetCountdown(win.resetsAt)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = win.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("${String.format(java.util.Locale.US, "%.0f", pct)}%")
+                                            if (resetHint != null) append(" · $resetHint")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (pct >= 85.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    progress = { (pct / 100.0).toFloat() },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp),
+                                    color = if (pct >= 85.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                )
+                            }
+                        } else if (flavor == "dsh" && dshBilling != null) {
+                            val symbol = if (dshBilling.currency.equals("USD", ignoreCase = true)) "$" else "¥"
+                            val bal = dshBilling.lastBalance?.let { "$symbol${String.format(java.util.Locale.US, "%.2f", it)}" }
+                            val today = dshBilling.todayUsage?.let { "$symbol${String.format(java.util.Locale.US, "%.2f", it)}" }
+                            if (bal != null || today != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "DSH 余额 ${bal ?: "—"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (today != null) {
+                                        Text(
+                                            text = "今日花费 $today",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             header.nativeSessionId?.takeIf { it.isNotBlank() }?.let { nativeId ->
                 Text(
@@ -1259,7 +1381,12 @@ private fun WindowStatusPopover(
             )
         }
         DropdownMenuItem(
-            text = { Text(stringResource(R.string.sessions_action_delete), color = MaterialTheme.colorScheme.error) },
+            text = {
+                Text(
+                    if (header.active) "停止并删除" else stringResource(R.string.sessions_action_delete),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            },
             leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) },
             onClick = onDelete,
         )
@@ -1269,28 +1396,54 @@ private fun WindowStatusPopover(
 private fun buildModelPillLabel(config: SessionConfigUi): String? {
     val hasCatalog = config.modelOptions != null || config.modelOptionsLoading || config.effortOptions != null
     if (!hasCatalog && config.model.isNullOrBlank()) return null
-    val normalizedModel = if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
-    val rawMatched = config.modelOptions?.firstOrNull { it.value == normalizedModel }?.label
-        ?: normalizedModel
-    val matchedModel = ModelLabelFormatter.formatModelLabel(rawMatched, config.flavor)
-        ?: normalizedModel?.substringAfterLast('/')
+    val rawModel = if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
+    val (splitBase, splitEffort) = if (config.flavor == "agy") {
+        ModelLabelFormatter.splitAgyCompositeModel(rawModel)
+    } else {
+        rawModel to null
+    }
+    val catalogMatch = config.modelOptions?.firstOrNull {
+        it.value == rawModel || (splitBase != null && it.value.equals(splitBase, ignoreCase = true))
+    }
+    val baseLabel = catalogMatch?.label?.let { ModelLabelFormatter.formatModelLabel(it, config.flavor) ?: it }
+        ?: ModelLabelFormatter.formatModelLabel(splitBase ?: rawModel, config.flavor)
+        ?: rawModel?.substringAfterLast('/')
         ?: "默认模型"
-    val normalizedEffort = if (config.flavor == "claude") ModelCatalog.normalizeClaudeEffort(config.effort) else config.effort
+    val normalizedEffort = when {
+        config.flavor == "claude" -> ModelCatalog.normalizeClaudeEffort(config.effort)
+        !config.effort.isNullOrBlank() -> config.effort
+        else -> splitEffort
+    }
     val effortSuffix = config.effortOptions?.firstOrNull { it.value == normalizedEffort }?.label
         ?.takeIf { normalizedEffort != null && it.isNotBlank() && !it.equals("default", ignoreCase = true) }
-    val base = matchedModel.take(22)
-    return if (effortSuffix != null) "$base · ${effortSuffix.take(6)}" else base
+        ?: when (normalizedEffort?.lowercase()) {
+            "low" -> "低"
+            "medium" -> "中"
+            "high" -> "高"
+            "xhigh" -> "极高"
+            "max" -> "最高"
+            else -> null
+        }
+    // Avoid duplicating effort suffix if baseLabel already carries it (e.g. `Gemini 4 Neon · 高`).
+    val base = baseLabel.take(24)
+    return if (effortSuffix != null && !base.contains("·")) "$base · ${effortSuffix.take(6)}" else base
 }
 
 private fun resolveActivePermissionMode(config: SessionConfigUi): PermissionMode? {
     val defaultWire = if (config.flavor == "agy") "request-review" else "default"
-    return config.permissionModes.firstOrNull { it.wireId == (config.permissionMode ?: defaultWire) }
-        ?: PermissionMode.fromWireId(config.permissionMode)
+    val effectiveWire = if (config.flavor == "agy" && (config.permissionMode.isNullOrBlank() || config.permissionMode == "default")) {
+        "request-review"
+    } else {
+        config.permissionMode ?: defaultWire
+    }
+    return config.permissionModes.firstOrNull { it.wireId == effectiveWire }
+        ?: PermissionMode.fromWireId(effectiveWire)
 }
 
 private fun compactPermissionLabel(mode: PermissionMode): String = when (mode.wireId) {
     "default" -> "按需审批"
-    "request-review" -> "请求审查"
+    "request-review" -> "询问审查"
+    "agent-decides" -> "智能体自主决定"
     "always-proceed" -> "无限制"
     "acceptEdits" -> "自动编辑"
     "plan" -> "仅规划"

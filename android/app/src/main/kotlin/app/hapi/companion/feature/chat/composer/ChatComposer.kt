@@ -202,6 +202,13 @@ fun ChatComposer(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                     }
                     if (attachments.isNotEmpty()) {
+                        val openPreview = app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview.current
+                        val previewableImages = remember(attachments) {
+                            attachments.filter {
+                                it.status != ComposerAttachmentStatus.Failed &&
+                                    (it.highResPreviewBytes != null || it.previewBytes != null)
+                            }
+                        }
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -213,6 +220,23 @@ fun ChatComposer(
                                     attachment = attachment,
                                     onRetry = { onAttachmentRetry(attachment.id) },
                                     onRemove = { onAttachmentRemove(attachment.id) },
+                                    onPreview = {
+                                        val idx = previewableImages.indexOfFirst { it.id == attachment.id }
+                                        if (idx >= 0 && openPreview != null) {
+                                            openPreview(
+                                                app.hapi.companion.feature.chat.attachments.InlineImagePreviewState(
+                                                    items = previewableImages.map { item ->
+                                                        app.hapi.companion.feature.chat.attachments.InlineImagePreviewItem(
+                                                            id = item.id,
+                                                            filename = item.filename,
+                                                            highResBytes = item.highResPreviewBytes ?: item.previewBytes,
+                                                        )
+                                                    },
+                                                    initialIndex = idx,
+                                                ),
+                                            )
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -428,10 +452,10 @@ private fun ComposerAttachmentChip(
     attachment: ComposerAttachmentUi,
     onRetry: () -> Unit,
     onRemove: () -> Unit,
+    onPreview: () -> Unit,
 ) {
     val failed = attachment.status == ComposerAttachmentStatus.Failed
-    var previewOpen by remember { mutableStateOf(false) }
-    val canPreview = !failed && attachment.previewBytes != null
+    val canPreview = !failed && (attachment.highResPreviewBytes != null || attachment.previewBytes != null)
     val isImageThumb = attachment.previewBytes != null
     if (isImageThumb) {
         // Compact 60dp rounded square thumbnail with top-right × badge (#24).
@@ -441,7 +465,7 @@ private fun ComposerAttachmentChip(
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(enabled = failed || canPreview) {
                     if (failed) onRetry()
-                    else if (canPreview) previewOpen = true
+                    else if (canPreview) onPreview()
                 },
         ) {
             val thumbnail = rememberChipThumbnail(attachment.previewBytes)
@@ -515,7 +539,7 @@ private fun ComposerAttachmentChip(
             shape = RoundedCornerShape(10.dp),
             onClick = {
                 if (failed) onRetry()
-                else if (canPreview) previewOpen = true
+                else if (canPreview) onPreview()
             },
             enabled = failed || canPreview,
         ) {
@@ -552,40 +576,6 @@ private fun ComposerAttachmentChip(
                         .clickable(onClick = onRemove)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 )
-            }
-        }
-    }
-    if (previewOpen && attachment.previewBytes != null) {
-        val fullBitmap = rememberChipThumbnail(attachment.previewBytes)
-        if (fullBitmap != null) {
-            androidx.compose.ui.window.Dialog(onDismissRequest = { previewOpen = false }) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = attachment.filename,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            androidx.compose.material3.TextButton(onClick = { previewOpen = false }) { Text("关闭") }
-                        }
-                        Image(
-                            bitmap = fullBitmap,
-                            contentDescription = attachment.filename,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 460.dp)
-                                .clip(RoundedCornerShape(10.dp)),
-                        )
-                    }
-                }
             }
         }
     }

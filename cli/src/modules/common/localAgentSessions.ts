@@ -221,7 +221,7 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
         const archivedIds = new Set<string>()
         try {
             const archivedRows = db.query(
-                'SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1'
+                'SELECT conversation_id FROM conversations_fts GROUP BY conversation_id HAVING MIN(COALESCE(archived, 0)) = 1'
             ).all() as Array<{ conversation_id?: unknown }>
             for (const row of archivedRows) {
                 if (typeof row.conversation_id === 'string' && row.conversation_id) {
@@ -231,6 +231,10 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
         } catch {
             // Older or simplified DBs may not have conversations_fts
         }
+
+        const homeHasEntityStorage = existsSync(join(agyHome, 'conversations'))
+            || existsSync(join(agyHome, 'brain'))
+        const homeIsCli = basename(agyHome).toLowerCase().includes('cli')
 
         const rows = db.query(`
             SELECT conversation_id, title, preview, step_count, last_modified_time,
@@ -247,6 +251,12 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
             const conversationId = asNonEmptyString(row.conversation_id)
             if (!conversationId || !CANONICAL_UUID_RE.test(conversationId)) continue
             if (archivedIds.has(conversationId)) continue
+
+            const hasLocalEntity = existsSync(join(agyHome, 'conversations', `${conversationId}.db`))
+                || existsSync(join(agyHome, 'conversations', `${conversationId}.pb`))
+                || existsSync(join(agyHome, 'brain', conversationId))
+            // Skip ghost index entries in a real AGY home that have no local entity files (prevents CLI sessions being mislabeled as local-gui).
+            if (homeHasEntityStorage && !hasLocalEntity) continue
 
             let cwd: string | null = null
             if (typeof row.workspace_uris === 'string' && row.workspace_uris.trim()) {
@@ -282,7 +292,7 @@ async function scanSingleAgyHome(agyHome: string, limit: number): Promise<LocalA
                 ?? `自由对话 ${conversationId.slice(0, 8)}`
             const preview = cleanedPreview
             const appDataDir = asNonEmptyString(row.app_data_dir) ?? basename(agyHome)
-            const origin: LocalAgentSessionOrigin = appDataDir.toLowerCase().includes('cli') ? 'local-cli' : 'local-gui'
+            const origin: LocalAgentSessionOrigin = (homeIsCli || appDataDir.toLowerCase().includes('cli')) ? 'local-cli' : 'local-gui'
 
             results.push({
                 flavor: 'agy',

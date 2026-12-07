@@ -132,6 +132,21 @@ internal fun UnifiedSettingsTab(
     val routeState = endpointRouter?.state?.collectAsState()?.value
     val machines = hubGraph?.machineStore?.machines?.collectAsState()?.value.orEmpty()
     val primaryMachine = remember(machines) { machines.firstOrNull { it.active } ?: machines.firstOrNull() }
+    val globalSseState = hubGraph?.sseEngine?.connectionState(app.hapi.data.sse.SseSubscriptionKey.Global)?.collectAsState()?.value
+    val ssePhase = globalSseState?.phase
+    val isReconnecting = ssePhase == app.hapi.data.sse.ConnectionState.Phase.Connecting ||
+        ssePhase == app.hapi.data.sse.ConnectionState.Phase.Backoff
+    val isTrulyOnline = hostOnline && ssePhase == app.hapi.data.sse.ConnectionState.Phase.Connected
+    val statusDotColor = when {
+        isTrulyOnline -> AnyHarnessColors.Sage
+        isReconnecting -> AnyHarnessColors.Amber
+        else -> AnyHarnessColors.OfflineGray
+    }
+    val statusLabel = when {
+        isTrulyOnline -> "在线"
+        isReconnecting -> "重连中"
+        else -> "离线"
+    }
 
     val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     var islandAutoHide by remember { mutableStateOf(prefs.islandAutoHideInApp()) }
@@ -229,7 +244,7 @@ internal fun UnifiedSettingsTab(
                     modifier = Modifier
                         .size(9.dp)
                         .clip(CircleShape)
-                        .background(if (hostOnline) AnyHarnessColors.Sage else AnyHarnessColors.OfflineGray),
+                        .background(statusDotColor),
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
@@ -237,7 +252,7 @@ internal fun UnifiedSettingsTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "$hostLabel · ${if (hostOnline) "在线" else "离线"}",
+                            text = "$hostLabel · $statusLabel",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -354,7 +369,11 @@ internal fun UnifiedSettingsTab(
                                 }
                                 if (active) {
                                     Text(
-                                        if (hostOnline) "当前 · 在线" else "当前",
+                                        when {
+                                            isTrulyOnline -> "当前 · 在线"
+                                            isReconnecting -> "当前 · 重连中"
+                                            else -> "当前 · 离线"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.tertiary,
                                         fontWeight = FontWeight.SemiBold,
@@ -570,7 +589,7 @@ internal fun UnifiedSettingsTab(
     }
 
     activeDetailSheet?.let { sheet ->
-        ModalBottomSheet(
+        app.hapi.companion.ui.components.HapiModalBottomSheet(
             onDismissRequest = { activeDetailSheet = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
@@ -789,43 +808,6 @@ internal fun UnifiedSettingsTab(
                                 AppDiagnosticsLog.record("INFO", "Settings", "diffSoftWrapEnabled=$enabled")
                             },
                         )
-                        SettingsCardDivider()
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("界面语言", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                val langs = listOf(
-                                    AppLanguage.SIMPLIFIED_CHINESE to "简体中文",
-                                    AppLanguage.ENGLISH to "English",
-                                    AppLanguage.SYSTEM to "跟随系统",
-                                )
-                                langs.forEach { (choice, label) ->
-                                    val selected = language == choice
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (selected) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
-                                            else MaterialTheme.colorScheme.outlineVariant,
-                                        ),
-                                        modifier = Modifier.weight(1f).clickable {
-                                            scope.launch { graph.languagePrefs.setLanguage(choice) }
-                                            AppCompatDelegate.setApplicationLocales(
-                                                LocaleListCompat.forLanguageTags(choice.localeTags),
-                                            )
-                                        },
-                                    ) {
-                                        Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = label,
-                                                color = if (selected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
-                                                style = MaterialTheme.typography.labelLarge,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }

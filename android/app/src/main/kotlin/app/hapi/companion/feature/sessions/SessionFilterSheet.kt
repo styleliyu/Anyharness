@@ -40,7 +40,7 @@ internal fun SessionFilterSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(
+    app.hapi.companion.ui.components.HapiModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {

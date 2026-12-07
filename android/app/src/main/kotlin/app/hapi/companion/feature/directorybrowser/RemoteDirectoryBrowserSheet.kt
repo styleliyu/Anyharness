@@ -47,7 +47,7 @@ fun RemoteDirectoryBrowserSheet(
     onIncludeHiddenChange: (Boolean) -> Unit,
     onSelect: (String) -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    app.hapi.companion.ui.components.HapiModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -62,6 +62,7 @@ fun RemoteDirectoryBrowserSheet(
                             selected = RemoteDirectoryPath.isWithinRoot(state.path, root),
                             onClick = { onNavigate(root) },
                             label = { Text(root, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = app.hapi.companion.ui.components.hapiFilterChipColors(),
                         )
                     }
                 }

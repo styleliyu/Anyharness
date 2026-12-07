@@ -23,7 +23,7 @@ class CatalogTest {
             listOf(
                 "default", "acceptEdits", "auto", "bypassPermissions", "plan",
                 "ask", "debug", "autoReview", "read-only", "safe-yolo", "yolo",
-                "request-review", "always-proceed",
+                "request-review", "agent-decides", "always-proceed",
             ),
             PermissionMode.entries.map { it.wireId }
         )
@@ -69,7 +69,7 @@ class CatalogTest {
             PermissionModes.forFlavor("opencode").map { it.wireId }
         )
         assertEquals(
-            listOf("request-review", "always-proceed"),
+            listOf("request-review", "agent-decides", "always-proceed"),
             PermissionModes.forFlavor("agy").map { it.wireId }
         )
         assertEquals(

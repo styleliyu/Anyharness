@@ -15,6 +15,7 @@ data class WatchTarget(
     val overlay: Boolean,
     val taskId: String? = null,
     val expandImmediately: Boolean = false,
+    val autoFollow: Boolean = true,
 )
 
 /** Process-only: monitoring never starts without a fresh user gesture. */
@@ -41,6 +42,8 @@ data class TaskWatchState(
     val pending: Int = 0,
     val otherPendingCount: Int = 0,
     val otherPendingSessionId: String? = null,
+    val otherRunningCount: Int = 0,
+    val otherRunningSessionId: String? = null,
     val startedAt: Long? = null,
     val syncedAt: Long? = null,
     val requestId: String? = null,
@@ -117,6 +120,9 @@ internal fun taskWatchState(
         .filter { it.id != session?.id && it.active && it.pendingRequestsCount > 0 && it.metadata?.lifecycleState != "archived" }
         .sortedBy { it.pendingRequests.firstOrNull()?.since ?: it.updatedAt }
     val otherPendingCount = otherPending.sumOf { it.pendingRequestsCount }
+    val otherRunning = allSessions
+        .filter { it.id != session?.id && it.active && it.thinking && it.metadata?.lifecycleState != "archived" }
+        .sortedByDescending { it.updatedAt }
     return TaskWatchState(
         queueControl = session?.queueControl,
         requestId = first?.key,
@@ -131,6 +137,8 @@ internal fun taskWatchState(
         pending = requests.size,
         otherPendingCount = otherPendingCount,
         otherPendingSessionId = otherPending.firstOrNull()?.id,
+        otherRunningCount = otherRunning.size,
+        otherRunningSessionId = otherRunning.firstOrNull()?.id,
         startedAt = session?.activeTurnStartedAt?.takeIf { stage == WatchStage.Running && it > 0 },
         syncedAt = syncedAt,
         mainSessionId = session?.id,

@@ -12,6 +12,7 @@ export const CdpSelectorListSchema = z
 
 export const ELECTRON_CHAT_SELECTOR_KEYS = [
     'composerInput',
+    'composerRoot',
     'sendButton',
     'stopButton',
     'activeConversationTitle',
@@ -22,6 +23,13 @@ export const ELECTRON_CHAT_SELECTOR_KEYS = [
     'thinkingIndicator',
     'approvalAllowButton',
     'approvalDenyButton',
+    'modelSelectorTrigger',
+    'permissionsSelectorTrigger',
+    'permissionsMenuContainer',
+    'permissionsMenuItem',
+    'fileInput',
+    'newConversationButton',
+    'projectNewConversationButton',
 ] as const
 
 export type ElectronChatSelectorKey = (typeof ELECTRON_CHAT_SELECTOR_KEYS)[number]
@@ -37,6 +45,7 @@ export const ElectronChatSelectorMapSchema = z.object({
     activeConversationIdAttr: z.string().trim().min(1).optional(),
     conversationIdAttr: z.string().trim().min(1).optional(),
     composerInput: CdpSelectorListSchema,
+    composerRoot: CdpSelectorListSchema.optional(),
     sendButton: CdpSelectorListSchema,
     stopButton: CdpSelectorListSchema,
     activeConversationTitle: CdpSelectorListSchema,
@@ -47,6 +56,13 @@ export const ElectronChatSelectorMapSchema = z.object({
     thinkingIndicator: CdpSelectorListSchema,
     approvalAllowButton: CdpSelectorListSchema,
     approvalDenyButton: CdpSelectorListSchema,
+    modelSelectorTrigger: CdpSelectorListSchema.optional(),
+    permissionsSelectorTrigger: CdpSelectorListSchema.optional(),
+    permissionsMenuContainer: CdpSelectorListSchema.optional(),
+    permissionsMenuItem: CdpSelectorListSchema.optional(),
+    fileInput: CdpSelectorListSchema.optional(),
+    newConversationButton: CdpSelectorListSchema.optional(),
+    projectNewConversationButton: CdpSelectorListSchema.optional(),
 })
 
 export type ElectronChatSelectorMap = z.infer<typeof ElectronChatSelectorMapSchema>
@@ -62,6 +78,7 @@ export const ElectronChatSelectorOverrideSchema = z.object({
     activeConversationIdAttr: z.string().trim().min(1).optional(),
     conversationIdAttr: z.string().trim().min(1).optional(),
     composerInput: CdpSelectorListSchema.optional(),
+    composerRoot: CdpSelectorListSchema.optional(),
     sendButton: CdpSelectorListSchema.optional(),
     stopButton: CdpSelectorListSchema.optional(),
     activeConversationTitle: CdpSelectorListSchema.optional(),
@@ -72,6 +89,13 @@ export const ElectronChatSelectorOverrideSchema = z.object({
     thinkingIndicator: CdpSelectorListSchema.optional(),
     approvalAllowButton: CdpSelectorListSchema.optional(),
     approvalDenyButton: CdpSelectorListSchema.optional(),
+    modelSelectorTrigger: CdpSelectorListSchema.optional(),
+    permissionsSelectorTrigger: CdpSelectorListSchema.optional(),
+    permissionsMenuContainer: CdpSelectorListSchema.optional(),
+    permissionsMenuItem: CdpSelectorListSchema.optional(),
+    fileInput: CdpSelectorListSchema.optional(),
+    newConversationButton: CdpSelectorListSchema.optional(),
+    projectNewConversationButton: CdpSelectorListSchema.optional(),
 })
 
 export type ElectronChatSelectorOverride = z.infer<typeof ElectronChatSelectorOverrideSchema>
@@ -137,6 +161,7 @@ export function loadElectronSelectors(
             ...(override.activeConversationIdAttr !== undefined ? { activeConversationIdAttr: override.activeConversationIdAttr } : {}),
             ...(override.conversationIdAttr !== undefined ? { conversationIdAttr: override.conversationIdAttr } : {}),
             ...(override.composerInput ? { composerInput: override.composerInput } : {}),
+            ...(override.composerRoot ? { composerRoot: override.composerRoot } : {}),
             ...(override.sendButton ? { sendButton: override.sendButton } : {}),
             ...(override.stopButton ? { stopButton: override.stopButton } : {}),
             ...(override.activeConversationTitle ? { activeConversationTitle: override.activeConversationTitle } : {}),
@@ -147,6 +172,13 @@ export function loadElectronSelectors(
             ...(override.thinkingIndicator ? { thinkingIndicator: override.thinkingIndicator } : {}),
             ...(override.approvalAllowButton ? { approvalAllowButton: override.approvalAllowButton } : {}),
             ...(override.approvalDenyButton ? { approvalDenyButton: override.approvalDenyButton } : {}),
+            ...(override.modelSelectorTrigger ? { modelSelectorTrigger: override.modelSelectorTrigger } : {}),
+            ...(override.permissionsSelectorTrigger ? { permissionsSelectorTrigger: override.permissionsSelectorTrigger } : {}),
+            ...(override.permissionsMenuContainer ? { permissionsMenuContainer: override.permissionsMenuContainer } : {}),
+            ...(override.permissionsMenuItem ? { permissionsMenuItem: override.permissionsMenuItem } : {}),
+            ...(override.fileInput ? { fileInput: override.fileInput } : {}),
+            ...(override.newConversationButton ? { newConversationButton: override.newConversationButton } : {}),
+            ...(override.projectNewConversationButton ? { projectNewConversationButton: override.projectNewConversationButton } : {}),
         }
         return {
             selectors: merged,
