@@ -14,18 +14,12 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.workDataOf
-import app.hapi.companion.HapiApp
 import app.hapi.companion.R
-import app.hapi.companion.di.localizedForAppLanguage
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Handles notification action taps (Allow / Deny / Reply / Dismiss). The
- * receiver itself does no I/O — it flips the notification to an in-progress
- * state and hands the REST call to an **expedited** WorkManager worker, so
- * the action survives process death, offline gaps, and JWT expiry (the
- * worker re-auths through the stored credentials).
+ * Handles notification action taps (Allow / Deny / Reply / Dismiss).
  */
 class NotificationActionReceiver : BroadcastReceiver() {
 
@@ -43,25 +37,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val channelId = intent.getStringExtra(EXTRA_CHANNEL_ID) ?: return
         val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
 
-        // In-app language (B-M5a): progress strings resolve from the receiver
-        // context, which per-app locales miss on API < 33.
-        val localized = (context.applicationContext as? HapiApp)
-            ?.appGraph?.appLanguage?.value
-            ?.let(context::localizedForAppLanguage) ?: context
-
         when (intent.action) {
             ACTION_APPROVE, ACTION_DENY -> {
                 if (intent.action == ACTION_APPROVE && context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
                 val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
                 val approve = intent.action == ACTION_APPROVE
                 PushNotifications.showActionProgress(
-                    localized, tag, sessionId, channelId, title,
-                    localized.getString(if (approve) R.string.notif_allowing else R.string.notif_denying),
+                    context, tag, sessionId, channelId, title,
+                    context.getString(if (approve) R.string.notif_allowing else R.string.notif_denying),
                 )
                 enqueueExpedited(
                     context,
-                    // One work item per decision — a second tap (or the other
-                    // button racing) keeps the first decision.
                     uniqueName = "push-permission-$hubUrl-$sessionId-$requestId",
                     request = OneTimeWorkRequestBuilder<PermissionActionWorker>()
                         .setInputData(
@@ -83,13 +69,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     ?.getCharSequence(PushNotifications.KEY_REMOTE_INPUT)
                     ?.toString()?.trim()
                 if (text.isNullOrEmpty()) {
-                    // Empty reply: nothing to send; clear the inline spinner.
                     PushNotifications.cancel(context, tag)
                     return
                 }
                 PushNotifications.showActionProgress(
-                    localized, tag, sessionId, channelId, title,
-                    localized.getString(R.string.notif_sending),
+                    context, tag, sessionId, channelId, title,
+                    context.getString(R.string.notif_sending),
                 )
                 val localId = UUID.randomUUID().toString()
                 enqueueExpedited(
@@ -120,10 +105,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
         request: OneTimeWorkRequest.Builder,
     ) {
         val work = request
-            // Expedited only where it rides JobScheduler (API 31+). Below 31
-            // expedited work must run as a foreground service — the FGS
-            // permissions plus the Play Console declaration they drag in are
-            // not worth a few seconds of enqueue latency on 26–30.
             .apply {
                 if (Build.VERSION.SDK_INT >= 31) {
                     setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)

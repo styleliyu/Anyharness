@@ -53,9 +53,23 @@ data class ConnectorHealthSnapshot(
 )
 
 @Serializable
+data class CustomAcpAgentConfig(
+    val id: String,
+    val displayName: String,
+    val shortLabel: String? = null,
+    val accentTone: String? = null,
+    val command: String,
+    val args: List<String> = emptyList(),
+    val env: Map<String, String>? = null,
+    val capabilitiesOverride: Map<String, Boolean>? = null,
+    val usageReporting: String? = null,
+)
+
+@Serializable
 data class ConnectorCatalogEntry(
     val manifest: AgentConnectorManifest,
     val health: ConnectorHealthSnapshot? = null,
+    val customConfig: CustomAcpAgentConfig? = null,
 )
 
 @Serializable
@@ -72,7 +86,7 @@ object BuiltinConnectors {
             shortLabel = "AGY",
             accentTone = "sage",
             source = "builtin",
-            supportedTransports = listOf("stream-json-cli"),
+            supportedTransports = listOf("electron-cdp", "stream-json-cli"),
             usageReporting = "native",
             capabilities = ConnectorCapabilityFlags(
                 remoteApproval = true,

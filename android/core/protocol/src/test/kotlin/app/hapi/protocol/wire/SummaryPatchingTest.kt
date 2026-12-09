@@ -7,13 +7,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Port of the summary-path cases from `web/src/hooks/useSSE.test.ts`
- * (`canApplyVersionedSummaryPatch`, `isRenderIrrelevantPatch`) plus pins for
- * the pieces the web only exercises through the hook: the `>=` versioned
- * gates of `patchSessionSummary`, the `shared/src/sessionSummary.ts`
- * derivations, and the `toSessionSummary` projection.
- */
 class SummaryPatchingTest {
 
     private fun makeSummary(
@@ -76,7 +69,6 @@ class SummaryPatchingTest {
         val inputOnly = AgentState(requests = mapOf("a" to request("AskUserQuestion")))
         assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly))
 
-        // Input encountered first — canonical order is still permission,input.
         val both = AgentState(
             requests = linkedMapOf(
                 "a" to request("request_user_input"),
@@ -91,7 +83,7 @@ class SummaryPatchingTest {
         val state = AgentState(
             requests = linkedMapOf(
                 "req-c" to request("Bash", createdAt = 300),
-                "req-a" to request("Edit", createdAt = null), // → fallbackSince = 100
+                "req-a" to request("Edit", createdAt = null),
                 "req-b" to request("ExitPlanMode", createdAt = 100),
             )
         )
@@ -148,7 +140,7 @@ class SummaryPatchingTest {
         todos = todos,
         todosUpdatedAt = 5,
         backgroundTaskCount = 2,
-        model = "opus",
+        model = "gpt-5",
         effort = "high",
     )
 
@@ -159,8 +151,8 @@ class SummaryPatchingTest {
                 path = "/repo",
                 host = "host",
                 name = "My session",
-                flavor = "claude",
-                claudeSessionId = " abc ",
+                flavor = "codex",
+                codexSessionId = " abc ",
                 summary = MetadataSummary(text = "doing things", updatedAt = 9),
             ),
             agentState = AgentState(requests = mapOf("r1" to request("Bash", createdAt = 50))),
@@ -171,7 +163,6 @@ class SummaryPatchingTest {
         assertEquals("session-1", summary.id)
         assertTrue(summary.active)
         assertTrue(summary.thinking)
-        // Carried through for the sidebar's empty-stub hiding (web parity).
         assertTrue(summary.hasConversationContent)
         assertEquals(false, summary.pinned)
         assertEquals(false, summary.globalPinned)
@@ -181,7 +172,7 @@ class SummaryPatchingTest {
         assertEquals(TodoProgress(1, 1), summary.todoProgress)
         assertEquals(1, summary.pendingRequestsCount)
         assertEquals(listOf("permission"), summary.pendingRequestKinds)
-        assertEquals("abc", summary.metadata?.agentSessionId) // trimmed
+        assertEquals("abc", summary.metadata?.agentSessionId)
         assertEquals("doing things", summary.metadata?.summary?.text)
         assertEquals(2, summary.backgroundTaskCount)
         assertEquals(0, summary.futureScheduledMessageCount)
@@ -189,12 +180,11 @@ class SummaryPatchingTest {
     }
 
     @Test
-    fun `agentSessionId uses only the known flavor's field, legacy chain otherwise`() {
-        // Known flavor: other flavors' ids are ignored, blank collapses to null.
-        val claude = SummaryPatching.toSessionSummaryMetadata(
-            SessionMetadata(path = "/p", host = "h", flavor = "claude", claudeSessionId = "  ", codexSessionId = "cx")
+    fun `agentSessionId uses only the known flavor's field, fallback chain otherwise`() {
+        val agyBlank = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", flavor = "agy", agySessionId = "  ", codexSessionId = "cx")
         )
-        assertNull(claude?.agentSessionId)
+        assertNull(agyBlank?.agentSessionId)
 
         val dsh = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(
@@ -204,17 +194,10 @@ class SummaryPatchingTest {
         )
         assertEquals("dsh-1", dsh?.agentSessionId)
 
-        // Unknown flavor: legacy fallback chain, codex first, untrimmed.
         val unknown = SummaryPatching.toSessionSummaryMetadata(
-            SessionMetadata(path = "/p", host = "h", flavor = "newagent", claudeSessionId = "cl", codexSessionId = "cx")
+            SessionMetadata(path = "/p", host = "h", flavor = "newagent", agySessionId = "ag", codexSessionId = "cx")
         )
         assertEquals("cx", unknown?.agentSessionId)
-
-        // Legacy chain never reads piSessionId (replicated web quirk).
-        val piOnly = SummaryPatching.toSessionSummaryMetadata(
-            SessionMetadata(path = "/p", host = "h", flavor = null, piSessionId = "pi-1")
-        )
-        assertNull(piOnly?.agentSessionId)
 
         val dshLegacy = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(path = "/p", host = "h", flavor = null, dshSessionId = "dsh-legacy")
@@ -226,15 +209,15 @@ class SummaryPatchingTest {
 
     @Test
     fun `flat fields are last-write-wins and updatedAt is max-monotonic`() {
-        val current = makeSummary(updatedAt = 2_000, model = "opus", backgroundTaskCount = 1)
+        val current = makeSummary(updatedAt = 2_000, model = "gpt-5", backgroundTaskCount = 1)
         val next = SummaryPatching.applySessionSummaryPatch(
             current,
             SessionPatch(
                 active = false,
                 thinking = true,
                 activeAt = 9_000,
-                updatedAt = 1_500, // stale — must not rewind
-                model = OptionalField.Present(null), // present null clears
+                updatedAt = 1_500,
+                model = OptionalField.Present(null),
                 effort = OptionalField.Present("low"),
                 backgroundTaskCount = 3,
             ),
@@ -250,18 +233,15 @@ class SummaryPatchingTest {
 
     @Test
     fun `absent optional fields leave the summary untouched`() {
-        val current = makeSummary(model = "opus", modelReasoningEffort = "high", effort = "medium")
+        val current = makeSummary(model = "gpt-5", modelReasoningEffort = "high", effort = "medium")
         val next = SummaryPatching.applySessionSummaryPatch(current, SessionPatch(activeAt = 5_000))
-        assertEquals("opus", next.model)
+        assertEquals("gpt-5", next.model)
         assertEquals("high", next.modelReasoningEffort)
         assertEquals("medium", next.effort)
     }
 
     @Test
     fun `agentState patch with equal version reapplies (summary path accepts gte)`() {
-        // DIVERGENCE FROM DETAIL PATH, replicated from web: the detail cache
-        // gates with strict `>`; the summary path re-derives from `>=`
-        // because the derivation is idempotent (sse.md#versioned-patch-algorithm).
         val current = makeSummary(agentStateVersion = 5, pendingRequestsCount = 0)
         val state = AgentState(requests = mapOf("r1" to request("Bash", createdAt = 10)))
         val next = SummaryPatching.applySessionSummaryPatch(
@@ -332,7 +312,6 @@ class SummaryPatchingTest {
         assertEquals("/repo", next.metadata?.path)
         assertEquals(2, next.agentStateVersion)
         assertEquals(1, next.pendingRequestsCount)
-        // Requests without createdAt use the POST-patch updatedAt as `since`.
         assertEquals(8_000, next.pendingRequests.single().since)
         assertEquals(2, next.todosUpdatedAt)
         assertEquals(TodoProgress(0, 1), next.todoProgress)
@@ -386,12 +365,12 @@ class SummaryPatchingTest {
             makeSummary(thinking = true),
             makeSummary(updatedAt = 9_999),
             makeSummary(backgroundTaskCount = 3),
-            makeSummary(model = "opus"),
+            makeSummary(model = "gpt-5"),
             makeSummary(modelReasoningEffort = "high"),
             makeSummary(effort = "medium"),
             makeSummary(pendingRequestsCount = 2),
             makeSummary(metadata = SessionSummaryMetadata(path = "/other")),
-            makeSummary(metadata = SessionSummaryMetadata(path = "/tmp", flavor = "claude")),
+            makeSummary(metadata = SessionSummaryMetadata(path = "/tmp", flavor = "codex")),
             makeSummary(metadata = SessionSummaryMetadata(path = "/tmp", machineId = "Teemo")),
             makeSummary(
                 metadata = SessionSummaryMetadata(
@@ -436,9 +415,7 @@ class SummaryPatchingTest {
     @Suppress("DEPRECATION")
     @Test
     fun `canApplyVersionedSummaryPatch mirrors the legacy rule`() {
-        // Non-versioned patches never need detail.
         assertTrue(SummaryPatching.canApplyVersionedSummaryPatch(SessionPatch(), detailPresent = false))
-        // metadata/agentState/todos each require detail.
         assertFalse(
             SummaryPatching.canApplyVersionedSummaryPatch(
                 SessionPatch(metadata = VersionedValue(1, null)), detailPresent = false,
@@ -454,13 +431,11 @@ class SummaryPatchingTest {
                 SessionPatch(todos = VersionedValue(1, emptyList())), detailPresent = false,
             )
         )
-        // teamState-only is a summary no-op and never blocks.
         assertTrue(
             SummaryPatching.canApplyVersionedSummaryPatch(
                 SessionPatch(teamState = VersionedValue(1, null)), detailPresent = false,
             )
         )
-        // With detail present everything is allowed.
         assertTrue(
             SummaryPatching.canApplyVersionedSummaryPatch(
                 SessionPatch(metadata = VersionedValue(2, null)), detailPresent = true,

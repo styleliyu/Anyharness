@@ -58,14 +58,12 @@ describe('agent picker', () => {
 
     it('shows unavailable reasons and skips disabled agents during navigation', async () => {
         await mount([
-            { agent: 'claude', available: false, reason: 'not_found' },
-            { agent: 'codex', available: true },
             { agent: 'dsh', available: false, reason: 'invalid_configuration' },
-            { agent: 'pi', available: true }
+            { agent: 'codex', available: true },
+            { agent: 'agy', available: true }
         ])
 
-        expect(output).toContain('Claude (claude)')
-        expect(output).toContain('not installed or not on PATH')
+        expect(output).toContain('DeepSeek Harness (dsh)')
         expect(output).toContain('invalid configuration')
         expect(onSelect).not.toHaveBeenCalled()
         await press({ upArrow: true })
@@ -74,10 +72,20 @@ describe('agent picker', () => {
         await press({ downArrow: true })
         await press({ downArrow: true })
         await press({ return: true })
-        expect(onSelect).toHaveBeenLastCalledWith('pi')
+        expect(onSelect).toHaveBeenLastCalledWith('agy')
         await press({ upArrow: true })
         await press({ return: true })
         expect(onSelect).toHaveBeenLastCalledWith('codex')
+    })
+
+    it('renders not_found unavailable reason', async () => {
+        await mount([
+            { agent: 'agy', available: false, reason: 'not_found' },
+            { agent: 'codex', available: true }
+        ])
+
+        expect(output).toContain('Antigravity (agy)')
+        expect(output).toContain('not installed or not on PATH')
     })
 
     it('requires confirmation even when only one agent is available', async () => {

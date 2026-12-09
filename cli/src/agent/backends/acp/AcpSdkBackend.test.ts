@@ -259,61 +259,6 @@ describe('AcpSdkBackend', () => {
         ]);
     });
 
-    it('uses session/set_config_option when flavor is opencode and captures thought_level', async () => {
-        const backend = new AcpSdkBackend({ command: 'opencode' });
-        const calls: Array<{ method: string; params: unknown }> = [];
-        const backendInternal = backend as unknown as {
-            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
-        };
-        backendInternal.transport = {
-            sendRequest: async (method, params) => {
-                calls.push({ method, params });
-                if (method === 'session/set_config_option') {
-                    return {
-                        models: {
-                            currentModelId: 'opencode/hy3-free',
-                            availableModels: []
-                        },
-                        configOptions: [{
-                            id: 'effort',
-                            category: 'thought_level',
-                            currentValue: 'high',
-                            options: [
-                                { value: 'low', name: 'Low' },
-                                { value: 'medium', name: 'Medium' },
-                                { value: 'high', name: 'High' }
-                            ]
-                        }]
-                    };
-                }
-                return null;
-            },
-            close: async () => {}
-        };
-
-        await backend.setModel('session-1', 'opencode/hy3-free', { flavor: 'opencode' });
-
-        expect(calls).toEqual([
-            {
-                method: 'session/set_config_option',
-                params: {
-                    sessionId: 'session-1',
-                    configId: 'model',
-                    value: 'opencode/hy3-free'
-                }
-            }
-        ]);
-        expect(backend.getThoughtLevelConfigOption('session-1')).toMatchObject({
-            id: 'effort',
-            currentValue: 'high',
-            options: [
-                { value: 'low', name: 'Low' },
-                { value: 'medium', name: 'Medium' },
-                { value: 'high', name: 'High' }
-            ]
-        });
-    });
-
     it('captures availableModels and currentModelId from session/new response', async () => {
         const backend = new AcpSdkBackend({ command: 'opencode' });
         const backendInternal = backend as unknown as {
@@ -588,81 +533,8 @@ describe('AcpSdkBackend', () => {
         expect(backend.getSessionModelsMetadata(sessionId)).toBeUndefined();
     });
 
-    it('falls back to session/set_model when opencode set_config_option is not found', async () => {
-        const backend = new AcpSdkBackend({ command: 'opencode' });
-        const calls: Array<{ method: string; params: unknown }> = [];
-        const backendInternal = backend as unknown as {
-            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
-        };
-        const fixtureModels = [
-            { modelId: 'ollama/a', name: 'a' },
-            { modelId: 'ollama/b', name: 'b' }
-        ];
-        backendInternal.transport = {
-            sendRequest: async (method, params) => {
-                calls.push({ method, params });
-                if (method === 'session/new') {
-                    return {
-                        sessionId: 's1',
-                        models: { availableModels: fixtureModels, currentModelId: 'ollama/a' },
-                        configOptions: [{
-                            id: 'effort',
-                            category: 'thought_level',
-                            currentValue: 'high',
-                            options: [{ value: 'high', name: 'High' }]
-                        }]
-                    };
-                }
-                if (method === 'session/set_config_option') {
-                    throw new Error('Method not found');
-                }
-                if (method === 'session/set_model') {
-                    // OpenCode 1.14.30: response carries only an opaque _meta block.
-                    return { _meta: { opencode: { modelId: 'ollama/b' } } };
-                }
-                return null;
-            },
-            close: async () => {}
-        };
-
-        await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
-        expect(backend.getThoughtLevelConfigOption('s1')).toBeDefined();
-        await backend.setModel('s1', 'ollama/b', { flavor: 'opencode' });
-
-        expect(calls.slice(1)).toEqual([
-            {
-                method: 'session/set_config_option',
-                params: { sessionId: 's1', configId: 'model', value: 'ollama/b' }
-            },
-            { method: 'session/set_model', params: { sessionId: 's1', modelId: 'ollama/b' } }
-        ]);
-        expect(backend.getSessionModelsMetadata('s1')).toEqual({
-            availableModels: fixtureModels,
-            currentModelId: 'ollama/b'
-        });
-        expect(backend.getThoughtLevelConfigOption('s1')).toBeUndefined();
-    });
-
-    it('rethrows non method-not-found errors from opencode set_config_option without falling back', async () => {
-        const backend = new AcpSdkBackend({ command: 'opencode' });
-        const backendInternal = backend as unknown as {
-            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
-        };
-        backendInternal.transport = {
-            sendRequest: async (method) => {
-                if (method === 'session/set_config_option') {
-                    throw new Error('Invalid params');
-                }
-                return null;
-            },
-            close: async () => {}
-        };
-
-        await expect(backend.setModel('session-1', 'm/b', { flavor: 'opencode' })).rejects.toThrow('Invalid params');
-    });
-
-    it('uses session/set_model when flavor is grok', async () => {
-        const backend = new AcpSdkBackend({ command: 'grok' });
+    it('uses session/set_model when flavor is dsh', async () => {
+        const backend = new AcpSdkBackend({ command: 'dsh' });
         const calls: Array<{ method: string; params: unknown }> = [];
         const backendInternal = backend as unknown as {
             transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
@@ -675,10 +547,10 @@ describe('AcpSdkBackend', () => {
             close: async () => {}
         };
 
-        await backend.setModel('session-1', 'grok-4.5', { flavor: 'grok' });
+        await backend.setModel('session-1', 'deepseek-chat', { flavor: 'dsh' });
 
         expect(calls).toEqual([
-            { method: 'session/set_model', params: { sessionId: 'session-1', modelId: 'grok-4.5' } }
+            { method: 'session/set_model', params: { sessionId: 'session-1', modelId: 'deepseek-chat' } }
         ]);
     });
 
@@ -815,67 +687,6 @@ describe('AcpSdkBackend', () => {
             'tool_call',
             'tool_result',
             'turn_complete'
-        ]);
-    });
-
-    it('seals a Cursor done footer before quiet drain so harness text stays separate (#2268)', async () => {
-        backendStatics.UPDATE_QUIET_PERIOD_MS = 40;
-        backendStatics.UPDATE_DRAIN_TIMEOUT_MS = 200;
-        backendStatics.PRE_PROMPT_UPDATE_QUIET_PERIOD_MS = 1;
-        backendStatics.PRE_PROMPT_UPDATE_DRAIN_TIMEOUT_MS = 50;
-        backendStatics.LATE_FLUSH_INTERVAL_MS = 5;
-        backendStatics.LATE_FLUSH_QUIET_PERIOD_MS = 10;
-        backendStatics.LATE_FLUSH_WINDOW_MS = 50;
-
-        const doneFooter =
-            'AGENT_NOTIFY_SUMMARY {"version":1,"agent":"a","project":"hapi","status":"done","summary":"Topic closed"}';
-        const backend = new AcpSdkBackend({ command: 'agent', flavor: 'cursor' });
-        const backendInternal = backend as unknown as {
-            transport: {
-                sendRequest: (...args: unknown[]) => Promise<unknown>;
-                close: () => Promise<void>;
-            } | null;
-            handleSessionUpdate: (params: unknown) => void;
-            sessionUpdateQueue: Promise<void>;
-        };
-
-        const messages: AgentMessage[] = [];
-        backendInternal.transport = {
-            sendRequest: async () => {
-                // Hold the sessionUpdateQueue so the final answer is still queued
-                // when session/prompt resolves — seal must await the queue first
-                // (#2268 Minor).
-                backendInternal.sessionUpdateQueue = backendInternal.sessionUpdateQueue.then(() => sleep(20));
-                backendInternal.handleSessionUpdate({
-                    sessionId: 'session-1',
-                    update: {
-                        sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-                        content: { type: 'text', text: `Finished.\n\n${doneFooter}` }
-                    }
-                });
-                // Harness wake after native response resolves, during quiet window.
-                setTimeout(() => {
-                    backendInternal.handleSessionUpdate({
-                        sessionId: 'session-1',
-                        update: {
-                            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
-                            content: { type: 'text', text: 'Shell finished; here is a redundant summary.' }
-                        }
-                    });
-                }, 35);
-                return { stopReason: 'end_turn' };
-            },
-            close: async () => {}
-        };
-
-        await backend.prompt('session-1', [{ type: 'text', text: 'finish' }], (message) => {
-            messages.push(message);
-        });
-
-        const textMessages = messages.filter((message) => message.type === 'text');
-        expect(textMessages.map((message) => message.text)).toEqual([
-            `Finished.\n\n${doneFooter}`,
-            'Shell finished; here is a redundant summary.'
         ]);
     });
 
@@ -2146,21 +1957,20 @@ describe('AcpSdkBackend acpModelSwitchViaConfigOption', () => {
 
     it('uses session/set_config_option with the model option id when the flag is on', async () => {
         const { backend, calls } = await makeBackendWithModelOption(true);
-        await backend.setModel('s1', 'ollama/b', { flavor: 'opencode' });
+        await backend.setModel('s1', 'ollama/b', { flavor: 'dsh' });
         expect(calls).toEqual([
             { method: 'session/set_config_option', params: { sessionId: 's1', configId: 'model', value: 'ollama/b' } }
         ]);
         expect(backend.getSessionModelsMetadata('s1')?.currentModelId).toBe('ollama/b');
     });
 
-    it('falls back to the legacy set_model path when no model option exists (flag on)', async () => {
-        const { backend, calls, backendInternal } = await makeBackendWithModelOption(true, { configOptionError: 'Method not found' });
+    it('falls back to session/set_model when no model option exists (flag on)', async () => {
+        const { backend, calls, backendInternal } = await makeBackendWithModelOption(true);
         backendInternal.sessionConfigOptions.set('s1', [
             { id: 'effort', category: 'thought_level', options: [{ value: 'high' }] }
         ]);
-        await backend.setModel('s1', 'ollama/b', { flavor: 'opencode' });
+        await backend.setModel('s1', 'ollama/b', { flavor: 'dsh' });
         expect(calls).toEqual([
-            { method: 'session/set_config_option', params: { sessionId: 's1', configId: 'model', value: 'ollama/b' } },
             { method: 'session/set_model', params: { sessionId: 's1', modelId: 'ollama/b' } }
         ]);
     });
@@ -2194,18 +2004,11 @@ describe('AcpSdkBackend acpModelSwitchViaConfigOption', () => {
         ]);
     });
 
-    it('flag off (opencode flavor) keeps the legacy opencode path, which itself tries set_config_option before set_model', async () => {
-        // The pre-existing opencode legacy path already attempts
-        // session/set_config_option first and falls back to set_model on
-        // "method not found" — identical traffic to the flag-on shortcut.
-        // The flag only changes the guard: with it OFF, v2 sessions without
-        // a model option go straight to legacy instead of being refused.
-        // Shared-backend guarantee (no flavor → set_model only) is pinned by
-        // the dedicated test above.
+    it('flag off with active flavor sends only session/set_model', async () => {
         const { backend, calls } = await makeBackendWithModelOption(false);
-        await backend.setModel('s1', 'ollama/b', { flavor: 'opencode' });
+        await backend.setModel('s1', 'ollama/b', { flavor: 'dsh' });
         expect(calls).toEqual([
-            { method: 'session/set_config_option', params: { sessionId: 's1', configId: 'model', value: 'ollama/b' } }
+            { method: 'session/set_model', params: { sessionId: 's1', modelId: 'ollama/b' } }
         ]);
     });
 });

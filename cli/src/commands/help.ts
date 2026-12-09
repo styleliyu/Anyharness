@@ -5,39 +5,29 @@ export function printCliHelp(): void {
         `  ${`hapi ${agent}`.padEnd(26)} ${getFlavorLabel(agent)}`
     )).join('\n')
 
-    console.log(`HAPI - Coding agents with remote control
+    console.log(`AnyHarness CLI - Coding agents with remote control
 
 Usage:
   hapi                       Choose an agent interactively
   hapi <agent> [options]      Start an agent session
-  hapi <command> [options]    Run a HAPI command
+  hapi <command> [options]    Run an AnyHarness command
 
 Agents:
 ${agents}
 
 Commands:
-  hapi auth                  Manage authentication
-  hapi resume [id]           Choose or resume an existing HAPI session
-  hapi hub [--relay]         Start the API + web hub
+  hapi host                  Start the unified Hub + Runner host
+  hapi hub [--relay]         Start the Hub server
   hapi server                Alias for hapi hub
   hapi runner                Manage the background runner
-  hapi doctor                Run diagnostics and troubleshooting
-  hapi ping-peer             List peers or message another session
-  hapi inspect-peer <id>     Read another session's metadata and messages
-  hapi set-mode <id> <mode>  Change a session's permission mode
-  hapi usage [--json]        When agents were working, across machines
   hapi mcp                   Start the MCP stdio bridge
 
 Options:
-  -h, --help                 Show HAPI help
-  -v, --version              Show HAPI version
+  -h, --help                 Show help
+  -v, --version              Show version
 
 Examples:
-  hapi                       Choose an installed agent
-  hapi claude --resume       Resume a Claude session
+  hapi host                  Start the unified local host
   hapi codex --yolo          Start Codex with automatic approvals
-  hapi auth login            Configure authentication
-
-Agent options belong after the agent name; supported options vary by agent.
-Scripts and non-interactive shells must specify an agent explicitly.`)
+  hapi agy                   Start Antigravity`)
 }

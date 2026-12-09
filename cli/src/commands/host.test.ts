@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ConcurrencyLimiter, TtlValueCache } from '@/utils/concurrencyLimiter'
 import { clearExecutableResolutionCache, resolveExecutable } from '@/agent/agentLaunchCommand'
 import { applyAllowedHostEnvOverrides, parseHostArgs } from './host'
 import { resolveCommand } from './registry'
@@ -41,30 +40,6 @@ describe('v0.11.0 Stage 2 · unified hapi host, ConcurrencyLimiter(2) & PATH cac
         } finally {
             rmSync(dir, { recursive: true, force: true })
         }
-    })
-
-    it('bounds concurrent async tasks to <= 2 via ConcurrencyLimiter and expires TtlValueCache', async () => {
-        const limiter = new ConcurrencyLimiter(2)
-        let active = 0
-        let peak = 0
-        const results = await Promise.all(
-            Array.from({ length: 6 }, (_, i) =>
-                limiter.run(async () => {
-                    active += 1
-                    peak = Math.max(peak, active)
-                    await new Promise((resolve) => setTimeout(resolve, 15))
-                    active -= 1
-                    return i * 2
-                })
-            )
-        )
-        expect(peak).toBeLessThanOrEqual(2)
-        expect(results).toEqual([0, 2, 4, 6, 8, 10])
-
-        const cache = new TtlValueCache<string>(100)
-        cache.set('k', 'v', 1000)
-        expect(cache.get('k', 1050)).toBe('v')
-        expect(cache.get('k', 1100)).toBeUndefined()
     })
 
     it('caches PATH executable lookups and invalidates cleanly on clearExecutableResolutionCache', () => {

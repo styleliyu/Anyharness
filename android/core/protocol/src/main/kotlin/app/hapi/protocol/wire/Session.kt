@@ -4,31 +4,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
 /**
- * Full session row (`SessionSchema`, `shared/src/schemas.ts` — verified
- * field-by-field). Sent by `GET /api/sessions/:id` and as the "full session"
- * variant of the `session-updated` SSE event.
- *
- * All timestamps are epoch milliseconds ([Long]). `metadataVersion` /
- * `agentStateVersion` are hub-side write counters; `todosUpdatedAt` /
- * `teamStateUpdatedAt` are epoch-ms watermarks — all four gate versioned
- * patches (see `app.hapi.protocol.patch.SessionPatching`).
- *
- * zod-exactness notes:
- * - `activeAt` is `nullish` with a `?? 0` transform in zod → default 0 here
- *   ([HapiJson] coerces an explicit `null` to the default).
- * - `model`/`modelReasoningEffort`/`effort`/`serviceTier` default to `null`
- *   in zod → nullable with `null` default.
- * - `permissionMode`/`collaborationMode`/`copilotAgentMode` are strict zod
- *   enums; kept as raw strings for forward compatibility (a new hub-side mode
- *   must not make the session undecodable) — interpret via
- *   `app.hapi.protocol.catalog`. Legacy `copilotAgentMode: 'fleet'` is
- *   likewise normalized there, not at decode time.
- * - `teamState` stays a raw [JsonElement]: nothing in v1 renders its inner
- *   structure, only replaces it wholesale via versioned patches.
+ * Full session row (`SessionSchema`, `shared/src/schemas.ts`). Sent by
+ * `GET /api/sessions/:id` and as the "full session" variant of the
+ * `session-updated` SSE event.
  */
 @Serializable
 data class Session(
-    /** Hub: the session has conversation content (first-field parity with `SessionSchema`). */
     val hasConversationContent: Boolean = false,
     val id: String,
     val namespace: String,
@@ -58,7 +39,6 @@ data class Session(
     val serviceTier: String? = null,
     val permissionMode: String? = null,
     val collaborationMode: String? = null,
-    val copilotAgentMode: String? = null,
     val contentRevision: Long? = null,
     val readState: SessionReadState? = null,
     val queueControl: QueueControl? = null,

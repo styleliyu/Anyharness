@@ -8,13 +8,11 @@ import {
 } from './modes'
 import { PermissionModeSchema } from './schemas'
 
-/** Per-flavor model id overrides for peer spawn (e.g. claude: sonnet, cursor: auto).
- * Empty string is a patch sentinel meaning “clear this flavor’s override”. */
+/** Per-flavor model id overrides for peer spawn. Empty string clears the override. */
 export const PeerSpawnModelsSchema = z.record(z.string(), z.string())
 
 export type PeerSpawnModels = z.infer<typeof PeerSpawnModelsSchema>
 
-/** New-session / spawn defaults only accept creatable flavors (not retired gemini). */
 const CreatableAgentFlavorSchema = AgentFlavorSchema.refine(
     (agent): agent is AgentFlavor => (CREATABLE_AGENT_FLAVORS as readonly string[]).includes(agent),
     { message: 'Agent flavor is not creatable' }
@@ -39,17 +37,15 @@ export type ResolvedPeerSpawnDefaults = z.infer<typeof ResolvedPeerSpawnDefaults
 
 /** Stock product defaults when hub settings omit peerSpawnDefaults. */
 export const STOCK_PEER_SPAWN_DEFAULTS: ResolvedPeerSpawnDefaults = {
-    agent: 'claude',
+    agent: 'codex',
     permissionMode: 'yolo',
-    models: {
-        claude: 'sonnet'
-    }
+    models: {}
 }
 
 const YOLO_EQUIVALENTS: readonly PermissionMode[] = [
     'yolo',
     'always-proceed',
-    'bypassPermissions'
+    'auto'
 ]
 
 /** Map a cross-flavor permission intent (e.g. yolo) to a *launchable* mode. */
@@ -61,10 +57,7 @@ export function resolvePermissionModeForFlavor(
     if (launchModes.includes(mode)) {
         return mode
     }
-    // Remap any auto-approval equivalent onto a launchable mode for the target
-    // flavor — hub GET returns already-resolved Claude bypassPermissions, and
-    // Kimi safe-yolo must not inherit onto Codex (launch catalog excludes it).
-    if (mode === 'safe-yolo' || (YOLO_EQUIVALENTS as readonly PermissionMode[]).includes(mode)) {
+    if ((YOLO_EQUIVALENTS as readonly PermissionMode[]).includes(mode)) {
         const equivalent = YOLO_EQUIVALENTS.find((candidate) =>
             launchModes.includes(candidate)
         )
@@ -73,7 +66,6 @@ export function resolvePermissionModeForFlavor(
         }
     }
     if (launchModes.length === 0) {
-        // Pi/DSH: caller must omit permissionMode on the wire.
         return 'default'
     }
     if (flavor === 'agy' && launchModes.includes('request-review')) {
@@ -122,10 +114,6 @@ export type ResolvedPeerSpawnConfig = {
     effort?: string
 }
 
-/**
- * Resolve spawn-peer agent / permission / model / effort:
- * explicit CLI/MCP args → hub settings → stock defaults.
- */
 export function resolvePeerSpawnConfig(
     overrides: PeerSpawnConfigOverrides,
     hubDefaults?: PeerSpawnDefaults | null

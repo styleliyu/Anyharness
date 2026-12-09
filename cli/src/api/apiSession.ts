@@ -11,7 +11,7 @@ import { AsyncLock } from '@/utils/lock'
 import type { RawJSONLines } from '@/api/rawRecordTypes'
 import { configuration } from '@/configuration'
 import { extractUserRequest } from '@/agy/utils/agyMessageText'
-import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
+import { AGENT_MESSAGE_PAYLOAD_TYPE, PROTOCOL_VERSION } from "@hapi/protocol"
 import type { SessionEndReason, QueueModeSnapshot } from '@hapi/protocol'
 import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
@@ -326,7 +326,8 @@ export class ApiSessionClient extends EventEmitter {
             auth: {
                 token: this.token,
                 clientType: 'session-scoped' as const,
-                sessionId: this.sessionId
+                sessionId: this.sessionId,
+                protocolVersion: PROTOCOL_VERSION
             },
             path: '/socket.io/',
             reconnection: true,
@@ -370,7 +371,6 @@ export class ApiSessionClient extends EventEmitter {
                 }
                 this.socket.emit('session-alive', {
                     sid: this.sessionId,
-                    runtimeId: this.metadata?.harnessTask?.runtimeId,
                     time: Date.now(),
                     thinking: false,
                     ...this.latestKeepAlive
@@ -1361,7 +1361,6 @@ export class ApiSessionClient extends EventEmitter {
             effort?: string | null
             serviceTier?: string | null
             collaborationMode?: SessionCollaborationMode
-            copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
         }
     ): void {
         this.latestKeepAlive = { thinking, mode, ...(runtime ?? {}) }
@@ -1370,7 +1369,6 @@ export class ApiSessionClient extends EventEmitter {
         }
         this.socket.volatile.emit('session-alive', {
             sid: this.sessionId,
-            runtimeId: this.metadata?.harnessTask?.runtimeId,
             time: Date.now(),
             ...this.latestKeepAlive
         })
@@ -1445,7 +1443,7 @@ export class ApiSessionClient extends EventEmitter {
             else void cleanupUploadDir(this.sessionId)
         }
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason, runtimeId: this.metadata?.harnessTask?.runtimeId })
+            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
         })
     }
 
@@ -1473,7 +1471,6 @@ export class ApiSessionClient extends EventEmitter {
 
                 const answer = await this.socket.emitWithAck('update-metadata', {
                     sid: this.sessionId,
-                    runtimeId: updated.harnessTask?.runtimeId,
                     expectedVersion: this.metadataVersion,
                     metadata: updated
                 }) as unknown
@@ -1548,7 +1545,6 @@ export class ApiSessionClient extends EventEmitter {
 
                 const answer = await this.socket.emitWithAck('update-state', {
                     sid: this.sessionId,
-                    runtimeId: this.metadata?.harnessTask?.runtimeId,
                     expectedVersion: this.agentStateVersion,
                     agentState: updated
                 }) as unknown

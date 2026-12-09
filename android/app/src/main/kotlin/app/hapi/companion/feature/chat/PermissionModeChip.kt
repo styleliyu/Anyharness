@@ -20,35 +20,18 @@ import app.hapi.protocol.catalog.PermissionModeTone
 import app.hapi.protocol.catalog.PermissionModes
 
 /**
- * Display rule for the persistent permission-mode chip — a port of the web
- * StatusBar predicate (StatusBar.tsx:253-261): resolve the raw wire id, keep
- * it only when the flavor offers it, and hide `default` everywhere except
- * copilot (model=auto sessions still surface the bottom-right mode chip).
- *
- * Unknown wire ids stay hidden (no raw fallback — same as the web span, which keys
- * off `isPermissionModeAllowedForFlavor`).
+ * Display rule for the persistent permission-mode chip: resolve the raw wire
+ * id, keep it only when the flavor offers it, and hide `default`.
  */
 object PermissionModeChipRule {
     fun displayMode(rawMode: String?, flavor: String?): PermissionMode? {
         val mode = PermissionMode.fromWireId(rawMode) ?: return null
         if (!PermissionModes.isAllowedForFlavor(mode, flavor)) return null
-        if (mode == PermissionMode.Default && flavor != "copilot") return null
+        if (mode == PermissionMode.Default) return null
         return mode
     }
 }
 
-/**
- * Persistent permission-mode indicator above the composer — parity with the
- * web StatusBar mode span (StatusBar.tsx:389-393): plain toned text, en
- * catalog labels, no i18n (mode labels are hardcoded on web too). Tones map
- * like the web `PERMISSION_TONE_CLASSES` (StatusBar.tsx:43-48):
- * neutral=hint, info=blue, warning=amber, danger=red.
- *
- * The web span is *not* clickable — the switcher lives in the composer
- * settings sheet. Android mirrors that split except the chip tap opens the
- * session config sheet (same surface the top-bar gear opens), since there
- * is no Shift+Tab equivalent.
- */
 @Composable
 internal fun PermissionModeChip(
     config: SessionConfigUi,

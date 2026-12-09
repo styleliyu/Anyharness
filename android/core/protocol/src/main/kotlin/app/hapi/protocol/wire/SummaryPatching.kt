@@ -4,39 +4,18 @@ import app.hapi.protocol.catalog.AgentFlavor
 import kotlin.math.max
 
 /**
- * Summary-side patch path — faithful port of the web reference:
- * derivations from `shared/src/sessionSummary.ts` (`computePendingRequests*`,
- * `computeTodoProgress`, `toSessionSummary`) and the list-cache patch rules
- * from `web/src/hooks/useSSE.ts` (`patchSessionSummary`,
- * `isRenderIrrelevantPatch`, `sameSessionSummaryMetadata`,
- * `canApplyVersionedSummaryPatch`).
- *
- * ## `>=` vs the detail path's strict `>` (deliberate, replicated divergence)
- *
- * The detail path (`app.hapi.protocol.patch.applySessionDetailPatch`) gates
- * versioned sub-patches with **strictly greater** versions. The web summary
- * path — replicated here — accepts **greater-or-equal**: re-deriving the
- * summary fields (`todoProgress`, `pendingRequests*`, projected metadata)
- * from an equal-version `value` is idempotent, because the summary stores only
- * derivations of the value, never the value itself. Applying the same version
- * twice recomputes the same numbers; the strict gate matters only where the
- * raw value is cached (a stale equal-version `agentState` replayed into the
- * *detail* cache could resurrect resolved permission requests).
- * `docs/api/client-contract/sse.md#versioned-patch-algorithm` documents both.
+ * Summary-side patch path — port of `shared/src/sessionSummary.ts`
+ * (`computePendingRequests*`, `computeTodoProgress`, `toSessionSummary`) and
+ * list-cache patch rules (`patchSessionSummary`, `isRenderIrrelevantPatch`,
+ * `sameSessionSummaryMetadata`, `canApplyVersionedSummaryPatch`).
  */
 object SummaryPatching {
 
-    /**
-     * Cap on `pendingRequests` carried in `SessionSummary`
-     * (`PENDING_REQUEST_SUMMARY_CAP`). `pendingRequestsCount` stays the
-     * authoritative total; the capped slice is per-row hover/badge copy.
-     */
     const val PENDING_REQUEST_SUMMARY_CAP: Int = 5
 
     const val KIND_PERMISSION: String = "permission"
     const val KIND_INPUT: String = "input"
 
-    /** `INPUT_REQUEST_TOOLS` — tools that ask the operator, not for permission. */
     private val INPUT_REQUEST_TOOLS = setOf(
         "AskUserQuestion",
         "ask_user_question",
@@ -50,11 +29,6 @@ object SummaryPatching {
 
     // ------------------------------------------------------- derivations --
 
-    /**
-     * `computePendingRequestKinds`: deduplicated kinds; when both are present
-     * the canonical order is `[permission, input]`, otherwise insertion order
-     * (which for a single kind is just that kind).
-     */
     fun computePendingRequestKinds(agentState: AgentState?): List<String> {
         val requests = agentState?.requests ?: return emptyList()
         val kinds = LinkedHashSet<String>()
@@ -68,11 +42,6 @@ object SummaryPatching {
         }
     }
 
-    /**
-     * `computePendingRequests`: oldest-first (by `since`, then id) capped
-     * slice. [fallbackSince] (typically the session's `updatedAt`) substitutes
-     * for requests stored without `createdAt`.
-     */
     fun computePendingRequests(
         agentState: AgentState?,
         fallbackSince: Long,
@@ -90,11 +59,9 @@ object SummaryPatching {
         return if (cap >= items.size) items else items.take(max(0, cap))
     }
 
-    /** `computePendingRequestsCount` — the authoritative (uncapped) total. */
     fun computePendingRequestsCount(agentState: AgentState?): Int =
         agentState?.requests?.size ?: 0
 
-    /** `computeTodoProgress`: null for absent/empty todos. */
     fun computeTodoProgress(todos: List<TodoItem>?): TodoProgress? {
         if (todos.isNullOrEmpty()) return null
         return TodoProgress(
@@ -105,42 +72,25 @@ object SummaryPatching {
 
     /**
      * `getSummaryAgentSessionId`: with a known flavor, only that flavor's id
-     * field counts (trimmed, blank ⇒ null). The legacy fallback chain (raw,
-     * untrimmed, `pi` excluded — replicated) applies only when the flavor is
-     * missing or unknown.
+     * field counts (trimmed, blank ⇒ null). Fallback chain applies when the
+     * flavor is missing or unknown.
      */
     private fun summaryAgentSessionId(metadata: SessionMetadata): String? {
         val flavor = metadata.flavor
         if (AgentFlavor.isKnown(flavor)) {
             val flavorSessionId = when (flavor) {
-                "claude" -> metadata.claudeSessionId
                 "codex" -> metadata.codexSessionId
-                "gemini" -> metadata.geminiSessionId
-                "opencode" -> metadata.opencodeSessionId
-                "grok" -> metadata.grokSessionId
                 "agy" -> metadata.agySessionId
-                "cursor" -> metadata.cursorSessionId
-                "kimi" -> metadata.kimiSessionId
-                "copilot" -> metadata.copilotSessionId
-                "pi" -> metadata.piSessionId
                 "dsh" -> metadata.dshSessionId
                 else -> null
             }
             return flavorSessionId?.trim()?.takeIf { it.isNotEmpty() }
         }
         return metadata.codexSessionId
-            ?: metadata.claudeSessionId
-            ?: metadata.geminiSessionId
-            ?: metadata.opencodeSessionId
-            ?: metadata.grokSessionId
             ?: metadata.agySessionId
-            ?: metadata.cursorSessionId
-            ?: metadata.kimiSessionId
-            ?: metadata.copilotSessionId
             ?: metadata.dshSessionId
     }
 
-    /** `toSessionSummaryMetadata` — list-sized projection of full metadata. */
     fun toSessionSummaryMetadata(metadata: SessionMetadata?): SessionSummaryMetadata? {
         if (metadata == null) return null
         return SessionSummaryMetadata(
@@ -160,13 +110,6 @@ object SummaryPatching {
         )
     }
 
-    /**
-     * `toSessionSummary`: project a full [Session] (SSE full-session payload)
-     * into a list row. `futureScheduledMessageCount`/`nextScheduledAt` are
-     * hub-computed from the message table and NOT derivable from a `Session` —
-     * they project to 0/null; the caller preserves the previous row's values
-     * (`upsertSessionSummary` in the web reference does exactly that).
-     */
     fun toSessionSummary(session: Session): SessionSummary = SessionSummary(
         id = session.id,
         active = session.active,
@@ -198,27 +141,6 @@ object SummaryPatching {
 
     // ------------------------------------------------------- patch rules --
 
-    /**
-     * Apply a [SessionPatch] to a list row — the pure core of the web's
-     * `patchSessionSummary`. Always returns the patched summary; the caller
-     * decides whether to keep the old object via [isRenderIrrelevantPatch]
-     * (the keep-alive suppression) and re-sorts.
-     *
-     * - Flat fields: last-write-wins when present; a present-`null`
-     *   `model`/`modelReasoningEffort`/`effort` clears. (The web's
-     *   `patch.backgroundTaskCount ?? 0` fallback guards a present-`undefined`
-     *   that the strict wire schema cannot produce; absent ⇒ keep.)
-     * - `updatedAt`: max-monotonic — stale versioned-patch replays must not
-     *   move the list clock backward.
-     * - Versioned fields gate against THIS summary's watermarks with `>=`
-     *   (see the class doc for why equality is safe here and only here), then
-     *   recompute the derived fields. `pendingRequests`' fallback `since` is
-     *   the summary's post-patch `updatedAt`, matching the reference.
-     * - `teamState` is a summary no-op (not rendered on the list).
-     * - `activeTurnStartedAt` / `scratchlistUpdatedAt` / `serviceTier` /
-     *   `permissionMode` / `collaborationMode` / `copilotAgentMode` have no
-     *   summary counterpart — ignored, like the reference.
-     */
     fun applySessionSummaryPatch(current: SessionSummary, patch: SessionPatch): SessionSummary {
         var next = current.copy(
             contentRevision = patch.contentRevision?.let { max(current.contentRevision ?: 0, it) } ?: current.contentRevision,
@@ -243,10 +165,6 @@ object SummaryPatching {
             },
         )
 
-        // Gate versioned fields against THIS summary's watermarks — not the
-        // detail cache (global SSE covers every session; requiring detail
-        // would force O(N) list refetches). Compared against `current`, like
-        // the reference (`next` carries the same watermark values anyway).
         patch.todos?.let { todos ->
             if (todos.version >= current.todosUpdatedAt) {
                 next = next.copy(
@@ -276,13 +194,6 @@ object SummaryPatching {
         return next
     }
 
-    /**
-     * `sameSessionSummaryMetadata`: true when the two projections render the
-     * same list row. Deliberately partial, like the reference — `hapiMcpUrl`
-     * is not compared (nothing on the list renders it; a real metadata change
-     * still surfaces through the `metadataVersion` check in
-     * [isRenderIrrelevantPatch]).
-     */
     fun sameSessionSummaryMetadata(
         current: SessionSummaryMetadata?,
         next: SessionSummaryMetadata?,
@@ -305,21 +216,6 @@ object SummaryPatching {
             && current.worktree?.createdAt == next.worktree?.createdAt
     }
 
-    /**
-     * `isRenderIrrelevantPatch`: true when the only difference between the
-     * pre- and post-patch summaries is `activeAt` — the CLI keep-alive
-     * re-broadcasts a full patch ~every 10 s per active session with only
-     * `activeAt` moving, and nothing on the list renders `activeAt`. The
-     * store keeps the previous object (and skips the re-sort) in that case.
-     *
-     * Port notes: `pendingRequests` compares id/kind/tool but NOT `since`
-     * (replicated — `since` only affects hover copy through the same
-     * requests). `pinned`/`globalPinned` are intentionally absent, matching
-     * the reference (patches never carry them; pin flips arrive as full
-     * sessions or REST refetches). Kotlin collapses the TS
-     * `undefined !== null` distinction for `modelReasoningEffort`; the only
-     * effect is suppressing a re-render that stores an equal-rendering value.
-     */
     fun isRenderIrrelevantPatch(current: SessionSummary, next: SessionSummary): Boolean {
         return current.contentRevision == next.contentRevision && current.readState == next.readState &&
             current.active == next.active
@@ -331,9 +227,6 @@ object SummaryPatching {
             && current.modelReasoningEffort == next.modelReasoningEffort
             && current.effort == next.effort
             && current.pendingRequestsCount == next.pendingRequestsCount
-            // Structured SSE patches (#897) can move these without touching
-            // the keep-alive fields above; omit them and a todos/metadata/
-            // agentState patch would be dropped as "activeAt-only" churn.
             && current.todoProgress == next.todoProgress
             && current.pendingRequestKinds == next.pendingRequestKinds
             && current.pendingRequests.size == next.pendingRequests.size
@@ -348,14 +241,6 @@ object SummaryPatching {
             && current.todosUpdatedAt == next.todosUpdatedAt
     }
 
-    /**
-     * `canApplyVersionedSummaryPatch` — the old "detail required" gate.
-     *
-     * The reference keeps it only for unit tests of the pre-watermark rule;
-     * the live summary path gates against the summary's own watermarks
-     * instead ([applySessionSummaryPatch]). `teamState` never blocks: it is
-     * not rendered on the list.
-     */
     @Deprecated(
         "Gate against SessionSummary watermarks (applySessionSummaryPatch); " +
             "kept only to pin the legacy rule, mirroring the web reference."

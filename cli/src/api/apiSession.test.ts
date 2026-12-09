@@ -1083,12 +1083,12 @@ describe('ApiSessionClient runtime heartbeat', () => {
         socket.connected = false
         socket.emitted.length = 0
 
-        client.keepAlive(true, 'remote', { permissionMode: 'bypassPermissions' })
+        client.keepAlive(true, 'remote', { permissionMode: 'yolo' })
         expect(socket.emitted).toEqual([])
 
         socket.triggerConnect()
         expect(socket.emitted.filter((entry) => entry.event === 'session-alive').map((entry) => entry.args[0])).toEqual([
-            { sid: client.sessionId, time: expect.any(Number), thinking: true, mode: 'remote', permissionMode: 'bypassPermissions' }
+            { sid: client.sessionId, time: expect.any(Number), thinking: true, mode: 'remote', permissionMode: 'yolo' }
         ])
         client.close()
     })

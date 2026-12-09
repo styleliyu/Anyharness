@@ -1,7 +1,7 @@
 import { mergeReadState, sanitizeSessionTitle } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import { AgentStateSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
-import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import type { BackgroundTask, CodexCollaborationMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store } from '../store'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
@@ -17,7 +17,7 @@ const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // snapshot. Cap retries so genuine concurrent contention still surfaces to the
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
-type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
+type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode'
 
 export class SessionCache {
     private readonly sessions: Map<string, Session> = new Map()
@@ -292,8 +292,7 @@ export class SessionCache {
             effort: stored.effort,
             serviceTier: stored.serviceTier,
             permissionMode: existing?.permissionMode ?? metadata?.preferredPermissionMode,
-            collaborationMode: existing?.collaborationMode,
-            copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode
+            collaborationMode: existing?.collaborationMode
         }
 
         this.sessions.set(sessionId, session)
@@ -455,7 +454,6 @@ export class SessionCache {
         effort?: string | null
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
-        copilotAgentMode?: CopilotAgentMode
     }): void {
         const t = clampAliveTime(payload.time)
         if (!t) return
@@ -472,7 +470,6 @@ export class SessionCache {
         const previousEffort = session.effort
         const previousServiceTier = session.serviceTier
         const previousCollaborationMode = session.collaborationMode
-        const previousCopilotAgentMode = session.copilotAgentMode
         const pendingThinkingUntil = this.pendingThinkingUntilBySessionId.get(session.id) ?? 0
         const requestedThinking = Boolean(payload.thinking)
         const hubNow = Date.now()
@@ -534,10 +531,6 @@ export class SessionCache {
         if (payload.collaborationMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'collaborationMode', t)) {
             session.collaborationMode = payload.collaborationMode
         }
-        if (payload.copilotAgentMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'copilotAgentMode', t)) {
-            session.copilotAgentMode = payload.copilotAgentMode
-            this.persistPreferredCopilotAgentMode(session, payload.copilotAgentMode)
-        }
 
         const now = Date.now()
         const lastBroadcastAt = this.lastBroadcastAtBySessionId.get(session.id) ?? 0
@@ -547,7 +540,6 @@ export class SessionCache {
             || previousEffort !== session.effort
             || previousServiceTier !== session.serviceTier
             || previousCollaborationMode !== session.collaborationMode
-            || previousCopilotAgentMode !== session.copilotAgentMode
         const turnBoundaryChanged = previousActiveTurnStartedAt !== session.activeTurnStartedAt
         const shouldBroadcast = (!wasActive && session.active)
             || (wasThinking !== session.thinking)
@@ -570,8 +562,7 @@ export class SessionCache {
                     modelReasoningEffort: session.modelReasoningEffort,
                     effort: session.effort,
                     serviceTier: session.serviceTier,
-                    collaborationMode: session.collaborationMode,
-                    copilotAgentMode: session.copilotAgentMode
+                    collaborationMode: session.collaborationMode
                 } satisfies SessionPatch
             })
         }
@@ -929,7 +920,6 @@ export class SessionCache {
             effort?: string | null
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
-            copilotAgentMode?: CopilotAgentMode
             executionMode?: string | null
             sandbox?: boolean
         }
@@ -1008,11 +998,6 @@ export class SessionCache {
         if (config.collaborationMode !== undefined) {
             session.collaborationMode = config.collaborationMode
             this.markRuntimeConfigUpdated(sessionId, 'collaborationMode', appliedAt)
-        }
-        if (config.copilotAgentMode !== undefined) {
-            session.copilotAgentMode = config.copilotAgentMode
-            this.persistPreferredCopilotAgentMode(session, config.copilotAgentMode)
-            this.markRuntimeConfigUpdated(sessionId, 'copilotAgentMode', appliedAt)
         }
         if ((config.executionMode !== undefined || config.sandbox !== undefined) && session.metadata) {
             const nextMeta: Record<string, unknown> = { ...(session.metadata as Record<string, unknown>) }
@@ -1411,18 +1396,6 @@ export class SessionCache {
             delete next.archiveReason
             next.lifecycleStateSince = Date.now()
 
-            let cursorSessionProtocol: 'acp' | 'stream-json' | undefined
-            if (currentMetadata.flavor === 'cursor') {
-                const existing = currentMetadata.cursorSessionProtocol
-                if (existing === 'acp' || existing === 'stream-json') {
-                    cursorSessionProtocol = existing
-                } else if (currentMetadata.cursorSessionId) {
-                    // Pre-#799 default: presence of cursorSessionId without protocol means stream-json.
-                    cursorSessionProtocol = 'stream-json'
-                    next.cursorSessionProtocol = 'stream-json'
-                }
-            }
-
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
                 next,
@@ -1438,7 +1411,7 @@ export class SessionCache {
 
             if (result.result === 'success') {
                 this.refreshSession(sessionId)
-                return cursorSessionProtocol ? { cursorSessionProtocol } : {}
+                return {}
             }
 
             this.refreshSession(sessionId)
@@ -1847,62 +1820,6 @@ export class SessionCache {
         session.metadataVersion = result.version
     }
 
-    private persistPreferredCopilotAgentMode(session: Session, copilotAgentMode: CopilotAgentMode): void {
-        const currentMetadata = session.metadata
-        if (!currentMetadata || currentMetadata.preferredCopilotAgentMode === copilotAgentMode) {
-            return
-        }
-
-        const nextMetadata = { ...currentMetadata, preferredCopilotAgentMode: copilotAgentMode }
-        const result = this.store.sessions.updateSessionMetadata(
-            session.id,
-            nextMetadata,
-            session.metadataVersion,
-            session.namespace,
-            { touchUpdatedAt: false }
-        )
-
-        if (result.result === 'error') {
-            return
-        }
-
-        const parsed = MetadataSchema.safeParse(result.value)
-        if (!parsed.success) {
-            return
-        }
-
-        session.metadata = parsed.data
-        session.metadataVersion = result.version
-    }
-
-    private persistPiSelectedModel(session: Session, piSelected: { provider: string; modelId: string } | null): void {
-        const currentMetadata = session.metadata
-        if (!currentMetadata || currentMetadata.piSelectedModel === piSelected) {
-            return
-        }
-
-        const nextMetadata = { ...currentMetadata, piSelectedModel: piSelected }
-        const result = this.store.sessions.updateSessionMetadata(
-            session.id,
-            nextMetadata,
-            session.metadataVersion,
-            session.namespace,
-            { touchUpdatedAt: false }
-        )
-
-        if (result.result === 'error') {
-            return
-        }
-
-        const parsed = MetadataSchema.safeParse(result.value)
-        if (!parsed.success) {
-            return
-        }
-
-        session.metadata = parsed.data
-        session.metadataVersion = result.version
-    }
-
     private mergeAgentState(oldState: unknown | null, newState: unknown | null): unknown | null {
         if (oldState === null) return newState
         if (newState === null) return oldState
@@ -1928,9 +1845,9 @@ export class SessionCache {
 
     private extractAgentSessionId(
         metadata: NonNullable<Session['metadata']>
-    ): { field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId' | 'dshSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
-        const scoped = (field: 'codexSessionId' | 'claudeSessionId' | 'geminiSessionId' | 'opencodeSessionId' | 'grokSessionId' | 'cursorSessionId' | 'piSessionId' | 'agySessionId' | 'copilotSessionId' | 'dshSessionId', value: string) => {
-            const machineScoped = field === 'piSessionId' || field === 'opencodeSessionId' || field === 'dshSessionId'
+    ): { field: 'codexSessionId' | 'agySessionId' | 'dshSessionId'; value: string; dedupeKey: string; machineId?: string } | null {
+        const scoped = (field: 'codexSessionId' | 'agySessionId' | 'dshSessionId', value: string) => {
+            const machineScoped = field === 'dshSessionId'
             return {
                 field,
                 value,
@@ -1939,14 +1856,7 @@ export class SessionCache {
             }
         }
         if (metadata.codexSessionId) return scoped('codexSessionId', metadata.codexSessionId)
-        if (metadata.claudeSessionId) return scoped('claudeSessionId', metadata.claudeSessionId)
-        if (metadata.geminiSessionId) return scoped('geminiSessionId', metadata.geminiSessionId)
-        if (metadata.opencodeSessionId) return scoped('opencodeSessionId', metadata.opencodeSessionId)
-        if (metadata.grokSessionId) return scoped('grokSessionId', metadata.grokSessionId)
-        if (metadata.cursorSessionId) return scoped('cursorSessionId', metadata.cursorSessionId)
-        if (metadata.piSessionId) return scoped('piSessionId', metadata.piSessionId)
         if (metadata.agySessionId) return scoped('agySessionId', metadata.agySessionId)
-        if (metadata.copilotSessionId) return scoped('copilotSessionId', metadata.copilotSessionId)
         if (metadata.dshSessionId) return scoped('dshSessionId', metadata.dshSessionId)
         return null
     }
@@ -1975,7 +1885,7 @@ export class SessionCache {
 
                 const currentSession = this.sessions.get(sessionId)
                 const candidates: { id: string; session: Session }[] = []
-                const machineScoped = agentId.field === 'piSessionId' || agentId.field === 'opencodeSessionId' || agentId.field === 'dshSessionId'
+                const machineScoped = agentId.field === 'dshSessionId'
                 if (currentSession?.metadata && currentSession.metadata[agentId.field] === agentId.value) {
                     if (!machineScoped || currentSession.metadata.machineId === agentId.machineId) {
                         candidates.push({ id: sessionId, session: currentSession })

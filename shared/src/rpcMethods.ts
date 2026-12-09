@@ -5,7 +5,6 @@ export const RPC_METHODS = {
     QueueSnapshot: 'queue-snapshot',
     Switch: 'switch',
     SetSessionConfig: 'set-session-config',
-    ConfirmPiConfiguration: 'confirm-pi-configuration',
     KillSession: 'killSession',
     HandoffLocal: 'handoff-local',
     SpawnHappySession: 'spawn-happy-session',
@@ -13,11 +12,8 @@ export const RPC_METHODS = {
     StopRunner: 'stop-runner',
     ListMachineDirectory: 'list-directory',
     ResolveProjectDirectory: 'resolve-project-directory',
-    ModelConnectionControl: 'model-connection-control',
-    RefreshPiModelCatalog: 'refresh-pi-model-catalog',
     PathExists: 'path-exists',
     AgentAvailability: 'agent-availability',
-    CursorChatStoreStatus: 'cursor-chat-store-status',
     GitStatus: 'git-status',
     GitDiffNumstat: 'git-diff-numstat',
     GitDiffFile: 'git-diff-file',
@@ -39,35 +35,18 @@ export const RPC_METHODS = {
     ListSlashCommands: 'listSlashCommands',
     ListSkills: 'listSkills',
     ListCodexModels: 'listCodexModels',
-    ListPiModelsForMachine: 'listPiModelsForMachine',
     ListCodexSessions: 'listCodexSessions',
     ArchiveCodexSession: 'archiveCodexSession',
-    ListCursorModels: 'listCursorModels',
-    ListPiModels: 'listPiModels',
-    ListPiSessions: 'listPiSessions',
-    ListOpencodeModels: 'listOpencodeModels',
-    ListOpencodeModelVariants: 'listOpencodeModelVariants',
-    ListOpencodeSessions: 'listOpencodeSessions',
     ListLocalAgentSessions: 'listLocalAgentSessions',
     LoadLocalAgentSessionMessages: 'loadLocalAgentSessionMessages',
-    ListOpencodeModelsForCwd: 'listOpencodeModelsForCwd',
-    ListGrokModelsForCwd: 'listGrokModelsForCwd',
-    ListGrokModels: 'listGrokModels',
-    ListGrokReasoningEffortOptions: 'listGrokReasoningEffortOptions',
-    ListCopilotModelsForCwd: 'listCopilotModelsForCwd',
-    ListCopilotModels: 'listCopilotModels',
-    ListKimiModelsForCwd: 'listKimiModelsForCwd',
-    ListKimiModels: 'listKimiModels',
     ListDshModels: 'listDshModels',
     ListDshModelsForMachine: 'listDshModelsForMachine',
-    ListOpencodeReasoningEffortOptions: 'listOpencodeReasoningEffortOptions',
     ListAgyModels: 'listAgyModels',
-    ListClaudeModels: 'listClaudeModels',
     /** Unified single-source capability catalog query for a session or machine flavor. */
     GetAgentCapabilities: 'getAgentCapabilities',
     /** Controlled `codex login --device-auth` launcher returning only URL + one-time code. */
     StartCodexDeviceAuth: 'startCodexDeviceAuth',
-    /** Deliver one queued message into the active Pi turn (native steer). */
+    /** Deliver one queued message into the active turn (native steer). */
     SteerQueuedMessage: 'steer-queued-message',
     ForkConversation: 'fork-conversation',
     ForkArchivedCodex: 'fork-archived-codex',
@@ -78,14 +57,6 @@ export const RPC_METHODS = {
 
 export const RPC_TARGET_MISSING_ERROR_CODE = 'rpc_target_missing' as const
 
-/**
- * Thrown by a permission handler's handleMissingPendingResponse when a
- * Permission RPC response arrives for a request the CLI no longer has
- * pending (already answered, or canceled on the agent side). Shared so the
- * hub can match on the specific message rather than treating any error on
- * this RPC method as "not found" — see RpcGateway.approvePermission/
- * denyPermission.
- */
 export const PERMISSION_REQUEST_NOT_FOUND_MESSAGE = 'Permission request not found or already resolved' as const
 
 export type RpcMethod = typeof RPC_METHODS[keyof typeof RPC_METHODS]

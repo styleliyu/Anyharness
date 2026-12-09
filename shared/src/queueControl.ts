@@ -1,17 +1,15 @@
 import { z } from 'zod'
-import { HarnessInputConfigurationSchema } from './anyHarness'
 
 const RevisionSchema = z.number().int().nonnegative().safe()
 const IdentitySchema = z.string().min(1)
 
 export const QueueControlActionSchema = z.enum(['stop', 'resume'])
 
-/** DSH selections retain omitted/default/opaque-value states; Pi uses its input snapshot. */
+/** DSH selections retain omitted/default/opaque-value states. */
 export const QueueModeSnapshotSchema = z.object({
     executionId: z.string().uuid().optional(),
     model: z.string().nullable().optional(),
-    effort: z.string().nullable().optional(),
-    pi: HarnessInputConfigurationSchema.optional()
+    effort: z.string().nullable().optional()
 }).strict()
 export type QueueModeSnapshot = z.infer<typeof QueueModeSnapshotSchema>
 

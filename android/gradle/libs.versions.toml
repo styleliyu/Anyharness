@@ -32,16 +32,11 @@ highlights = "1.0.0"
 coil = "2.7.0"
 # Notification action workers (WorkManager).
 workManager = "2.10.1"
-# Per-app locales (B-M5a): AppCompatDelegate.setApplicationLocales back to
-# API 26 (appcompat 1.7.1, 2025-06, on Google Maven).
-appcompat = "1.7.1"
 
 [libraries]
 # AndroidX
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
-# Per-app locales (B-M5a): AppCompatActivity + AppCompatDelegate locale APIs.
-androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }

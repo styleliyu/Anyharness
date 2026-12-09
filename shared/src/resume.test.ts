@@ -28,7 +28,7 @@ describe('resume schemas', () => {
     it('accepts a resumable session summary', () => {
         const parsed = ResumableSessionSchema.safeParse({
             sessionId: 'hapi-session-1',
-            flavor: 'claude',
+            flavor: 'dsh',
             directory: '/tmp/project',
             active: false,
             thinking: false,

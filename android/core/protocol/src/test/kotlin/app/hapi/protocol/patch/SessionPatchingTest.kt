@@ -18,12 +18,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Port of the pure-function cases from `web/src/hooks/useSSE.test.ts`
- * (`isNewerVersionedPatch`, `isRenderIrrelevantSessionPatch`,
- * `applySessionDetailPatch`) plus the `SessionPatches.parse` strictness
- * contract from `docs/api/client-contract/sse.md`.
- */
 class SessionPatchingTest {
 
     private fun makeSession(
@@ -37,7 +31,6 @@ class SessionPatchingTest {
         agentState: AgentState? = null,
         todos: List<TodoItem>? = null,
         model: String? = "gpt-5",
-        copilotAgentMode: String? = "interactive",
     ): Session = Session(
         id = "session-1",
         namespace = "default",
@@ -57,12 +50,9 @@ class SessionPatchingTest {
         teamStateUpdatedAt = teamStateUpdatedAt,
         model = model,
         permissionMode = "default",
-        copilotAgentMode = copilotAgentMode,
     )
 
     private fun metadata(name: String) = SessionMetadata(path = "/tmp", host = "host-1", name = name)
-
-    // --- isNewerVersionedPatch (useSSE.test.ts, PR #897 review) ---
 
     @Test
     fun `accepts a strictly newer patch`() {
@@ -84,9 +74,8 @@ class SessionPatchingTest {
         assertTrue(isNewerVersionedPatch(1, 0))
     }
 
-    // --- version gates in applySessionDetailPatch ---
-
-    @Test fun `Codex proposal id decodes and is withdrawn without stale SSE resurrection`() {
+    @Test
+    fun `Codex proposal id decodes and is withdrawn without stale SSE resurrection`() {
         val state = HapiJson.decodeFromString<AgentState>("""{"codexPlanProposalId":"plan-1","requests":{}}""")
         assertEquals("plan-1", state.codexPlanProposalId)
         assertTrue(state.requests!!.isEmpty())
@@ -174,8 +163,6 @@ class SessionPatchingTest {
         )
         assertEquals(todos, next.todos)
         assertEquals(1, next.todosUpdatedAt)
-
-        // Same version again: duplicate replay must keep prior identity.
         assertNull(applySessionDetailPatch(next, SessionPatch(todos = VersionedValue(1, emptyList()))))
     }
 
@@ -189,8 +176,6 @@ class SessionPatchingTest {
         assertNull(next.teamState)
         assertEquals(11, next.teamStateUpdatedAt)
     }
-
-    // --- updatedAt monotonicity ---
 
     @Test
     fun `stale updatedAt alone never rewinds the clock and reports no change`() {
@@ -215,15 +200,13 @@ class SessionPatchingTest {
         assertEquals(2_000, next.updatedAt)
     }
 
-    // --- flat fields are unconditional (no version involved) ---
-
     @Test
     fun `flat model change applies regardless of versions`() {
         val session = makeSession(model = "gpt-5")
         val next = assertNotNull(
-            applySessionDetailPatch(session, SessionPatch(model = OptionalField.Present("opus")))
+            applySessionDetailPatch(session, SessionPatch(model = OptionalField.Present("gpt-5.4")))
         )
-        assertEquals("opus", next.model)
+        assertEquals("gpt-5.4", next.model)
     }
 
     @Test
@@ -241,34 +224,6 @@ class SessionPatchingTest {
         val next = assertNotNull(applySessionDetailPatch(session, SessionPatch(thinking = true)))
         assertEquals("gpt-5", next.model)
     }
-
-    // --- applySessionDetailPatch (useSSE.test.ts, Copilot keep-alive) ---
-
-    @Test
-    fun `applies a copilotAgentMode keep-alive change to the detail session`() {
-        val session = makeSession()
-        val next = assertNotNull(
-            applySessionDetailPatch(
-                session,
-                SessionPatch(active = true, thinking = false, activeAt = 11_000, copilotAgentMode = "plan")
-            )
-        )
-        assertEquals("plan", next.copilotAgentMode)
-        assertEquals(11_000, next.activeAt)
-    }
-
-    @Test
-    fun `returns null for a keep-alive that only repeats the current copilot mode`() {
-        val session = makeSession()
-        assertNull(
-            applySessionDetailPatch(
-                session,
-                SessionPatch(active = true, thinking = false, activeAt = 11_000, copilotAgentMode = "interactive")
-            )
-        )
-    }
-
-    // --- mixed patch: versioned gates are per-field ---
 
     @Test
     fun `mixed patch applies flat and newer-versioned fields while rejecting stale ones`() {
@@ -293,16 +248,13 @@ class SessionPatchingTest {
         assertEquals(9_000, next.updatedAt)
         assertEquals(metadata("newer"), next.metadata)
         assertEquals(6, next.metadataVersion)
-        // Stale agentState rejected: value and version untouched.
         assertEquals(session.agentState, next.agentState)
         assertEquals(5, next.agentStateVersion)
     }
 
-    // --- isRenderIrrelevantSessionPatch (useSSE.test.ts) ---
-
     @Test
     fun `treats a sub-minute activeAt keep-alive as irrelevant`() {
-        val session = makeSession(activeAt = 1_000, model = "opus")
+        val session = makeSession(activeAt = 1_000, model = "gpt-5")
         assertTrue(
             isRenderIrrelevantSessionPatch(
                 session,
@@ -310,7 +262,7 @@ class SessionPatchingTest {
                     active = true,
                     thinking = false,
                     activeAt = 11_000,
-                    model = OptionalField.Present("opus"),
+                    model = OptionalField.Present("gpt-5"),
                     effort = OptionalField.Present(null),
                     permissionMode = "default",
                     serviceTier = OptionalField.Present(null),
@@ -321,7 +273,7 @@ class SessionPatchingTest {
 
     @Test
     fun `treats an activeAt move of at least one minute as render-relevant`() {
-        val session = makeSession(activeAt = 1_000, model = "opus")
+        val session = makeSession(activeAt = 1_000, model = "gpt-5")
         assertFalse(
             isRenderIrrelevantSessionPatch(
                 session,
@@ -329,7 +281,7 @@ class SessionPatchingTest {
                     active = true,
                     thinking = false,
                     activeAt = 1_000 + 60_000,
-                    model = OptionalField.Present("opus"),
+                    model = OptionalField.Present("gpt-5"),
                     effort = OptionalField.Present(null),
                     permissionMode = "default",
                     serviceTier = OptionalField.Present(null),
@@ -362,8 +314,6 @@ class SessionPatchingTest {
     fun `treats an empty patch as irrelevant`() {
         assertTrue(isRenderIrrelevantSessionPatch(makeSession(), SessionPatch()))
     }
-
-    // --- SessionPatches.parse: strictness + tri-state decoding ---
 
     @Test
     fun `parse rejects unknown keys - a full Session payload is not a patch`() {
@@ -431,7 +381,6 @@ class SessionPatchingTest {
 
     @Test
     fun `parse rejects malformed wrapped values`() {
-        // metadata.value without required path/host must fail like zod does.
         assertNull(
             SessionPatches.parse(
                 HapiJson.parseToJsonElement("""{"metadata":{"version":7,"value":{"name":"x"}}}""")
@@ -443,16 +392,7 @@ class SessionPatchingTest {
     }
 
     @Test
-    fun `parse normalizes legacy copilot fleet mode`() {
-        val patch = assertNotNull(
-            SessionPatches.parse(HapiJson.parseToJsonElement("""{"copilotAgentMode":"fleet"}"""))
-        )
-        assertEquals("interactive", patch.copilotAgentMode)
-    }
-
-    @Test
     fun `parsed keep-alive drives the full pipeline end to end`() {
-        // The canonical ~10s CLI keep-alive shape: only activeAt moves.
         val session = makeSession(activeAt = 1_000)
         val keepAlive = assertNotNull(
             SessionPatches.parse(HapiJson.parseToJsonElement("""{"active":true,"thinking":false,"activeAt":11000}"""))

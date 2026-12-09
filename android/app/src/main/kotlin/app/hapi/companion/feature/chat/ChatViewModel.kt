@@ -1163,12 +1163,6 @@ class ChatViewModel(
             meta?.agySessionId,
             meta?.codexSessionId,
             meta?.dshSessionId,
-            meta?.claudeSessionId,
-            meta?.geminiSessionId,
-            meta?.opencodeSessionId,
-            meta?.cursorSessionId,
-            meta?.copilotSessionId,
-            meta?.piSessionId,
             summary?.metadata?.agentSessionId,
         ).firstOrNull { it.isNotBlank() }
         val subtitle = listOfNotNull(flavor?.let(Flavors::label), machineLabel, worktree)

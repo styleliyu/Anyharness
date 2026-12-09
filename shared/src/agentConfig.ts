@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BUILTIN_CONNECTOR_MANIFESTS } from './connectorContract'
 import { AGENT_FLAVORS, type AgentFlavor, type PermissionMode } from './modes'
 
 export const AgentConfigFieldIdSchema = z.enum([
@@ -39,7 +40,10 @@ export const AgentConfigDescriptorSchema = z.object({
 export type AgentConfigDescriptor = z.infer<typeof AgentConfigDescriptorSchema>
 
 const MODEL: AgentConfigFieldDescriptor = {
-    id: 'model', section: 'model', kind: 'select', optionSource: 'static', availability: 'both'
+    id: 'model', section: 'model', kind: 'select', optionSource: 'machine', availability: 'both'
+}
+const EFFORT: AgentConfigFieldDescriptor = {
+    id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both'
 }
 const PERMISSION: AgentConfigFieldDescriptor = {
     id: 'permission', section: 'permission', kind: 'select', optionSource: 'static', availability: 'both'
@@ -52,44 +56,27 @@ const MANAGED_PERMISSION: AgentConfigFieldDescriptor = {
     unavailableReason: 'Managed by agent'
 }
 
-function fields(...fields: AgentConfigFieldDescriptor[]): AgentConfigFieldDescriptor[] {
-    return fields
+const MANIFEST_BY_ID = new Map(BUILTIN_CONNECTOR_MANIFESTS.map((m) => [m.id, m]))
+
+function buildDescriptorFields(flavor: AgentFlavor): AgentConfigFieldDescriptor[] {
+    const manifest = MANIFEST_BY_ID.get(flavor)
+    const permissionField = manifest?.capabilities.remoteApproval ? PERMISSION : MANAGED_PERMISSION
+    if (flavor === 'codex') {
+        return [
+            MODEL,
+            EFFORT,
+            permissionField,
+            { id: 'serviceTier', section: 'settings', kind: 'select', optionSource: 'model', availability: 'both' },
+            { id: 'collaborationMode', section: 'settings', kind: 'select', optionSource: 'static', availability: 'both' }
+        ]
+    }
+    return [MODEL, EFFORT, permissionField]
 }
 
 const BUILTIN_DESCRIPTORS: Record<AgentFlavor, AgentConfigFieldDescriptor[]> = {
-    agy: fields(
-        { ...MODEL, optionSource: 'machine' },
-        { id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both' },
-        PERMISSION
-    ),
-    claude: fields(MODEL, { id: 'effort', section: 'effort', kind: 'select', optionSource: 'static', availability: 'both' }, PERMISSION),
-    codex: fields(
-        { ...MODEL, optionSource: 'machine' },
-        { id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both' },
-        PERMISSION,
-        { id: 'serviceTier', section: 'settings', kind: 'select', optionSource: 'model', availability: 'both' },
-        { id: 'collaborationMode', section: 'settings', kind: 'select', optionSource: 'static', availability: 'both' }
-    ),
-    dsh: fields(MANAGED_PERMISSION),
-    copilot: fields({ ...MODEL, optionSource: 'directory' }, PERMISSION),
-    cursor: fields({ id: 'model', section: 'model', kind: 'dependent-select', optionSource: 'machine', availability: 'both' }, PERMISSION),
-    gemini: fields(MODEL, PERMISSION),
-    grok: fields(
-        { ...MODEL, optionSource: 'directory' },
-        { id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both' },
-        PERMISSION
-    ),
-    kimi: fields({ ...MODEL, optionSource: 'directory' }, PERMISSION),
-    opencode: fields(
-        { ...MODEL, optionSource: 'directory' },
-        { id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both' },
-        PERMISSION
-    ),
-    pi: fields(
-        { id: 'model', section: 'model', kind: 'grouped-select', optionSource: 'machine', availability: 'both' },
-        { id: 'effort', section: 'effort', kind: 'select', optionSource: 'static', availability: 'both' },
-        MANAGED_PERMISSION
-    )
+    agy: buildDescriptorFields('agy'),
+    codex: buildDescriptorFields('codex'),
+    dsh: buildDescriptorFields('dsh'),
 }
 
 export function getAgentConfigDescriptor(flavor: AgentFlavor): AgentConfigDescriptor {
@@ -102,20 +89,11 @@ export function getBuiltinAgentConfigDescriptors(): AgentConfigDescriptor[] {
 
 export function resolveHapiYoloPermissionMode(flavor: AgentFlavor): PermissionMode | null {
     switch (flavor) {
-        case 'claude':
-        case 'grok':
-            return 'bypassPermissions'
         case 'agy':
             return 'always-proceed'
         case 'codex':
-        case 'copilot':
-        case 'cursor':
-        case 'gemini':
-        case 'kimi':
-        case 'opencode':
             return 'yolo'
         case 'dsh':
-        case 'pi':
-            return null
+            return 'auto'
     }
 }

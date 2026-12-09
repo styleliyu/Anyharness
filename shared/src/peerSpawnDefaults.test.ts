@@ -8,57 +8,40 @@ import {
 } from './peerSpawnDefaults'
 
 describe('resolvePermissionModeForFlavor', () => {
-    it('maps stock yolo to bypassPermissions for claude', () => {
-        expect(resolvePermissionModeForFlavor('yolo', 'claude')).toBe('bypassPermissions')
-    })
-
     it('keeps yolo for codex', () => {
         expect(resolvePermissionModeForFlavor('yolo', 'codex')).toBe('yolo')
     })
 
-    it('keeps explicit bypassPermissions for claude', () => {
-        expect(resolvePermissionModeForFlavor('bypassPermissions', 'claude')).toBe('bypassPermissions')
+    it('maps yolo to always-proceed for agy and auto for dsh', () => {
+        expect(resolvePermissionModeForFlavor('yolo', 'agy')).toBe('always-proceed')
+        expect(resolvePermissionModeForFlavor('yolo', 'dsh')).toBe('auto')
     })
 
-    it('remaps resolved Claude bypassPermissions to codex yolo', () => {
-        expect(resolvePermissionModeForFlavor('bypassPermissions', 'codex')).toBe('yolo')
+    it('maps auto-approval equivalents back onto codex yolo', () => {
+        expect(resolvePermissionModeForFlavor('always-proceed', 'codex')).toBe('yolo')
+        expect(resolvePermissionModeForFlavor('auto', 'codex')).toBe('yolo')
     })
 
-    it('remaps resolved Claude bypassPermissions to cursor yolo', () => {
-        expect(resolvePermissionModeForFlavor('bypassPermissions', 'cursor')).toBe('yolo')
-    })
-
-    it('remaps Kimi safe-yolo onto Codex yolo (launchable auto-approval)', () => {
-        expect(resolvePermissionModeForFlavor('safe-yolo', 'codex')).toBe('yolo')
-    })
-
-    it('falls back to AGY request-review instead of Claude default', () => {
+    it('falls back to AGY request-review for unsupported default', () => {
         expect(resolvePermissionModeForFlavor('default', 'agy')).toBe('request-review')
     })
 })
 
 describe('mergePeerSpawnDefaults', () => {
     it('returns stock when hub settings are unset', () => {
-        expect(mergePeerSpawnDefaults(null)).toEqual({
-            ...STOCK_PEER_SPAWN_DEFAULTS,
-            permissionMode: 'bypassPermissions'
-        })
-        expect(mergePeerSpawnDefaults(undefined)).toEqual({
-            ...STOCK_PEER_SPAWN_DEFAULTS,
-            permissionMode: 'bypassPermissions'
-        })
+        expect(mergePeerSpawnDefaults(null)).toEqual(STOCK_PEER_SPAWN_DEFAULTS)
+        expect(mergePeerSpawnDefaults(undefined)).toEqual(STOCK_PEER_SPAWN_DEFAULTS)
     })
 
     it('merges partial hub overrides', () => {
         expect(mergePeerSpawnDefaults({
-            agent: 'cursor',
-            models: { cursor: 'auto' }
+            agent: 'dsh',
+            models: { dsh: 'deepseek-reasoner' }
         })).toEqual({
-            agent: 'cursor',
-            permissionMode: 'yolo',
+            agent: 'dsh',
+            permissionMode: 'auto',
             models: {
-                claude: 'sonnet',
-                cursor: 'auto'
+                dsh: 'deepseek-reasoner'
             }
         })
     })
@@ -68,7 +51,7 @@ describe('resolvePeerSpawnConfig', () => {
     it('prefers explicit args over hub settings over stock', () => {
         expect(resolvePeerSpawnConfig(
             { agent: 'codex', permissionMode: 'read-only', model: 'gpt-5' },
-            { agent: 'cursor', permissionMode: 'auto', models: { cursor: 'composer-2.5' } }
+            { agent: 'dsh', permissionMode: 'auto', models: { dsh: 'deepseek' } }
         )).toEqual({
             agent: 'codex',
             permissionMode: 'read-only',
@@ -78,38 +61,17 @@ describe('resolvePeerSpawnConfig', () => {
 
     it('falls back to hub model for resolved agent', () => {
         expect(resolvePeerSpawnConfig(
-            { agent: 'claude' },
-            { models: { claude: 'opus' } }
+            { agent: 'agy' },
+            { models: { agy: 'gemini-3.7-flash-high' } }
         )).toEqual({
-            agent: 'claude',
-            permissionMode: 'bypassPermissions',
-            model: 'opus'
+            agent: 'agy',
+            permissionMode: 'always-proceed',
+            model: 'gemini-3.7-flash-high'
         })
     })
 
     it('uses stock defaults when hub settings are unavailable', () => {
         expect(resolvePeerSpawnConfig({})).toEqual({
-            agent: 'claude',
-            permissionMode: 'bypassPermissions',
-            model: 'sonnet'
-        })
-    })
-
-    it('re-maps stock yolo permission when agent override differs from hub default agent', () => {
-        expect(resolvePeerSpawnConfig(
-            { agent: 'cursor' },
-            { agent: 'claude', permissionMode: 'yolo' }
-        )).toEqual({
-            agent: 'cursor',
-            permissionMode: 'yolo'
-        })
-    })
-
-    it('preserves auto-approval when hub returns resolved Claude bypassPermissions and agent overrides to codex', () => {
-        expect(resolvePeerSpawnConfig(
-            { agent: 'codex' },
-            mergePeerSpawnDefaults(null)
-        )).toEqual({
             agent: 'codex',
             permissionMode: 'yolo'
         })
@@ -117,20 +79,22 @@ describe('resolvePeerSpawnConfig', () => {
 
     it('forwards explicit effort', () => {
         expect(resolvePeerSpawnConfig({ effort: 'high' })).toEqual({
-            agent: 'claude',
-            permissionMode: 'bypassPermissions',
-            model: 'sonnet',
+            agent: 'codex',
+            permissionMode: 'yolo',
             effort: 'high'
         })
     })
 })
 
 describe('PeerSpawnDefaultsSchema', () => {
-    it('rejects retired gemini as a spawn default agent', () => {
+    it('rejects retired flavors as spawn default agents', () => {
+        expect(PeerSpawnDefaultsSchema.safeParse({ agent: 'claude' }).success).toBe(false)
         expect(PeerSpawnDefaultsSchema.safeParse({ agent: 'gemini' }).success).toBe(false)
     })
 
-    it('accepts creatable agents', () => {
+    it('accepts active agents', () => {
+        expect(PeerSpawnDefaultsSchema.safeParse({ agent: 'agy' }).success).toBe(true)
         expect(PeerSpawnDefaultsSchema.safeParse({ agent: 'codex' }).success).toBe(true)
+        expect(PeerSpawnDefaultsSchema.safeParse({ agent: 'dsh' }).success).toBe(true)
     })
 })

@@ -6,6 +6,10 @@ import * as codexExecutable from '@/codex/utils/codexExecutable'
 import { executableCandidates, getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { getAgentAvailability } from './agentAvailability'
 
+function platformExecutableName(name: string): string {
+    return process.platform === 'win32' ? `${name}.EXE` : name
+}
+
 async function makeExecutable(directory: string, name: string): Promise<string> {
     const path = join(directory, name)
     await writeFile(path, '#!/bin/sh\nexit 0\n')
@@ -16,21 +20,21 @@ async function makeExecutable(directory: string, name: string): Promise<string> 
 describe('agent executable resolution', () => {
     it('uses desktop-selected executables for non-DSH agents', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-desktop-agent-'))
-        const executable = await makeExecutable(directory, process.platform === 'win32' ? 'custom-kimi.exe' : 'custom-kimi')
-        expect(getAgentLaunchCommand('kimi', { HAPI_KIMI_PATH: executable })).toBe(executable)
-        expect(getAgentAvailability('kimi', { HAPI_KIMI_PATH: executable, PATH: '' })).toEqual({ agent: 'kimi', available: true })
-        expect(getAgentAvailability('kimi', { HAPI_KIMI_PATH: join(directory, 'missing'), PATH: '' })).toEqual({ agent: 'kimi', available: false, reason: 'not_found' })
+        const executable = await makeExecutable(directory, process.platform === 'win32' ? 'custom-agy.exe' : 'custom-agy')
+        expect(getAgentLaunchCommand('agy', { HAPI_AGY_PATH: executable })).toBe(executable)
+        expect(getAgentAvailability('agy', { HAPI_AGY_PATH: executable, PATH: '' })).toEqual({ agent: 'agy', available: true })
+        expect(getAgentAvailability('agy', { HAPI_AGY_PATH: join(directory, 'missing'), PATH: '' })).toEqual({ agent: 'agy', available: false, reason: 'not_found' })
     })
     it('resolves commands from PATH and absolute environment overrides', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
-        const copilot = await makeExecutable(directory, 'copilot-custom')
+        const dshCustom = await makeExecutable(directory, platformExecutableName('dsh-custom'))
 
-        expect(resolveExecutable('copilot-custom', { pathValue: directory })).toBe(copilot)
-        expect(getAgentLaunchCommand('copilot', { COPILOT_CLI_PATH: copilot })).toBe(copilot)
-        expect(getAgentAvailability('copilot', {
-            COPILOT_CLI_PATH: copilot,
+        expect(resolveExecutable('dsh-custom', { pathValue: directory })).toBe(dshCustom)
+        expect(getAgentLaunchCommand('dsh', { HAPI_DSH_ACP_COMMAND: dshCustom })).toBe(dshCustom)
+        expect(getAgentAvailability('dsh', {
+            HAPI_DSH_ACP_COMMAND: dshCustom,
             PATH: directory,
-        })).toEqual({ agent: 'copilot', available: true })
+        })).toEqual({ agent: 'dsh', available: true })
     })
 
     it('uses PATHEXT when resolving Windows commands', () => {
@@ -47,13 +51,13 @@ describe('agent executable resolution', () => {
     })
 
     it('reports missing executables without invoking them', () => {
-        expect(getAgentAvailability('grok', { PATH: '' })).toEqual({
-            agent: 'grok',
+        expect(getAgentAvailability('agy', { PATH: '' })).toEqual({
+            agent: 'agy',
             available: false,
             reason: 'not_found',
         })
-        expect(getAgentAvailability('claude', { PATH: '' })).toEqual({
-            agent: 'claude',
+        expect(getAgentAvailability('dsh', { PATH: '' })).toEqual({
+            agent: 'dsh',
             available: false,
             reason: 'not_found',
         })
@@ -69,7 +73,7 @@ describe('agent executable resolution', () => {
 
     it('uses the configured Codex app-server executable for availability', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
-        const codex = await makeExecutable(directory, 'codex-app-server')
+        const codex = await makeExecutable(directory, platformExecutableName('codex-app-server'))
 
         expect(getAgentAvailability('codex', {
             PATH: '',
@@ -79,7 +83,7 @@ describe('agent executable resolution', () => {
 
     it('checks the terminal Codex executable independently of the runner override', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
-        const codex = await makeExecutable(directory, 'codex')
+        const codex = await makeExecutable(directory, platformExecutableName('codex'))
         const resolveSpy = vi.spyOn(codexExecutable, 'resolveCodexCommand')
         try {
             resolveSpy.mockReturnValue({ command: codex, args: [] })
@@ -98,8 +102,8 @@ describe('agent executable resolution', () => {
 
     it('rejects malformed or missing DSH static configuration', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
-        await makeExecutable(directory, 'dsh')
-        await makeExecutable(directory, 'dsh-acp-demo')
+        await makeExecutable(directory, platformExecutableName('dsh'))
+        await makeExecutable(directory, platformExecutableName('dsh-acp-demo'))
         expect(getAgentAvailability('dsh', {
             PATH: directory,
             HAPI_DSH_ACP_ARGS_JSON: 'not json',
@@ -122,7 +126,7 @@ describe('agent executable resolution', () => {
         })).toEqual({ agent: 'dsh', available: true })
     })
 
-    it('accepts a macOS Codex app executable when the CLI is absent', async () => {
+    it.skipIf(process.platform === 'win32')('accepts a macOS Codex app executable when the CLI is absent', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
         const appCommand = join(directory, 'Codex.app', 'Contents', 'Resources', 'codex')
         await mkdir(join(directory, 'Codex.app', 'Contents', 'Resources'), { recursive: true })

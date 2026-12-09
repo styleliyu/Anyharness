@@ -5,16 +5,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.hapi.companion.R
 import app.hapi.companion.di.AppGraph
-import app.hapi.companion.di.localizedForAppLanguage
 import app.hapi.data.push.PushActionOutcome
 
-/**
- * Delivers a notification Allow/Deny through the authed client
- * (`POST /sessions/:id/permissions/:rid/approve|deny`, empty `{}` body).
- * Constructed by `HapiWorkerFactory` with the process [AppGraph]; the actual
- * hub resolution (active hub first, others on session-miss) lives in
- * `PushActionRunner` (`:core:data`).
- */
 class PermissionActionWorker(
     context: Context,
     params: WorkerParameters,
@@ -30,13 +22,12 @@ class PermissionActionWorker(
         val channelId = inputData.getString(KEY_CHANNEL_ID) ?: return Result.failure()
         val title = inputData.getString(KEY_TITLE).orEmpty()
 
-        appGraph.awaitReady() // the persisted hub roster must be loaded first
+        appGraph.awaitReady()
 
         val runner = appGraph.pushActionRunner(hubUrl)
         val outcome = if (approve) runner.approve(sessionId, requestId) else runner.deny(sessionId, requestId)
 
-        // In-app language (B-M5a): result strings resolve from the worker context.
-        val context = applicationContext.localizedForAppLanguage(appGraph.appLanguage.value)
+        val context = applicationContext
         return when (outcome) {
             is PushActionOutcome.Success -> {
                 PushNotifications.cancel(applicationContext, tag)
@@ -78,7 +69,7 @@ class PermissionActionWorker(
         autoExpire: Boolean,
     ) {
         PushNotifications.showActionResult(
-            applicationContext.localizedForAppLanguage(appGraph.appLanguage.value),
+            applicationContext,
             tag, sessionId, channelId, title, text, autoExpire,
         )
     }

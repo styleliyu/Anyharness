@@ -1,9 +1,43 @@
 import { z } from 'zod'
 import type { CodexCollaborationMode, PermissionMode } from './modes'
-import type { CopilotAgentMode } from './copilotModes'
-import type { SessionEndReason } from './schemas'
+import {
+    CodexCollaborationModeSchema,
+    PermissionModeSchema,
+    SessionEndReasonSchema,
+    type SessionEndReason
+} from './schemas'
 import { QueueModeSnapshotSchema } from './queueControl'
 export { SessionEndReasonSchema, type SessionEndReason } from './schemas'
+
+export const SessionAlivePayloadSchema = z.object({
+    sid: z.string().min(1),
+    runtimeId: z.string().min(1).optional(),
+    time: z.number().finite().nonnegative(),
+    thinking: z.boolean().optional(),
+    mode: z.enum(['local', 'remote']).optional(),
+    permissionMode: PermissionModeSchema.optional(),
+    model: z.string().nullable().optional(),
+    modelReasoningEffort: z.string().nullable().optional(),
+    effort: z.string().nullable().optional(),
+    serviceTier: z.string().nullable().optional(),
+    collaborationMode: CodexCollaborationModeSchema.optional()
+})
+export type SessionAlivePayload = z.infer<typeof SessionAlivePayloadSchema>
+
+export const SessionEndPayloadSchema = z.object({
+    sid: z.string().min(1),
+    runtimeId: z.string().min(1).optional(),
+    time: z.number().finite().nonnegative(),
+    reason: SessionEndReasonSchema.optional()
+})
+export type SessionEndPayload = z.infer<typeof SessionEndPayloadSchema>
+
+export const MachineAlivePayloadSchema = z.object({
+    machineId: z.string().min(1),
+    time: z.number().finite().nonnegative(),
+    health: z.unknown().optional()
+})
+export type MachineAlivePayload = z.infer<typeof MachineAlivePayloadSchema>
 
 export type SocketErrorReason = 'namespace-missing' | 'access-denied' | 'not-found'
 
@@ -255,11 +289,8 @@ export interface ServerToClientEvents {
 }
 
 export interface ClientToServerEvents {
-    'model-auth-state': (data: import('./anyHarness').HarnessAuthState & { machineId: string }) => void
     // createdAt: optional client-provided timestamp (epoch ms) for the entry's
-    // own origin time (e.g. a Claude transcript entry's timestamp). Currently
-    // only honored by the hub for agent messages (no localId) — see
-    // messages.ts addMessage. Absent -> hub falls back to Date.now().
+    // own origin time. Currently only honored by the hub for agent messages (no localId).
     message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number; replace?: boolean }) => void
     'session-alive': (data: {
         sid: string
@@ -273,7 +304,6 @@ export interface ClientToServerEvents {
         effort?: string | null
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
-        copilotAgentMode?: CopilotAgentMode
     }) => void
   /** CLI agent finished session/load (or equivalent) and can accept prompts. */
     'session-ready': (data: { sid: string; time: number }) => void

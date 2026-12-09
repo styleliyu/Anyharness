@@ -80,9 +80,7 @@ object Mentions {
      * Flavors whose agents accept `@` file mentions (v0.8.0: unlocked for `agy`,
      * `dsh`, `claude`, `codex`, `copilot`, `cursor`, `opencode`, `pi`, etc.).
      */
-    val FILE_MENTION_FLAVORS = setOf(
-        "agy", "claude", "codex", "copilot", "cursor", "dsh", "gemini", "grok", "kimi", "opencode", "pi",
-    )
+    val FILE_MENTION_FLAVORS = setOf("agy", "codex", "dsh")
 
     fun supportsFileMentions(flavor: String?): Boolean =
         !flavor.isNullOrBlank() && flavor in FILE_MENTION_FLAVORS

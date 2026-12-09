@@ -1,28 +1,20 @@
 import { describe, expect, it } from 'bun:test';
 import { MetadataSchema } from './schemas';
 
-describe('MetadataSchema cursorSessionProtocol', () => {
+describe('MetadataSchema', () => {
     const base = {
         path: '/tmp',
         host: 'test'
     };
 
-    it('accepts acp and stream-json protocol values', () => {
-        expect(MetadataSchema.safeParse({ ...base, cursorSessionProtocol: 'acp' }).success).toBe(true);
-        expect(MetadataSchema.safeParse({ ...base, cursorSessionProtocol: 'stream-json' }).success).toBe(true);
-    });
-
-    it('rejects unknown protocol values', () => {
-        expect(MetadataSchema.safeParse({ ...base, cursorSessionProtocol: 'websocket' }).success).toBe(false);
-    });
-
-    it('persists Pi native history entry ids', () => {
+    it('accepts active flavor session ids', () => {
         const result = MetadataSchema.safeParse({
             ...base,
-            conversationHistoryEntryIds: { 'local-user-id': 'pi-entry-id' },
+            codexSessionId: 'codex-1',
+            agySessionId: 'agy-1',
+            dshSessionId: 'dsh-1',
         });
         expect(result.success).toBe(true);
-        expect(result.data?.conversationHistoryEntryIds).toEqual({ 'local-user-id': 'pi-entry-id' });
     });
 
     it('accepts the Hub-owned automatic title attempt marker', () => {

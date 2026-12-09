@@ -210,22 +210,3 @@ private fun ThemeChoiceDialogDarkPreview() {
     }
 }
 
-@Preview(name = "Language choice dialog", showBackground = true)
-@Composable
-private fun LanguageChoiceDialogPreview() {
-    HapiTheme(darkTheme = false, dynamicColor = false) {
-        ChoiceDialog(
-            title = "App language",
-            options = listOf(
-                ChoiceOption(value = AppLanguage.SYSTEM, label = "Follow system"),
-                ChoiceOption(value = AppLanguage.ENGLISH, label = "English"),
-                ChoiceOption(value = AppLanguage.SIMPLIFIED_CHINESE, label = "简体中文"),
-                ChoiceOption(value = AppLanguage.RUSSIAN, label = "Русский"),
-            ),
-            selected = AppLanguage.ENGLISH,
-            onSelect = {},
-            onDismiss = {},
-            dismissLabel = "Cancel",
-        )
-    }
-}

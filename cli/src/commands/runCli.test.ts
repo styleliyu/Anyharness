@@ -33,7 +33,7 @@ describe('CLI entrypoint', () => {
         vi.spyOn(console, 'log').mockImplementation(() => {})
         vi.spyOn(console, 'error').mockImplementation(() => {})
         resolveCommandMock.mockImplementation((args: string[]) => ({
-            command: { name: args[0], requiresRuntimeAssets: args[0] !== 'pi', run: runMock },
+            command: { name: args[0], requiresRuntimeAssets: args[0] !== 'dsh', run: runMock },
             context: { args, subcommand: args[0], commandArgs: args.slice(1) }
         }))
     })
@@ -54,7 +54,7 @@ describe('CLI entrypoint', () => {
         await runCli()
 
         const output = vi.mocked(console.log).mock.calls.flat().join('\n')
-        expect(output).toContain(arg === '-v' || arg === '--version' ? 'hapi version:' : 'HAPI - Coding agents')
+        expect(output).toContain(arg === '-v' || arg === '--version' ? 'hapi version:' : 'AnyHarness CLI - Coding agents')
         expect(output).not.toContain('Claude Code Options')
         expect(resolveCommandMock).not.toHaveBeenCalled()
         expect(selectAgentMock).not.toHaveBeenCalled()
@@ -62,14 +62,14 @@ describe('CLI entrypoint', () => {
         expect(runMock).not.toHaveBeenCalled()
     })
 
-    it.each(['claude', 'codex', 'pi'] as const)('dispatches a selected %s exactly like an explicit command', async (agent) => {
+    it.each(['agy', 'codex', 'dsh'] as const)('dispatches a selected %s exactly like an explicit command', async (agent) => {
         getCliArgsMock.mockReturnValue([])
         selectAgentMock.mockResolvedValue({ type: 'selected', agent })
         await runCli()
 
         expect(runMock).toHaveBeenCalledWith({ args: [agent], subcommand: agent, commandArgs: [] })
         expect(selectAgentMock).toHaveBeenCalledOnce()
-        if (agent === 'pi') expect(ensureRuntimeAssetsMock).not.toHaveBeenCalled()
+        if (agent === 'dsh') expect(ensureRuntimeAssetsMock).not.toHaveBeenCalled()
         else expect(ensureRuntimeAssetsMock).toHaveBeenCalledOnce()
     })
 

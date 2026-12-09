@@ -14,7 +14,6 @@ import app.hapi.data.api.ApiError
 import app.hapi.data.store.MachineListStore
 import app.hapi.protocol.catalog.AgentFlavor
 import app.hapi.protocol.catalog.CodexCollaborationMode
-import app.hapi.protocol.catalog.CopilotAgentMode
 import app.hapi.protocol.catalog.Flavors
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
@@ -78,8 +77,6 @@ class NewSessionStrings(
     val runnerUpgradeRequired: String = "Upgrade and restart this machine's HAPI runner before creating sessions.",
     val noAvailableAgents: String = "No supported Agents are installed on this machine.",
     val selectedAgentUnavailable: String = "The selected Agent is not available on this machine.",
-    /** Appended to the grok `Auto` option label as `Auto (<value>)` when gated. */
-    val grokAutoUnavailable: String = "unavailable",
 )
 
 /** Which permission control the current flavor renders (web `PermissionField`). */
@@ -136,13 +133,9 @@ data class NewSessionUiState(
     /** Codex reasoning-effort options; null hides the field. */
     val reasoningEffortOptions: List<OptionItem>?,
     val permission: PermissionUi,
-    /** Grok create-form gate: `true` renders the Auto-unavailable hint (web `PermissionField`). */
-    val grokAutoUnavailable: Boolean,
     val showCollaborationMode: Boolean,
     val collaborationModeOptions: List<OptionItem>,
     val showFastMode: Boolean,
-    val showCopilotAgentMode: Boolean,
-    val copilotAgentModeOptions: List<OptionItem>,
     val worktreeNameError: String?,
     val isSpawning: Boolean,
     val spawnError: String?,
@@ -183,8 +176,6 @@ class NewSessionViewModel(
     private val prefsData = MutableStateFlow(NewSessionPrefsData())
     private val codexModels = MutableStateFlow<CodexModelsUi>(CodexModelsUi.Hidden)
     private val agentAvailability = MutableStateFlow<AgentAvailabilityUi>(AgentAvailabilityUi.Loading)
-    /** Grok Auto gate: `null` = unknown/loading (never disables), `false` = unsupported. */
-    private val grokAutoSupport = MutableStateFlow<Boolean?>(null)
     private val suggestions = MutableStateFlow<List<String>>(emptyList())
     private val pathExistence = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     private val outsideWorkspaceRoots = MutableStateFlow<Set<String>>(emptySet())
@@ -208,11 +199,8 @@ class NewSessionViewModel(
     private var codexJob: Job? = null
     private var availabilityJob: Job? = null
     private var defaultDirectoryJob: Job? = null
-    private var grokAutoJob: Job? = null
     private var codexFetchedForMachine: String? = null
 
-    /** `(machineId, cwd)` already probed — a failed probe never retries (web `retry: false`). */
-    private var grokAutoProbedFor: Pair<String, String>? = null
     private var suppressSuggestions = false
     private var spawnInFlight = false
     private var directoryRequestVersion = 0L
@@ -300,8 +288,8 @@ class NewSessionViewModel(
     val uiState: StateFlow<NewSessionUiState> = combine(
         form,
         machineStore.machines,
-        combine(codexModels, agentAvailability, grokAutoSupport) { codex, availability, grokAuto ->
-            CatalogState(codex, availability, grokAuto)
+        combine(codexModels, agentAvailability) { codex, availability ->
+            CatalogState(codex, availability)
         },
         combine(suggestions, pathExistence, prefsData, outsideWorkspaceRoots, directoryLookupError) {
                 s, exists, stored, outside, lookupError ->
@@ -319,7 +307,7 @@ class NewSessionViewModel(
         initialValue = buildUiState(
             form.value,
             machineStore.machines.value,
-            CatalogState(codexModels.value, agentAvailability.value, grokAutoSupport.value),
+            CatalogState(codexModels.value, agentAvailability.value),
             DirectoryData(emptyList(), emptyMap(), prefsData.value, emptySet(), null),
             SpawnFlags(isSpawning = false, spawnError = null, confirmed = false, machinesSettled = false),
         ),
@@ -335,7 +323,6 @@ class NewSessionViewModel(
     private data class CatalogState(
         val codex: CodexModelsUi,
         val availability: AgentAvailabilityUi,
-        val grokAutoSupported: Boolean?,
     )
 
     private data class DirectoryData(
@@ -357,7 +344,6 @@ class NewSessionViewModel(
     fun setDirectory(value: String) {
         suppressSuggestions = false
         confirmCreateDirectory.value = false
-        clearGrokAutoSupport()
         form.update { it.copy(directory = value) }
         if (form.value.agent == "dsh") refreshCodexModelsIfNeeded()
         scheduleDirectoryWork()
@@ -397,12 +383,10 @@ class NewSessionViewModel(
                 permissionMode = "default",
                 serviceTier = "standard",
                 collaborationMode = "default",
-                copilotAgentMode = "interactive",
             )
         }
         applyPreferredLaunchSettings(form.value.machineId, agent)
         refreshCodexModelsIfNeeded()
-        refreshGrokAutoSupportIfNeeded()
     }
 
     fun setModel(model: String) {
@@ -431,8 +415,6 @@ class NewSessionViewModel(
     fun setServiceTier(tier: String) = form.update { it.copy(serviceTier = tier) }
 
     fun setCollaborationMode(mode: String) = form.update { it.copy(collaborationMode = mode) }
-
-    fun setCopilotAgentMode(mode: String) = form.update { it.copy(copilotAgentMode = mode) }
 
     fun retryCodexModels() {
         codexFetchedForMachine = null
@@ -531,7 +513,6 @@ class NewSessionViewModel(
         suppressSuggestions = true
         confirmCreateDirectory.value = false
         suggestions.value = emptyList()
-        clearGrokAutoSupport()
         form.update { it.copy(directory = path) }
         scheduleDirectoryWork()
     }
@@ -597,7 +578,6 @@ class NewSessionViewModel(
         suggestions.value = emptyList()
         cachedListing = null
         confirmCreateDirectory.value = false
-        clearGrokAutoSupport()
         // The seeded recent path is a pick, not typing — no dropdown.
         suppressSuggestions = true
         form.update { current ->
@@ -693,10 +673,8 @@ class NewSessionViewModel(
                     // `shouldEnableGrokModelDiscovery`): unknown cwd → back to
                     // unknown capability, existing cwd → probe once.
                     if (result.exists[trimmed] == true) {
-                        refreshGrokAutoSupportIfNeeded()
-                    } else {
-                        clearGrokAutoSupport()
-                    }
+                                    } else {
+                                    }
                 }
             }
         }
@@ -790,54 +768,6 @@ class NewSessionViewModel(
         }
     }
 
-    /**
-     * Grok Auto-mode capability probe (web `useGrokModelsForCwd` +
-     * `shouldEnableGrokModelDiscovery`): fires only for the grok agent with a
-     * machine selected and a directory that exists. `null` (unknown) or `true`
-     * never disables; a literal `false` gates the option and resets an `auto`
-     * selection back to `default` (web `NewSession` reset effect).
-     */
-    private fun refreshGrokAutoSupportIfNeeded() {
-        val current = form.value
-        if (current.agent != "grok") return
-        val machineId = current.machineId ?: return
-        val cwd = current.trimmedDirectory
-        if (cwd.isEmpty()) return
-        if (pathExistence.value[cwd] != true) return
-        val target = machineId to cwd
-        if (grokAutoProbedFor == target) return
-        grokAutoProbedFor = target
-        grokAutoJob?.cancel()
-        grokAutoJob = scope.launch {
-            val supported = try {
-                val response = gateway.grokModels(machineId, cwd)
-                if (response.success) response.autoPermissionModeSupported else null
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                null
-            }
-            if (form.value.machineId != machineId) return@launch
-            grokAutoSupport.value = supported
-            if (supported == false) {
-                form.update { formValue ->
-                    if (formValue.agent == "grok" && formValue.permissionMode == "auto") {
-                        formValue.copy(permissionMode = "default")
-                    } else {
-                        formValue
-                    }
-                }
-            }
-        }
-    }
-
-    /** Back to unknown capability — new cwd/machine, or the cwd stopped existing. */
-    private fun clearGrokAutoSupport() {
-        grokAutoJob?.cancel()
-        grokAutoProbedFor = null
-        grokAutoSupport.value = null
-    }
-
     private fun reconcileCodexSelections(current: NewSessionForm): NewSessionForm {
         val loaded = codexModels.value as? CodexModelsUi.Loaded ?: return current
         var next = current
@@ -929,7 +859,6 @@ class NewSessionViewModel(
         }
 
         val modelOptions: List<OptionItem>? = when {
-            agent == "claude" -> NewSessionCatalogs.CLAUDE_MODELS
             agent in listOf("codex", "dsh") && codex is CodexModelsUi.Loaded -> {
                 listOf(OptionItem("auto", "Default")) + codex.models.map { OptionItem(it.id, it.displayName) }
             }
@@ -950,18 +879,14 @@ class NewSessionViewModel(
             null
         }
 
-        // Grok Auto gate (web PermissionField): only a literal false disables —
-        // null (not probed/omitted/failed) keeps the option fully available.
-        val grokAutoUnavailable = agent == "grok" && catalogs.grokAutoSupported == false
         val permission: PermissionUi = when {
-            agent == "pi" || agent == "dsh" -> PermissionUi.Managed
+            agent == "dsh" -> PermissionUi.Managed
             usesNativePermissionSelect(agent) -> PermissionUi.NativeSelect(
                 PermissionModes.forFlavor(agent).map { mode ->
-                    val unavailable = grokAutoUnavailable && mode == PermissionMode.Auto
                     OptionItem(
                         value = mode.wireId,
-                        label = mode.label + if (unavailable) " (${strings.grokAutoUnavailable})" else "",
-                        enabled = !unavailable,
+                        label = mode.label,
+                        enabled = true,
                     )
                 },
             )
@@ -996,15 +921,12 @@ class NewSessionViewModel(
             modelOptions = modelOptions,
             modelsLoading = agent == "codex" && codex is CodexModelsUi.Loading,
             modelsError = (codex as? CodexModelsUi.Failed)?.message?.let { strings.modelsFailedDetail.format(it) },
-            effortOptions = if (agent == "claude") NewSessionCatalogs.CLAUDE_EFFORTS else null,
+            effortOptions = null,
             reasoningEffortOptions = reasoningEffortOptions,
             permission = permission,
-            grokAutoUnavailable = grokAutoUnavailable,
             showCollaborationMode = agent == "codex",
             collaborationModeOptions = CodexCollaborationMode.entries.map { OptionItem(it.wireId, it.label) },
             showFastMode = showFastMode,
-            showCopilotAgentMode = agent == "copilot",
-            copilotAgentModeOptions = CopilotAgentMode.entries.map { OptionItem(it.wireId, it.label) },
             worktreeNameError = nameError,
             isSpawning = flags.isSpawning,
             spawnError = flags.spawnError,
@@ -1028,9 +950,8 @@ class NewSessionViewModel(
 
         /** `resolveHapiYoloPermissionMode` (`shared/src/agentConfig.ts`). */
         fun hapiYoloNativeMode(flavor: String?): PermissionMode? = when (flavor) {
-            "claude", "grok" -> PermissionMode.BypassPermissions
             "agy" -> PermissionMode.AlwaysProceed
-            "codex", "copilot", "cursor", "gemini", "kimi", "opencode" -> PermissionMode.Yolo
+            "codex" -> PermissionMode.Yolo
             else -> null
         }
 

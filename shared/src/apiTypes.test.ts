@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import {
-    ClearOpencodeSessionCallbackRequestSchema,
-    ClearOpencodeSessionResponseSchema,
     ListCodexSessionsRpcResponseSchema,
-    ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
     SendMessageRequestSchema
 } from './apiTypes'
@@ -35,57 +32,6 @@ describe('ListCodexSessionsRpcResponseSchema', () => {
             const first = parsed.sessions[0]
             expect(first && 'messages' in first ? first.messages : undefined).toHaveLength(1)
         }
-    })
-})
-
-describe('ListPiSessionsRpcResponseSchema', () => {
-    it('preserves stable Pi entry and local ids', () => {
-        const parsed = ListPiSessionsRpcResponseSchema.parse({
-            success: true,
-            sessions: [{
-                id: 'pi-session-id',
-                title: 'Pi Session',
-                file: '/home/user/.pi/agent/sessions/session.jsonl',
-                modifiedAt: 1_000,
-                messageCount: 1,
-                activeEntryIds: ['entry-1'],
-                messages: [{
-                    localId: 'pi:pi-session-id:entry-1:user',
-                    entryId: 'entry-1',
-                    parentEntryId: null,
-                    createdAt: 900,
-                    content: {
-                        role: 'user',
-                        content: { type: 'text', text: 'hello' },
-                        meta: { sentFrom: 'cli' }
-                    }
-                }]
-            }]
-        })
-
-        expect(parsed.success).toBe(true)
-        if (parsed.success) {
-            const first = parsed.sessions[0]
-            expect(first && 'messages' in first ? first.messages[0]?.entryId : undefined).toBe('entry-1')
-        }
-    })
-})
-
-describe('ClearOpencodeSessionResponseSchema', () => {
-    it('requires the new HAPI session identity', () => {
-        expect(ClearOpencodeSessionResponseSchema.parse({ ok: true, sessionId: 'fresh-session' })).toEqual({
-            ok: true,
-            sessionId: 'fresh-session'
-        })
-    })
-})
-
-describe('ClearOpencodeSessionCallbackRequestSchema', () => {
-    it('requires the reservation identity', () => {
-        expect(ClearOpencodeSessionCallbackRequestSchema.parse({ replacementSessionId: 'fresh-session' })).toEqual({
-            replacementSessionId: 'fresh-session'
-        })
-        expect(ClearOpencodeSessionCallbackRequestSchema.safeParse({}).success).toBe(false)
     })
 })
 

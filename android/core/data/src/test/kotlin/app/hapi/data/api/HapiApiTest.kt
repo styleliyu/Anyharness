@@ -394,57 +394,6 @@ class HapiApiTest {
         assertEquals("rpc_target_missing", error.code)
     }
 
-    @Test
-    fun `machine grok models pass cwd and keep auto support nullable`() {
-        server.enqueue(
-            ok(
-                """{"success":true,"availableModels":[{"modelId":"grok-4","name":"Grok 4"}],"currentModelId":"grok-4","autoPermissionModeSupported":false}"""
-            )
-        )
-
-        val response = runBlocking { session.api.getMachineGrokModelsForCwd("m1", "/home/dev/proj") }
-        val request = server.takeRequest()
-        assertEquals("GET", request.method)
-        assertEquals("/api/machines/m1/grok-models", request.path!!.substringBefore('?'))
-        assertEquals("/home/dev/proj", request.requestUrl!!.queryParameter("cwd"))
-        assertTrue(response.success)
-        assertEquals(false, response.autoPermissionModeSupported)
-        assertEquals("grok-4", response.availableModels!!.single().modelId)
-        assertEquals("Grok 4", response.availableModels!!.single().name)
-        assertEquals("grok-4", response.currentModelId)
-
-        // Field omitted (runner never reported it): null — must never read as false.
-        server.enqueue(ok("""{"success":true,"availableModels":[]}"""))
-        val omitted = runBlocking { session.api.getMachineGrokModelsForCwd("m1", "/cwd") }
-        assertNull(omitted.autoPermissionModeSupported)
-    }
-
-    @Test
-    fun `unregister device is a DELETE with a json body`() {
-        server.enqueue(ok("""{"ok":true}"""))
-
-        runBlocking { session.api.unregisterDevice("fcm-token") }
-
-        val request = server.takeRequest()
-        assertEquals("DELETE", request.method)
-        assertEquals("/api/devices/register", request.path)
-        assertEquals("fcm-token", Json.parseToJsonElement(request.body.readUtf8()).jsonObject.getValue("token").jsonPrimitive.content)
-    }
-
-    @Test
-    fun `register device sends the persisted encryption key along with the install id`() {
-        server.enqueue(ok("""{"ok":true}"""))
-        val key = java.util.Base64.getEncoder().encodeToString(ByteArray(32))
-        runBlocking { session.api.registerDevice(token = "FCM:MixedCase", deviceId = "install", pushKey = key) }
-        val request = server.takeRequest()
-        assertEquals("POST", request.method)
-        assertEquals("/api/devices/register", request.path)
-        val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
-        assertEquals("FCM:MixedCase", body.getValue("token").jsonPrimitive.content)
-        assertEquals("phone", body.getValue("platform").jsonPrimitive.content)
-        assertEquals("install", body.getValue("deviceId").jsonPrimitive.content)
-        assertEquals(key, body.getValue("pushKey").jsonPrimitive.content)
-    }
 
     // --------------------------------------------------- health & binaries --
 

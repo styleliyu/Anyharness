@@ -73,10 +73,6 @@ export function getAgentAvailability(
     env: LaunchEnvironment = process.env,
     context: LaunchContext = 'runner',
 ): AgentAvailabilityEntry {
-    if (agent === 'gemini') {
-        return { agent, available: false, reason: 'not_found' }
-    }
-
     let spec: AgentLaunchSpec
     try {
         spec = resolveLaunchSpec(agent, env, context)
@@ -84,12 +80,10 @@ export function getAgentAvailability(
             return { agent, available: false, reason: 'invalid_configuration' }
         }
     } catch {
-        // Claude's resolver throws when the default command is simply absent;
-        // that is an installation miss, not malformed static configuration.
         return {
             agent,
             available: false,
-            reason: agent === 'claude' ? 'not_found' : 'invalid_configuration',
+            reason: 'invalid_configuration',
         }
     }
 

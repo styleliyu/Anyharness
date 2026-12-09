@@ -221,20 +221,9 @@ describe('bootstrapExistingSession', () => {
 
         session.metadata = {
             ...existingMetadata,
-            claudeSessionId: 'claude-thread-1',
             codexSessionId: 'codex-thread-1',
-            geminiSessionId: 'gemini-thread-1',
-            opencodeSessionId: 'opencode-thread-1',
-            grokSessionId: 'grok-thread-1',
-            cursorSessionId: 'cursor-thread-1',
-            cursorSessionProtocol: 'acp',
-            piSessionId: 'pi-thread-1',
+            agySessionId: 'agy-thread-1',
             dshSessionId: 'dsh-thread-1',
-            piResumeAttempt: {
-                state: 'resuming',
-                machineId: 'machine-1',
-                startedAt: 123,
-            },
             ptyResumeAttempt: {
                 state: 'quarantined',
                 machineId: 'machine-1',
@@ -247,7 +236,6 @@ describe('bootstrapExistingSession', () => {
             tools: ['read_file'],
             slashCommands: ['/compact'],
             conversationHistoryPoints: { 'local-user-1': true },
-            conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
             capabilities: {
                 terminal: true,
                 conversationHistory: { forkCurrent: true }
@@ -269,20 +257,9 @@ describe('bootstrapExistingSession', () => {
         })
 
         expect(result.metadata).toEqual(expect.objectContaining({
-            claudeSessionId: 'claude-thread-1',
             codexSessionId: 'codex-thread-1',
-            geminiSessionId: 'gemini-thread-1',
-            opencodeSessionId: 'opencode-thread-1',
-            grokSessionId: 'grok-thread-1',
-            cursorSessionId: 'cursor-thread-1',
-            cursorSessionProtocol: 'acp',
-            piSessionId: 'pi-thread-1',
+            agySessionId: 'agy-thread-1',
             dshSessionId: 'dsh-thread-1',
-            piResumeAttempt: {
-                state: 'resuming',
-                machineId: 'machine-1',
-                startedAt: 123,
-            },
             ptyResumeAttempt: {
                 state: 'quarantined',
                 machineId: 'machine-1',
@@ -295,7 +272,6 @@ describe('bootstrapExistingSession', () => {
             tools: ['read_file'],
             slashCommands: ['/compact'],
             conversationHistoryPoints: { 'local-user-1': true },
-            conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
             capabilities: {
                 terminal: true,
                 conversationHistory: { forkCurrent: true }
@@ -305,15 +281,15 @@ describe('bootstrapExistingSession', () => {
         const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
         expect(updateHandler(session.metadata)).toEqual(expect.objectContaining({
             codexSessionId: 'codex-thread-1',
-            grokSessionId: 'grok-thread-1',
-            conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' }
+            agySessionId: 'agy-thread-1',
+            dshSessionId: 'dsh-thread-1',
         }))
         expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(
             'hapi-session-1',
             expect.objectContaining({
                 codexSessionId: 'codex-thread-1',
-                grokSessionId: 'grok-thread-1',
-                conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' }
+                agySessionId: 'agy-thread-1',
+                dshSessionId: 'dsh-thread-1',
             })
         )
     })
@@ -642,7 +618,7 @@ describe('buildMachineMetadata runner-only capabilities', () => {
     it('advertises capabilities and supervisedRestart only for asRunner', () => {
         process.env.HAPI_RUNNER_SUPERVISED = '1'
         const metadata = buildMachineMetadata({ asRunner: true, startedCliMtimeMs: 42 })
-        expect(metadata.capabilities).toEqual(expect.arrayContaining(['cursor-chat-store-status', 'stop-runner', 'workspace-file-access']))
+        expect(metadata.capabilities).toEqual(expect.arrayContaining(['agent-availability', 'stop-runner', 'workspace-file-access']))
         expect(metadata.startedCliMtimeMs).toBe(42)
         expect(metadata.installedCliMtimeMs).toBe(1_700_000_000_000)
         expect(metadata.supervisedRestart).toBe(true)

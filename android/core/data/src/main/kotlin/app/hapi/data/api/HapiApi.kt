@@ -24,7 +24,6 @@ import app.hapi.protocol.wire.DenyPermissionRequest
 import app.hapi.protocol.wire.FileReadResponse
 import app.hapi.protocol.wire.FileSearchResponse
 import app.hapi.protocol.wire.GitCommandResponse
-import app.hapi.protocol.wire.GrokModelsResponse
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.HubHealthResponse
 import app.hapi.protocol.wire.ListDirectoryResponse
@@ -36,7 +35,6 @@ import app.hapi.protocol.wire.MachinesResponse
 import app.hapi.protocol.wire.MessagesResponse
 import app.hapi.protocol.wire.QueuedStateRequest
 import app.hapi.protocol.wire.QueuedStateResponse
-import app.hapi.protocol.wire.RegisterDeviceRequest
 import app.hapi.protocol.wire.RenameMachineRequest
 import app.hapi.protocol.wire.RenameSessionRequest
 import app.hapi.protocol.wire.ReopenSessionResponse
@@ -54,7 +52,6 @@ import app.hapi.protocol.wire.SpawnResponse
 import app.hapi.protocol.wire.SpawnSessionRequest
 import app.hapi.protocol.wire.SqliteStorageUsageResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
-import app.hapi.protocol.wire.UnregisterDeviceRequest
 import app.hapi.protocol.wire.UpdateSessionSummaryRequest
 import app.hapi.protocol.wire.UploadFileRequest
 import app.hapi.protocol.wire.UploadFileResponse
@@ -619,19 +616,6 @@ class HapiApi internal constructor(
     suspend fun getMachineCodexModels(machineId: String): CodexModelsResponse =
         request("GET", url("api", "machines", machineId, "codex-models").build())
 
-    /**
-     * `GET /api/machines/:id/grok-models?cwd=` — directory-scoped Grok probe
-     * (RPC-wrapped). Consumed for `autoPermissionModeSupported` (create-form
-     * Auto gate, web ref: `useGrokModelsForCwd`); the cwd must exist.
-     */
-    suspend fun getMachineGrokModelsForCwd(machineId: String, cwd: String): GrokModelsResponse =
-        request(
-            "GET",
-            url("api", "machines", machineId, "grok-models")
-                .apply { addQueryParameter("cwd", cwd) }
-                .build(),
-        )
-
     // --------------------------------------------------------- git & files --
     // RAW-stdout contract (`docs/api/client-contract/rest.md` "Git & files"):
     // the hub relays git output verbatim inside `GitCommandResponse.stdout`;
@@ -896,26 +880,6 @@ class HapiApi internal constructor(
             if (stepIndex != null) addQueryParameter("stepIndex", stepIndex.toString())
         }
         return request("GET", target.build())
-    }
-
-    // ------------------------------------------------------------- devices --
-
-    /** `POST /api/devices/register` (upsert) — FCM contract (`native-companion-contract.md`). */
-    suspend fun registerDevice(token: String, deviceId: String, pushKey: String, platform: String = "phone") {
-        request<Unit>(
-            "POST",
-            url("api", "devices", "register").build(),
-            RegisterDeviceRequest(token = token, platform = platform, deviceId = deviceId, pushKey = pushKey).toJsonBody(),
-        )
-    }
-
-    /** `DELETE /api/devices/register` — call on unpair while the JWT is still valid. */
-    suspend fun unregisterDevice(token: String) {
-        request<Unit>(
-            "DELETE",
-            url("api", "devices", "register").build(),
-            UnregisterDeviceRequest(token).toJsonBody(),
-        )
     }
 
     private companion object {

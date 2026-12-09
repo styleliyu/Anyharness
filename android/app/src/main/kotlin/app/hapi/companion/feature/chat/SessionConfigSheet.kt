@@ -39,7 +39,6 @@ import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.catalog.CatalogOption
-import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModeTone
 import app.hapi.protocol.catalog.PermissionModes
@@ -379,7 +378,6 @@ internal fun SessionConfigSheetContent(
 
 /** Normalize active model so AGY composite slugs (`gemini-4-neon-high`) match base catalog items (`gemini-4-neon`) (B10). */
 private fun normalizedCurrentModel(config: SessionConfigUi): String? {
-    if (config.flavor == "claude") return ModelCatalog.normalizeClaudeModel(config.model)
     val raw = config.model?.trim() ?: return null
     if (raw.isEmpty() || raw.equals("default", ignoreCase = true)) return null
     val options = config.modelOptions.orEmpty()
@@ -394,7 +392,6 @@ private fun normalizedCurrentModel(config: SessionConfigUi): String? {
 }
 
 private fun normalizedCurrentEffort(config: SessionConfigUi): String? {
-    if (config.flavor == "claude") return ModelCatalog.normalizeClaudeEffort(config.effort)
     if (!config.effort.isNullOrBlank()) return config.effort
     if (config.flavor == "agy") {
         val (_, embeddedEffort) = ModelLabelFormatter.splitAgyCompositeModel(config.model)
@@ -467,16 +464,16 @@ private fun SessionConfigSheetPreview() {
         Surface {
             SessionConfigSheetContent(
                 config = SessionConfigUi(
-                    flavor = "claude",
+                    flavor = "dsh",
                     active = true,
                     controlledByUser = false,
-                    permissionMode = "acceptEdits",
-                    permissionModes = PermissionModes.forFlavor("claude"),
-                    model = "opus",
-                    modelOptions = ModelCatalog.claudeModelOptions("opus"),
+                    permissionMode = "auto",
+                    permissionModes = PermissionModes.forFlavor("dsh"),
+                    model = "deepseek-reasoner",
+                    modelOptions = listOf(CatalogOption("deepseek-reasoner", "DeepSeek Reasoner")),
                     modelOptionsLoading = false,
                     effort = "high",
-                    effortOptions = ModelCatalog.claudeEffortOptions("high"),
+                    effortOptions = listOf(CatalogOption("high", "高")),
                 ),
                 onSetPermissionMode = {},
                 onSetModel = {},

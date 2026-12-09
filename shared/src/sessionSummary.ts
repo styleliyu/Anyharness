@@ -186,16 +186,8 @@ export function computeTodoProgress(todos: TodoItem[] | undefined): SessionSumma
 }
 
 const AGENT_SESSION_ID_FIELD_BY_FLAVOR: Partial<Record<AgentFlavor, keyof Metadata>> = {
-    claude: 'claudeSessionId',
     codex: 'codexSessionId',
-    gemini: 'geminiSessionId',
-    opencode: 'opencodeSessionId',
-    grok: 'grokSessionId',
     agy: 'agySessionId',
-    cursor: 'cursorSessionId',
-    kimi: 'kimiSessionId',
-    copilot: 'copilotSessionId',
-    pi: 'piSessionId',
     dsh: 'dshSessionId'
 }
 
@@ -210,16 +202,8 @@ function getSummaryAgentSessionId(metadata: Metadata): string | undefined {
             : undefined
     }
 
-    // Legacy fallback only applies when the stored flavor is missing or unknown.
     return metadata.codexSessionId
-        ?? metadata.claudeSessionId
-        ?? metadata.geminiSessionId
-        ?? metadata.opencodeSessionId
-        ?? metadata.grokSessionId
         ?? metadata.agySessionId
-        ?? metadata.cursorSessionId
-        ?? metadata.kimiSessionId
-        ?? metadata.copilotSessionId
         ?? metadata.dshSessionId
         ?? undefined
 }

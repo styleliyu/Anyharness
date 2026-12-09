@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.hapi.companion.R
-import app.hapi.companion.di.localizedForAppLanguage
 import app.hapi.companion.di.AppGraph
 import app.hapi.companion.di.DataStoreChatDrafts
 import app.hapi.companion.di.chatDraftsDataStore
@@ -20,7 +19,7 @@ class QueueControlWorker(context: Context, params: WorkerParameters, private val
         val request = runCatching { HapiJson.decodeFromString(QueueControlRequest.serializer(), body) }.getOrNull() ?: return Result.failure()
         graph.awaitReady()
         if (hub !in graph.hubRegistry.state.value.hubs) return Result.failure()
-        val strings = applicationContext.localizedForAppLanguage(graph.appLanguage.value)
+        val strings = applicationContext
         val drafts = DataStoreChatDrafts(applicationContext.chatDraftsDataStore, hub)
         drafts.saveState(session, "queue-control", body)
         val tag = "queue:$hub:$session"

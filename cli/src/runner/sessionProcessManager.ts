@@ -129,17 +129,11 @@ export function releaseRecoveredSpawnDedupe(
 
 const AGENT_COMMANDS: Record<string, string> = {
   codex: 'codex',
-  cursor: 'cursor',
-  grok: 'grok',
-  kimi: 'kimi',
-  copilot: 'copilot',
-  opencode: 'opencode',
   dsh: 'dsh',
-  pi: 'pi',
   agy: 'agy',
 };
 
-const EFFORT_AGENTS = new Set(['claude', 'grok', 'pi', 'agy', 'dsh']);
+const EFFORT_AGENTS = new Set(['agy', 'dsh']);
 const HUB_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function buildCliArgs(
@@ -147,23 +141,15 @@ export function buildCliArgs(
   options: SpawnSessionOptions,
   yolo?: boolean
 ): string[] {
-  if (agent === 'gemini') {
-    throw new Error('Gemini CLI is no longer supported and cannot be launched (Google sunset the consumer Gemini CLI on 2026-06-18).');
-  }
-  const agentCommand = AGENT_COMMANDS[agent] ?? 'claude';
+  const agentCommand = AGENT_COMMANDS[agent] ?? 'codex';
   const args = [agentCommand];
 
   if (options.resumeSessionId) {
     if (agent === 'codex') {
       args.push('resume', options.resumeSessionId);
-    } else if (agent === 'pi') {
-      args.push('--session-id', options.resumeSessionId);
     } else {
       args.push('--resume', options.resumeSessionId);
     }
-  }
-  if (options.forkSession && agentCommand === 'claude') {
-    args.push('--fork-session');
   }
 
   const startingMode = options.startingMode || 'remote';
@@ -180,29 +166,20 @@ export function buildCliArgs(
 
   if (options.model) args.push('--model', options.model);
   if (options.effort && EFFORT_AGENTS.has(agent)) args.push('--effort', options.effort);
-  if (options.modelReasoningEffort && (agent === 'codex' || agent === 'opencode')) {
+  if (options.modelReasoningEffort && agent === 'codex') {
     args.push('--model-reasoning-effort', options.modelReasoningEffort);
   }
   if (options.serviceTier && agent === 'codex') args.push('--service-tier', options.serviceTier);
   if (options.collaborationMode && options.collaborationMode !== 'default' && agent === 'codex') {
     args.push('--collaboration-mode', options.collaborationMode);
   }
-  if (options.copilotAgentMode && options.copilotAgentMode !== 'interactive' && agent === 'copilot') {
-    args.push('--copilot-agent-mode', options.copilotAgentMode);
-  }
 
-  if (agent !== 'pi' && agent !== 'dsh') {
+  if (agent !== 'dsh') {
     if (options.permissionMode && (PERMISSION_MODES as readonly string[]).includes(options.permissionMode)) {
       args.push('--permission-mode', options.permissionMode);
     } else if (yolo) {
       args.push('--yolo');
     }
-  }
-
-  if (agent === 'cursor' && options.sessionType === 'worktree' && !isLinkedGitWorktree(options.directory)) {
-    args.push('--cursor-worktree');
-    const name = options.worktreeName?.trim();
-    if (name) args.push(name);
   }
 
   return args;
@@ -497,15 +474,11 @@ export class SessionProcessManager {
     let extraEnv: Record<string, string> = {};
     let copiedCodexConfigPath: string | null = null;
 
-    if (options.token) {
-      if (options.agent === 'codex') {
-        const codexHomeDir = await fs.mkdtemp(join(os.tmpdir(), 'hapi-codex-'));
-        copiedCodexConfigPath = await copyCodexConfigFile(resolveCodexHome(), codexHomeDir);
-        await fs.writeFile(join(codexHomeDir, 'auth.json'), options.token);
-        extraEnv = { CODEX_HOME: codexHomeDir };
-      } else if (options.agent === 'claude' || !options.agent) {
-        extraEnv = { CLAUDE_CODE_OAUTH_TOKEN: options.token };
-      }
+    if (options.token && (options.agent === 'codex' || !options.agent)) {
+      const codexHomeDir = await fs.mkdtemp(join(os.tmpdir(), 'hapi-codex-'));
+      copiedCodexConfigPath = await copyCodexConfigFile(resolveCodexHome(), codexHomeDir);
+      await fs.writeFile(join(codexHomeDir, 'auth.json'), options.token);
+      extraEnv = { CODEX_HOME: codexHomeDir };
     }
 
     if (worktreeInfo) {
@@ -519,7 +492,6 @@ export class SessionProcessManager {
       };
     }
 
-    if (options.managedTask) extraEnv.HAPI_MANAGED_TASK_JSON = JSON.stringify(options.managedTask);
     return { extraEnv, copiedCodexConfigPath };
   }
 
@@ -527,7 +499,7 @@ export class SessionProcessManager {
     logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
 
     const { directory } = options;
-    const agent = options.agent ?? 'claude';
+    const agent = options.agent ?? 'codex';
     const availability = getAgentAvailability(agent);
     if (!availability.available) {
       const errorMessage = agentUnavailableMessage(availability);
@@ -815,12 +787,9 @@ export class SessionProcessManager {
       });
       this.pidToErrorAwaiter.set(pid, (errorMessage) => {
         clearTimeout(timeout);
-        const exit = params.getObservedExit();
         resolve({
           type: 'error',
           errorMessage,
-          ...(options.managedTask && (exit.code !== null || exit.signal !== null)
-            ? { childExited: true as const } : {}),
         });
       });
     });

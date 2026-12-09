@@ -1,9 +1,6 @@
 import type { AgentFlavor } from '@hapi/protocol'
-import type { CopilotAgentMode } from '@hapi/protocol'
-import type { HarnessManagedLaunch } from '@hapi/protocol'
 
 export interface SpawnSessionOptions {
-    managedTask?: HarnessManagedLaunch
     machineId?: string
     directory: string
     sessionId?: string
@@ -22,7 +19,6 @@ export interface SpawnSessionOptions {
     permissionMode?: string
     serviceTier?: string
     collaborationMode?: 'default' | 'plan'
-    copilotAgentMode?: CopilotAgentMode
     token?: string
     sessionType?: 'simple' | 'worktree'
     worktreeName?: string

@@ -7,16 +7,8 @@ type LaunchEnvironment = Record<string, string | undefined>
 
 const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     agy: 'agy',
-    claude: 'claude',
     codex: 'codex',
-    copilot: 'copilot',
-    cursor: 'agent',
     dsh: 'dsh',
-    gemini: 'gemini',
-    grok: 'grok',
-    kimi: 'kimi',
-    opencode: 'opencode',
-    pi: 'pi',
 }
 
 /** Command source shared by availability preflight and agent launchers. */
@@ -26,8 +18,6 @@ export function getAgentLaunchCommand(
 ): string {
     const configured = env[`HAPI_${flavor.toUpperCase()}_PATH`]?.trim()
     if (configured) return configured
-    if (flavor === 'claude') return env.HAPI_CLAUDE_PATH?.trim() || DEFAULT_COMMANDS.claude
-    if (flavor === 'copilot') return env.COPILOT_CLI_PATH?.trim() || DEFAULT_COMMANDS.copilot
     if (flavor === 'dsh') return env.HAPI_DSH_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.dsh
     if (flavor === 'agy' && process.platform === 'win32') {
         const direct = resolveExecutable(DEFAULT_COMMANDS.agy, { pathValue: env.PATH, pathExt: env.PATHEXT })

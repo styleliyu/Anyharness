@@ -9,7 +9,6 @@ import { startHappyServer } from '@/agent/startHappyServer';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
-import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import type { CodexMcpServerConfig } from './codexMcpServers';
 
 /**
@@ -115,16 +114,6 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
-    // Discovery shortlist only - same trust as skill_lookup / change_title.
-    // Skipped under HAPI_DISABLE_PEER_TOOLS (tool is not registered then).
-    if (!isPeerToolsDisabled()) {
-        tools.list_peers = {
-            approval_mode: 'approve'
-        };
-    }
-    // ping_peer / inspect_peer / spawn_peer are registered on the HTTP MCP
-    // server / stdio bridge, but are not auto-approved: they target another
-    // session (resume + inject, read peer histories, or create + inject).
     if (options.skillLookup) {
         tools.skill_lookup = {
             approval_mode: 'approve'

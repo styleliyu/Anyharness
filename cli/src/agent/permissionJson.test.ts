@@ -39,11 +39,10 @@ vi.mock('socket.io-client', () => ({
 }))
 
 import { ApiSessionClient } from '@/api/apiSession'
-import { PermissionAdapter } from './permissionAdapter'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
 
 describe.each([
-    PermissionAdapter, AcpPermissionHandler
+    AcpPermissionHandler
 ].map(Handler => ({ name: Handler.name, Handler })))('$name JSON permission state', ({ Handler }) => {
 
     it.each([

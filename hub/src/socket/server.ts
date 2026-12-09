@@ -1,5 +1,6 @@
 import { Server as Engine } from '@socket.io/bun-engine'
 import { Server, type DefaultEventsMap } from 'socket.io'
+import { PROTOCOL_VERSION } from '@hapi/protocol'
 import { jwtVerify } from 'jose'
 import { z } from 'zod'
 import type { Store } from '../store'
@@ -50,6 +51,16 @@ export type SocketServerDeps = {
     onSweepImmediateQueued?: (sessionId: string, now: number) => void
     onMessagesConsumed?: (sessionId: string) => void
     liveStreamBuffer?: LiveStreamBuffer
+}
+
+export function validateCliHandshakeProtocolVersion(
+    auth: Record<string, unknown> | undefined
+): Error | null {
+    const version = auth?.protocolVersion
+    if (version !== undefined && version !== PROTOCOL_VERSION) {
+        return new Error(`Protocol version mismatch: expected ${PROTOCOL_VERSION}, received ${String(version)}`)
+    }
+    return null
 }
 
 export function createSocketServer(deps: SocketServerDeps): {
@@ -120,6 +131,10 @@ export function createSocketServer(deps: SocketServerDeps): {
         const parsedToken = token ? parseAccessToken(token) : null
         if (!parsedToken || !constantTimeEquals(parsedToken.baseToken, configuration.cliApiToken)) {
             return next(new Error('Invalid token'))
+        }
+        const protocolError = validateCliHandshakeProtocolVersion(auth)
+        if (protocolError) {
+            return next(protocolError)
         }
         socket.data.namespace = parsedToken.namespace
         next()

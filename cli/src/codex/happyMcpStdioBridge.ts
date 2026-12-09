@@ -16,21 +16,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
-import { PeerDeliveryModeSchema } from '@/modules/pingPeer/deliveryMode';
 import { DISPLAY_IMAGE_PROMPT_CURSOR, DISPLAY_MEDIA_PROMPT_CURSOR, DISPLAY_VIDEO_PROMPT_CURSOR } from '@/modules/common/displayImagePrompt';
-import {
-  INSPECT_PEER_TOOL_DESCRIPTION,
-  PEER_DELIVERY_MODE_DESCRIPTION,
-  PING_PEER_TOOL_DESCRIPTION,
-  SESSION_ID_PREFIX_PARAM_DESCRIPTION,
-  SPAWN_PEER_TOOL_DESCRIPTION,
-} from '@hapi/protocol/sessionCitation';
-import { SESSION_NAME_MAX_LENGTH } from '@hapi/protocol';
-import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
-import { PermissionModeSchema } from '@hapi/protocol/schemas';
-import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
 
-const DEFAULT_TOOL_NAMES = ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'];
+const DEFAULT_TOOL_NAMES = ['change_title', 'display_image', 'display_video', 'display_media'];
 
 function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
   let url: string | null = null;
@@ -57,12 +45,6 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
   try {
     // Resolve target HTTP MCP URL
     const { url: urlFromArgs, toolNames } = parseArgs(argv);
-
-    // HAPI_DISABLE_PEER_TOOLS=1: drop peer tools even when explicitly listed,
-    // so a wrapped agent cannot re-enable them via a stale --tools value.
-    if (isPeerToolsDisabled()) {
-      for (const name of PEER_TOOL_NAMES) toolNames.delete(name);
-    }
 
     const baseUrl = urlFromArgs || process.env.HAPI_HTTP_MCP_URL || '';
 
@@ -208,150 +190,6 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           } catch (error) {
             return {
               content: [{ type: 'text' as const, text: `Failed to display media: ${error instanceof Error ? error.message : String(error)}` }],
-              isError: true,
-            };
-          }
-        }
-      );
-    }
-
-    const pingPeerInputSchema: z.ZodTypeAny = z.object({
-      sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
-      message: z.string().min(1).describe('Message text to deliver to the target session'),
-      deliveryMode: PeerDeliveryModeSchema.optional().describe(PEER_DELIVERY_MODE_DESCRIPTION),
-    });
-
-    if (toolNames.has('ping_peer')) {
-      server.registerTool<any, any>(
-        'ping_peer',
-        {
-          description: PING_PEER_TOOL_DESCRIPTION,
-          title: 'Ping Peer Session',
-          inputSchema: pingPeerInputSchema,
-        },
-        async (args: Record<string, unknown>) => {
-          try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'ping_peer', arguments: args });
-            return response as any;
-          } catch (error) {
-            return {
-              content: [
-                { type: 'text' as const, text: `Failed to ping peer: ${error instanceof Error ? error.message : String(error)}` },
-              ],
-              isError: true,
-            };
-          }
-        }
-      );
-    }
-
-    const spawnPeerInputSchema: z.ZodTypeAny = z.object({
-      directory: z.string().trim().min(1)
-        .describe('Working directory for the new session on the target machine (must exist there)'),
-      message: z.string().min(1).describe('Required first user message (the remit). Empty spawn is a failed spawn.'),
-      name: z.string().trim().min(1).max(SESSION_NAME_MAX_LENGTH).optional().describe('Session display name'),
-      machine: z.string().trim().min(1).optional()
-        .describe(
-          'Optional target runner: hub machine UUID or hostname (metadata.host / displayName from GET /api/machines). '
-          + 'Omit to spawn on this host.'
-        ),
-      agent: z.enum(CREATABLE_AGENT_FLAVORS as unknown as [string, ...string[]]).optional()
-        .describe('Agent flavor override. When omitted, uses hub peerSpawnDefaults then stock claude.'),
-      model: z.string().trim().min(1).optional()
-        .describe('Model override for the resolved agent flavor.'),
-      effort: z.string().trim().min(1).optional()
-        .describe('Effort override (flavor-dependent).'),
-      sessionType: z.enum(['simple', 'worktree']).optional()
-        .describe('simple or worktree. Default simple (use directory as cwd). worktree creates a new tree from directory.'),
-      permissionMode: PermissionModeSchema.optional()
-        .describe(
-          'Permission mode for the new session. Omit to use hub/stock default (yolo). '
-          + 'Pass only to tighten or when the operator names a mode — do not clone the parent session.'
-        ),
-    });
-
-    if (toolNames.has('spawn_peer')) {
-      server.registerTool<any, any>(
-        'spawn_peer',
-        {
-          description: SPAWN_PEER_TOOL_DESCRIPTION,
-          title: 'Spawn Peer Session',
-          inputSchema: spawnPeerInputSchema,
-        },
-        async (args: Record<string, unknown>) => {
-          try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'spawn_peer', arguments: args });
-            return response as any;
-          } catch (error) {
-            return {
-              content: [
-                { type: 'text' as const, text: `Failed to spawn peer: ${error instanceof Error ? error.message : String(error)}` },
-              ],
-              isError: true,
-            };
-          }
-        }
-      );
-    }
-
-    const inspectPeerInputSchema: z.ZodTypeAny = z.object({
-      sessionIdPrefix: z.string().trim().min(1).describe(SESSION_ID_PREFIX_PARAM_DESCRIPTION),
-      messageLimit: z.number().int().min(1).max(100).optional().describe(
-        'Recent message page size (default 30, max 100). Text snippets only.'
-      ),
-    });
-
-    if (toolNames.has('inspect_peer')) {
-      server.registerTool<any, any>(
-        'inspect_peer',
-        {
-          description: INSPECT_PEER_TOOL_DESCRIPTION,
-          title: 'Inspect Peer Session',
-          inputSchema: inspectPeerInputSchema,
-        },
-        async (args: Record<string, unknown>) => {
-          try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'inspect_peer', arguments: args });
-            return response as any;
-          } catch (error) {
-            return {
-              content: [
-                { type: 'text' as const, text: `Failed to inspect peer: ${error instanceof Error ? error.message : String(error)}` },
-              ],
-              isError: true,
-            };
-          }
-        }
-      );
-    }
-
-    const listPeersInputSchema: z.ZodTypeAny = z.object({
-      limit: z.number().int().min(1).max(100).optional().describe(
-        'Max sessions to return (default 30, max 100). Newest updatedAt first.'
-      ),
-    });
-
-    if (toolNames.has('list_peers')) {
-      server.registerTool<any, any>(
-        'list_peers',
-        {
-          description: 'List peer HAPI sessions on the same hub/namespace (id prefix, active, flavor, name). Uses this session\'s hub credentials - works from runner-spawned agents without being on the hub host. Prefer this over shelling `hapi ping-peer --list`. Then call inspect_peer / ping_peer with a listed id, or spawn_peer to create a new peer with a remit.',
-          title: 'List Peer Sessions',
-          inputSchema: listPeersInputSchema,
-        },
-        async (args: Record<string, unknown>) => {
-          try {
-            const client = await ensureHttpClient();
-            const response = await client.callTool({ name: 'list_peers', arguments: args });
-            return response as any;
-          } catch (error) {
-            return {
-              content: [
-                { type: 'text' as const, text: `Failed to list peers: ${error instanceof Error ? error.message : String(error)}` },
-              ],
               isError: true,
             };
           }

@@ -104,7 +104,6 @@ import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
 import app.hapi.companion.feature.taskwatch.TaskWatchRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchService
-import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.git.GitStatusFiles
 import app.hapi.companion.feature.chat.attachments.AttachmentPreparer
@@ -1442,7 +1441,7 @@ private fun WindowStatusPopover(
 private fun buildModelPillLabel(config: SessionConfigUi): String? {
     val hasCatalog = config.modelOptions != null || config.modelOptionsLoading || config.effortOptions != null
     if (!hasCatalog && config.model.isNullOrBlank()) return null
-    val rawModel = if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
+    val rawModel = config.model
     val (splitBase, splitEffort) = if (config.flavor == "agy") {
         ModelLabelFormatter.splitAgyCompositeModel(rawModel)
     } else {
@@ -1456,7 +1455,6 @@ private fun buildModelPillLabel(config: SessionConfigUi): String? {
         ?: rawModel?.substringAfterLast('/')
         ?: "默认模型"
     val normalizedEffort = when {
-        config.flavor == "claude" -> ModelCatalog.normalizeClaudeEffort(config.effort)
         !config.effort.isNullOrBlank() -> config.effort
         else -> splitEffort
     }

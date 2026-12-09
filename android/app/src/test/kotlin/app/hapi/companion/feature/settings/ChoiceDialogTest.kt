@@ -10,14 +10,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Contract of the choice dialog's preview chips. The swatches are fixed
- * values that depict the mode they name (never derived from the active
- * scheme), so the tests pin the properties that make the chips readable:
- * one distinct look per mode, follow-system reading as a light/dark split,
- * and outlines exactly where a chip would otherwise vanish against a
- * same-colored dialog surface.
- */
 class ChoiceDialogTest {
 
     @Test
@@ -63,10 +55,10 @@ class ChoiceDialogTest {
 
     @Test
     fun `swatch is opt-in on choice options`() {
-        val option = ChoiceOption(value = AppLanguage.ENGLISH, label = "English")
+        val option = ChoiceOption(value = ThemeMode.DARK, label = "暗色")
 
         assertNull(option.swatch)
-        assertEquals(AppLanguage.ENGLISH, option.value)
+        assertEquals(ThemeMode.DARK, option.value)
     }
 
     @Test
@@ -79,8 +71,6 @@ class ChoiceDialogTest {
 
     @Test
     fun `preset swatches outline halves that would vanish against the dialog`() {
-        // Every preset's canvases are near-white and near-black by design, so
-        // each card carries the hairline — the web cards are all bordered too.
         ColorThemePreset.entries.forEach { preset ->
             assertTrue(colorThemePresetSwatch(preset).outline, preset.name)
         }

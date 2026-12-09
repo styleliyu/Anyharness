@@ -773,9 +773,9 @@ internal class ChatQueueController(
             val apiError = this as? ApiError ?: return null
             val rawCode = apiError.code.orEmpty()
             val rawMsg = apiError.message.orEmpty()
-            val isUiMismatch = rawCode.equals("BRIDGE_UI_MISMATCH", ignoreCase = true)
+            val isUiMismatch = rawCode.equals("bridge_ui_mismatch", ignoreCase = true)
                 || rawCode.equals("bridge_conversation_mismatch", ignoreCase = true)
-                || rawMsg.contains("BRIDGE_UI_MISMATCH", ignoreCase = true)
+                || rawMsg.contains("bridge_ui_mismatch", ignoreCase = true)
             if (!isUiMismatch) return null
             val isConvMismatch = rawCode.equals("bridge_conversation_mismatch", ignoreCase = true)
                 || rawMsg.contains("conversation_mismatch", ignoreCase = true)
@@ -785,11 +785,11 @@ internal class ChatQueueController(
                 if (isConvMismatch) {
                     "目标对话与桌面当前激活窗口不匹配，已阻止发送以防发错窗口，草稿已保留。"
                 } else {
-                    "桌面窗口界面元素不匹配或已更新（BRIDGE_UI_MISMATCH），已阻止误触，草稿已保留。"
+                    "桌面窗口界面元素不匹配或已更新（bridge_ui_mismatch），已阻止误触，草稿已保留。"
                 }
             }
             return BridgeMismatchState(
-                code = rawCode.ifBlank { "BRIDGE_UI_MISMATCH" },
+                code = rawCode.ifBlank { "bridge_ui_mismatch" }.lowercase(),
                 message = message,
                 isConversationMismatch = isConvMismatch,
             )

@@ -1,8 +1,13 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import {
+    SessionAlivePayloadSchema,
+    SessionEndPayloadSchema,
+    type ClientToServerEvents,
+    type SessionAlivePayload,
+    type SessionEndPayload
+} from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import type { CopilotAgentMode } from '@hapi/protocol'
-import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
+import type { AgentState, BackgroundTask, Metadata } from '@hapi/protocol/types'
 import { getReasoningStreamId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -13,30 +18,7 @@ import { recordLiveUsageEvent } from '../../../sync/usageService'
 import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
 import { shouldRecordSessionActivity } from '../../../sync/sessionActivity'
 import type { CliSocketWithData } from '../../socketTypes'
-import type { SessionEndReason } from '@hapi/protocol'
 import type { AccessErrorReason, AccessResult } from './types'
-
-type SessionAlivePayload = {
-    sid: string
-    runtimeId?: string
-    time: number
-    thinking?: boolean
-    mode?: 'local' | 'remote'
-    permissionMode?: PermissionMode
-    model?: string | null
-    modelReasoningEffort?: string | null
-    effort?: string | null
-    serviceTier?: string | null
-    collaborationMode?: CodexCollaborationMode
-    copilotAgentMode?: CopilotAgentMode
-}
-
-type SessionEndPayload = {
-    sid: string
-    runtimeId?: string
-    time: number
-    reason?: SessionEndReason
-}
 
 type SessionReadyPayload = {
     sid: string
@@ -337,9 +319,6 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const currentGeneration = (store.sessions.getSession(sid)?.metadata as Metadata | null)?.harnessTask?.runtimeId
-        if (currentGeneration && data.runtimeId !== currentGeneration) { cb({ result: 'error' }); return }
-
         const result = store.sessions.updateSessionMetadata(
             sid,
             preserveHubOwnedMetadata(metadata, sessionAccess.value.metadata),
@@ -406,9 +385,6 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const currentGeneration = (store.sessions.getSession(sid)?.metadata as Metadata | null)?.harnessTask?.runtimeId
-        if (currentGeneration && data.runtimeId !== currentGeneration) { cb({ result: 'error' }); return }
-
         const result = store.sessions.updateSessionAgentState(
             sid,
             agentState,
@@ -450,19 +426,18 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
 
     socket.on('update-state', handleUpdateState)
 
-    socket.on('session-alive', (data: SessionAlivePayload) => {
-        if (!data || typeof data.sid !== 'string' || typeof data.time !== 'number') {
+    socket.on('session-alive', (data: unknown) => {
+        const parsed = SessionAlivePayloadSchema.safeParse(data)
+        if (!parsed.success) {
             return
         }
-        const sessionAccess = resolveSessionAccess(data.sid, { fresh: true })
+        const sessionAccess = resolveSessionAccess(parsed.data.sid, { fresh: true })
         if (!sessionAccess.ok) {
-            emitAccessError('session', data.sid, sessionAccess.reason)
+            emitAccessError('session', parsed.data.sid, sessionAccess.reason)
             return
         }
-        const currentGeneration = (sessionAccess.value.metadata as Metadata | null)?.harnessTask?.runtimeId
-        if (currentGeneration && data.runtimeId !== currentGeneration) return
 
-        onSessionAlive?.(data)
+        onSessionAlive?.(parsed.data)
     })
 
     socket.on('session-ready', (data: SessionReadyPayload) => {
@@ -587,49 +562,29 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
     })
 
-    socket.on('session-end', (data: SessionEndPayload) => {
-        if (!data || typeof data.sid !== 'string' || typeof data.time !== 'number') {
+    socket.on('session-end', (data: unknown) => {
+        const parsed = SessionEndPayloadSchema.safeParse(data)
+        if (!parsed.success) {
             return
         }
-        // Fresh resolve: the shared-Codex capability gate below decides
-        // whether the queue ledger is swept, and capabilities can change via
-        // metadata writes. Session end fires once per session — not a hot
-        // path — so read the live row rather than a memo snapshot.
-        const sessionAccess = resolveSessionAccess(data.sid, { fresh: true })
+        const payload = parsed.data
+        const sessionAccess = resolveSessionAccess(payload.sid, { fresh: true })
         if (!sessionAccess.ok) {
-            emitAccessError('session', data.sid, sessionAccess.reason)
+            emitAccessError('session', payload.sid, sessionAccess.reason)
             return
         }
-        const currentGeneration = (sessionAccess.value.metadata as Metadata | null)?.harnessTask?.runtimeId
-        if (currentGeneration && data.runtimeId !== currentGeneration) return
 
-
-        // Force-invoke only immediate-queued messages (scheduled_at IS NULL) at
-        // session end.  *All* scheduled rows — mature or future — are deliberately
-        // preserved in DB so the mature-scan path (releaseMatureScheduledMessages)
-        // remains the sole emit channel and the CLI ack remains the sole writer of
-        // invoked_at.  See HAPI Bot R4: stamping a mature scheduled row here would
-        // make the next mature-scan tick skip it (filter on invoked_at IS NULL) and
-        // silently drop the user's prompt.
-        //
-        // Without this sweep for immediate rows, the floating bar would pin queued
-        // rows after the CLI exits — there is no longer an ack path, so they would
-        // stay queued forever.  The 5-second tick in syncEngine.expireInactive
-        // emits scheduled rows when they mature, regardless of session end.
-        // Shared Codex execution exit is suspension, not consumption. Its native
-        // queue ledger proves which messages can be replayed on ordinary resume.
-        // Never stamp pending/uncertain input as executed, including on archive.
         const sharedCodex = (sessionAccess.value.metadata as Metadata | null)?.capabilities?.concurrentClients
         const controlled = sessionAccess.value.queueControl || (sessionAccess.value.metadata as Metadata | null)?.capabilities?.queueControl
-        if (controlled && deps.ownsQueueRuntime?.(data.sid) !== true) return
-        if (data.reason !== 'cleared' && !sharedCodex && !controlled) {
+        if (controlled && deps.ownsQueueRuntime?.(payload.sid) !== true) return
+        if (payload.reason !== 'cleared' && !sharedCodex && !controlled) {
             try {
-                onSweepImmediateQueued?.(data.sid, Date.now())
+                onSweepImmediateQueued?.(payload.sid, Date.now())
             } catch (err) {
                 console.error('session-end sweep failed', err)
             }
         }
 
-        onSessionEnd?.(data)
+        onSessionEnd?.(payload)
     })
 }

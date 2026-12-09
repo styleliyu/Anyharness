@@ -22,7 +22,7 @@ export const APP_ERROR_CODES = {
     BRIDGE_UNAVAILABLE: 'bridge_unavailable',
     BRIDGE_DISCONNECTED: 'bridge_disconnected',
     BRIDGE_SETUP_REQUIRED: 'bridge_setup_required',
-    BRIDGE_UI_MISMATCH: 'BRIDGE_UI_MISMATCH',
+    BRIDGE_UI_MISMATCH: 'bridge_ui_mismatch',
     BRIDGE_CONVERSATION_MISMATCH: 'bridge_conversation_mismatch',
 } as const
 
@@ -55,6 +55,6 @@ export const APP_ERROR_MESSAGES_ZH: Record<AppErrorCode, string> = {
     bridge_unavailable: '对应桌面应用当前未运行，已自动回落后台 CLI 模式。',
     bridge_disconnected: '桌面直连已断开，可一键转后台 CLI 继续对话。',
     bridge_setup_required: '尚未完成桌面直连桥接插件安装，请在电脑底座 Agent 环境页启用。',
-    BRIDGE_UI_MISMATCH: '桌面窗口界面元素不匹配或已更新，已阻止误触操作，可一键转后台 CLI 继续聊。',
+    bridge_ui_mismatch: '桌面窗口界面元素不匹配或已更新，已阻止误触操作，可一键转后台 CLI 继续聊。',
     bridge_conversation_mismatch: '目标对话与桌面当前激活窗口不匹配，已阻止发送以防发错窗口，可切换桌面窗口或一键转后台 CLI 继续聊。',
 }

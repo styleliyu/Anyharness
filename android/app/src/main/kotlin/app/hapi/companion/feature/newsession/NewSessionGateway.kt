@@ -1,9 +1,8 @@
 package app.hapi.companion.feature.newsession
 
 import app.hapi.data.api.HapiApi
-import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.AgentAvailabilityResponse
-import app.hapi.protocol.wire.GrokModelsResponse
+import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.MachineListDirectoryResponse
 import app.hapi.protocol.wire.MachinePathsExistsResponse
 import app.hapi.protocol.wire.SpawnResponse
@@ -32,9 +31,6 @@ interface NewSessionGateway {
 
     /** `GET /api/machines/:id/codex-models` (RPC-wrapped; 503 `rpc_target_missing` = hide picker). */
     suspend fun codexModels(machineId: String): CodexModelsResponse
-
-    /** `GET /api/machines/:id/grok-models?cwd=` (RPC-wrapped) — Auto-mode capability probe. */
-    suspend fun grokModels(machineId: String, cwd: String): GrokModelsResponse
 }
 
 /** Production adapter over the hub's [HapiApi]. */
@@ -49,6 +45,7 @@ class ApiNewSessionGateway(private val api: HapiApi) : NewSessionGateway, DshCat
             app.hapi.protocol.wire.CodexModelSummary(it.modelId, it.name ?: it.modelId, it.modelId == response.currentModelId)
         }, response.error)
     }
+
     override suspend fun spawn(machineId: String, request: SpawnSessionRequest): SpawnResponse =
         api.spawnSession(machineId, request)
 
@@ -66,7 +63,4 @@ class ApiNewSessionGateway(private val api: HapiApi) : NewSessionGateway, DshCat
 
     override suspend fun codexModels(machineId: String): CodexModelsResponse =
         api.getMachineCodexModels(machineId)
-
-    override suspend fun grokModels(machineId: String, cwd: String): GrokModelsResponse =
-        api.getMachineGrokModelsForCwd(machineId, cwd)
 }

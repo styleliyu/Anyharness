@@ -1,19 +1,12 @@
 import { z } from 'zod'
 import { SessionReadStateSchema } from './sessionReadState'
-import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
 import { AGY_EXECUTION_MODES, CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
 import { AgentConfigDescriptorSchema } from './agentConfig'
 import { QueueControlSchema, QueueModeSnapshotSchema } from './queueControl'
-import { PI_THINKING_LEVELS } from './piThinkingLevel'
 
 export const PermissionModeSchema = z.enum(PERMISSION_MODES)
 export const AgyExecutionModeSchema = z.enum(AGY_EXECUTION_MODES)
 export const CodexCollaborationModeSchema = z.enum(CODEX_COLLABORATION_MODES)
-/** Accept legacy `fleet` (was briefly a peer mode) and coerce to interactive. */
-export const CopilotAgentModeSchema = z.union([
-    z.enum(COPILOT_AGENT_MODES),
-    z.literal('fleet').transform((): CopilotAgentMode => 'interactive'),
-])
 export const SessionEndReasonSchema = z.enum(['completed', 'terminated', 'error', 'handoff', 'cleared'])
 export type SessionEndReason = z.infer<typeof SessionEndReasonSchema>
 
@@ -27,16 +20,6 @@ const ConversationHistoryCapabilitiesSchema = z.object({
     forkAtMessage: z.boolean().optional(),
     rewindToMessage: z.boolean().optional()
 })
-
-// Written to an archived OpenCode source before the runner is asked to spawn.
-// The stable replacement id makes retrying a lost RPC acknowledgement safe.
-export const OpencodeClearOperationSchema = z.object({
-    replacementSessionId: z.string(),
-    state: z.enum(['reserved', 'abort-needed', 'cleanup-confirmed', 'finalizing', 'pending', 'failed', 'completed', 'aborted']),
-    updatedAt: z.number(),
-    error: z.string().optional()
-})
-export type OpencodeClearOperation = z.infer<typeof OpencodeClearOperationSchema>
 
 const SessionCapabilitiesSchema = z.object({
     queueControl: z.boolean().optional(),
@@ -74,46 +57,11 @@ export const MetadataSchema = z.object({
     // `name` or `summary` exists; it never blocks generated/native titles.
     promptTitle: z.string().optional(),
     machineId: z.string().optional(),
-    claudeSessionId: z.string().optional(),
-    // Parent HAPI session id when this session was created by message-level fork
-    // (`claude --resume <id> --fork-session`). Lets the web list mark the new
-    // session as a branch of `<id>` instead of an unrelated duplicate.
     forkedFrom: z.string().optional(),
     codexSessionId: z.string().optional(),
-    // 原始 Codex thread id。导入 Codex 历史后，HAPI 会 fork 出自己的续写 thread；
-    // codexSessionId 保存 fork 后的 thread，codexSourceSessionId 保留来源 thread 便于同步/展示。
     codexSourceSessionId: z.string().optional(),
-    geminiSessionId: z.string().optional(),
-    opencodeSessionId: z.string().optional(),
-    grokSessionId: z.string().optional(),
     agySessionId: z.string().optional(),
-    cursorSessionId: z.string().optional(),
-    cursorSessionProtocol: z.enum(['acp', 'stream-json']).optional(),
-    // Drives the web `CursorMigrationBanner`:
-    //   'in_progress' = legacy-to-ACP transplant currently running; banner shows spinner + "Upgrading..."
-    //   'ambiguous'   = migrator refused to transplant (ambiguous source drawer OR size mismatch);
-    //                   banner switches to "Manual review needed" until the operator resolves on disk.
-    //   undefined     = no migration in flight; banner hidden.
-    // tiann/hapi#873.
-    cursorMigrationState: z.enum(['in_progress', 'ambiguous']).optional(),
-    kimiSessionId: z.string().optional(),
-    copilotSessionId: z.string().optional(),
-    piSessionId: z.string().optional(),
-    // Native DeepSeek Harness ACP session id. Current DSH ACP profiles
-    // resume persisted sessions through the non-standard `session/resume`.
     dshSessionId: z.string().optional(),
-    piResumeAttempt: z.object({
-        state: z.enum(['resuming', 'terminating', 'quarantined']),
-        machineId: z.string(),
-        startedAt: z.number(),
-        childSessionId: z.string().optional(),
-        archiveSnapshot: z.object({
-            lifecycleState: z.string().optional(),
-            lifecycleStateSince: z.number().optional(),
-            archivedBy: z.string().optional(),
-            archiveReason: z.string().optional(),
-        }).optional(),
-    }).optional(),
     ptyResumeAttempt: z.object({
         state: z.enum(['resuming', 'quarantined']),
         machineId: z.string(),
@@ -155,10 +103,7 @@ export const MetadataSchema = z.object({
     // Set only after a completed fresh-session clear. The source row remains
     // archived; web clients use this durable link to follow the replacement.
     supersededBySessionId: z.string().optional(),
-    // Durable in-progress state for runner-backed OpenCode /clear.
-    opencodeClearOperation: OpencodeClearOperationSchema.optional(),
     preferredPermissionMode: PermissionModeSchema.optional(),
-    preferredCopilotAgentMode: CopilotAgentModeSchema.optional(),
     flavor: z.string().nullish(),
     // Launch mode, surfaced so the web can show the agent-terminal toggle only
     // for PTY sessions (a 'remote'/SDK session has no agent PTY to view).
@@ -170,22 +115,6 @@ export const MetadataSchema = z.object({
     conversationHistoryIndexes: z.record(z.string(), z.number().int().nonnegative()).optional(),
     // Codex localId → turnId mapping (durable across runner relaunches).
     conversationHistoryTurns: z.record(z.string(), z.string().min(1)).optional(),
-    // Pi localId → append-only session entry id mapping. Pi entry ids are the
-    // only stable native boundary accepted by its fork API.
-    conversationHistoryEntryIds: z.record(z.string(), z.string().min(1)).optional(),
-    // Latest Pi append-log entry observed by HAPI. Import uses it as the
-    // incremental cursor so native history already streamed live is not copied twice.
-    piHistoryLeafEntryId: z.string().optional(),
-    piImportState: z.object({
-        state: z.enum(['importing', 'complete', 'failed', 'diverged']),
-        machineId: z.string(),
-        piSessionId: z.string(),
-        sourceFile: z.string(),
-        startedAt: z.number(),
-        updatedAt: z.number(),
-        leafEntryId: z.string().nullable().optional(),
-        error: z.string().optional()
-    }).optional(),
     // Set when native rewind succeeded but HAPI truncate/hydrate failed.
     conversationHistoryDiverged: z.boolean().optional(),
     // Durable cold-fork reservation: retries reuse the same native/Hub child.
@@ -197,16 +126,6 @@ export const MetadataSchema = z.object({
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),
-    // Cached Pi model list — written by CLI, read by web (inactive session fallback).
-    // Minimal shape: each entry must have modelId; other fields (provider, name, etc.) pass through.
-    piAvailableModels: z.array(z.object({ modelId: z.string() }).passthrough()).optional(),
-    // Pi-selected model with provider identity. The legacy `session.model`
-    // field stores only modelId (shared across all flavors); this preserves
-    // the provider so web can resolve the exact model when two providers
-    // share a modelId.
-    piSelectedModel: z.object({ provider: z.string(), modelId: z.string() }).nullable().optional(),
-    piAvailableThinkingLevels: z.array(z.enum(PI_THINKING_LEVELS)).optional(),
-    piCatalogRefreshPending: z.boolean().optional(),
     dshSelectedModel: z.string().optional(),
     dshSelectedEffort: z.string().nullable().optional(),
     dshEffortOptions: z.array(z.object({ value: z.string(), name: z.string().optional() })).optional(),
@@ -219,15 +138,6 @@ export const MetadataSchema = z.object({
         status: z.enum(['applying', 'applied', 'partial', 'unknown']),
         observedAt: z.number(),
         error: z.string().optional()
-    }).optional(),
-    harnessTask: z.object({
-        role: z.enum(['main', 'worker']).optional(),
-        taskId: z.string().uuid(), memberId: z.string().uuid(), runtimeId: z.string().uuid(),
-        configSnapshotId: z.string().uuid(), ready: z.boolean()
-    }).optional(),
-    harnessDesiredConfiguration: z.object({
-        model: z.object({ provider: z.string(), modelId: z.string() }),
-        effort: z.enum(PI_THINKING_LEVELS)
     }).optional(),
     sessionOrigin: z.enum(['remote', 'local-cli', 'local-gui']).optional(),
     workspaceKind: z.enum(['project', 'scratch']).optional(),
@@ -448,8 +358,7 @@ export const SessionSchema = z.object({
     effort: z.string().nullable().optional().default(null),
     serviceTier: z.string().nullable().optional().default(null),
     permissionMode: PermissionModeSchema.optional(),
-    collaborationMode: CodexCollaborationModeSchema.optional(),
-    copilotAgentMode: CopilotAgentModeSchema.optional()
+    collaborationMode: CodexCollaborationModeSchema.optional()
 })
 
 export type Session = z.infer<typeof SessionSchema>
@@ -510,7 +419,6 @@ export const SessionPatchSchema = z.object({
     serviceTier: z.string().nullable().optional(),
     permissionMode: PermissionModeSchema.optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
-    copilotAgentMode: CopilotAgentModeSchema.optional(),
     backgroundTaskCount: z.number().optional(),
     backgroundTasks: z.array(BackgroundTaskSchema).optional(),
     // Legacy ignored field kept optional for golden SSE fixture compatibility.

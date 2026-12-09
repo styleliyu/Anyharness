@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
-import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,7 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -125,7 +123,6 @@ internal fun UnifiedSettingsTab(
     val prefs = remember(context) { HarnessPrefs(context) }
 
     val theme by graph.themePrefs.settings.collectAsState(initial = ThemeSettings())
-    val language by graph.languagePrefs.language.collectAsState(initial = AppLanguage.SYSTEM)
     val notifSettings by graph.notificationSettings.collectAsState()
     val keepAliveDecision by graph.keepAliveDecision.collectAsState()
     val endpointRouter = hubGraph?.session?.endpointRouter

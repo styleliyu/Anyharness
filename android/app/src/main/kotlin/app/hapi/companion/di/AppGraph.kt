@@ -8,8 +8,6 @@ import app.hapi.companion.feature.newsession.DataStoreNewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.pairing.PairingClient
 import app.hapi.companion.feature.pairing.PairingClientFactory
-import app.hapi.companion.feature.settings.AppLanguage
-import app.hapi.companion.feature.settings.LanguagePrefs
 import app.hapi.companion.feature.settings.NotificationPreferences
 import app.hapi.companion.feature.settings.NotificationSettings
 import app.hapi.companion.feature.settings.QuickPromptPrefs
@@ -129,9 +127,6 @@ class AppGraph(context: Context) {
     /** Appearance choice (B-M4e); MainActivity reads it at setContent. */
     val themePrefs: ThemePrefs = ThemePrefs(appContext.hapiDataStore)
 
-    /** Language choice (B-M5a: applied via per-app locales; Settings writes it). */
-    val languagePrefs: LanguagePrefs = LanguagePrefs(appContext.hapiDataStore)
-
     /** Keep-alive mode & per-category gentle notification settings (v0.9.0 Stage 0). */
     val notificationPreferences: NotificationPreferences = NotificationPreferences(appContext.hapiDataStore)
 
@@ -153,17 +148,6 @@ class AppGraph(context: Context) {
 
     /** Live smart on-demand keep-alive status (rendered in Settings & foreground notification). */
     val keepAliveDecision: StateFlow<KeepAliveDecision> = mutableKeepAliveDecision.asStateFlow()
-
-    /**
-     * Eagerly-cached language for non-composable surfaces (B-M5a): FCM
-     * notifications and WorkManager updates resolve strings from the
-     * application context, which appcompat's per-app locales do not retarget
-     * on API < 33 — they wrap it via `localizedForAppLanguage` instead. May
-     * briefly read [AppLanguage.SYSTEM] on a cold process before the first
-     * DataStore emission (a system-locale notification once — benign).
-     */
-    val appLanguage: StateFlow<AppLanguage> = languagePrefs.language
-        .stateIn(scope, SharingStarted.Eagerly, AppLanguage.SYSTEM)
 
     private val mutableAuthTerminals = MutableSharedFlow<AuthTerminal>(extraBufferCapacity = 16)
 
@@ -353,7 +337,7 @@ class AppGraph(context: Context) {
                         )
                         if (alert != null) {
                             PushNotifications.showLocalAlert(
-                                appContext.localizedForAppLanguage(appLanguage.value),
+                                appContext,
                                 alert,
                             )
                         }
@@ -370,7 +354,7 @@ class AppGraph(context: Context) {
                         )
                         if (alert != null) {
                             PushNotifications.showLocalAlert(
-                                appContext.localizedForAppLanguage(appLanguage.value),
+                                appContext,
                                 alert,
                             )
                         }
@@ -395,7 +379,7 @@ class AppGraph(context: Context) {
                         )
                     }.getOrDefault(emptyList())
                     if (alerts.isNotEmpty()) {
-                        val localized = appContext.localizedForAppLanguage(appLanguage.value)
+                        val localized = appContext
                         alerts.forEach { alert ->
                             runCatching { PushNotifications.showLocalAlert(localized, alert) }
                         }

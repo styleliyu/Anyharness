@@ -232,7 +232,6 @@ export function createMachinesRoutes(
             parsed.data.serviceTier,
             undefined,
             parsed.data.collaborationMode,
-            parsed.data.copilotAgentMode,
             startingMode,
             namespace
         )

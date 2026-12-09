@@ -5,7 +5,7 @@
 import { io, type Socket } from 'socket.io-client'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { HarnessManagedLaunchSchema, ResolveProjectDirectoryRequestSchema, type ResolveProjectDirectoryResponse } from '@hapi/protocol'
+import { PROTOCOL_VERSION, ResolveProjectDirectoryRequestSchema, type ResolveProjectDirectoryResponse } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { configuration } from '@/configuration'
@@ -374,22 +374,13 @@ export class ApiMachineClient {
             return forkArchivedCodex(request, () => this.pathPolicy.allowsSpawn(request.directory))
         })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.SpawnHappySession, async (params: any) => {
-            const managedTask = params?.managedTask === undefined ? undefined : HarnessManagedLaunchSchema.parse(params.managedTask)
-            if (managedTask && (params.agent !== 'pi' || params.token || params.yolo || params.sessionType === 'worktree'
-                || (managedTask.resume ? (params.resumeSessionId !== managedTask.resume.nativeSessionId || params.existingSessionId !== managedTask.resume.sessionId || params.reservedSessionId !== undefined)
-                    : (params.resumeSessionId || params.existingSessionId)))) {
-                return { type: 'error', errorMessage: 'Invalid managed task launch', childStarted: false }
-            }
-            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession } = params || {}
+            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, token, sessionType, worktreeName, startingMode, forkSession } = params || {}
 
             if (!directory) {
                 throw new Error('Directory is required')
             }
 
             const resolvedDirectory = await this.pathPolicy.resolveForCheck(directory)
-            if (managedTask && (managedTask.snapshot.machineId !== this.machine.id || resolvedDirectory !== directory)) {
-                return { type: 'error', errorMessage: 'Managed project binding changed', code: 'outside_workspace_roots', childStarted: false }
-            }
             if (!this.pathPolicy.isWithinSpawnRoots(resolvedDirectory)) {
                 return {
                     type: 'error',
@@ -401,7 +392,6 @@ export class ApiMachineClient {
             }
 
             const result = await spawnSession({
-                managedTask,
                 directory,
                 sessionId,
                 existingSessionId,
@@ -417,14 +407,12 @@ export class ApiMachineClient {
                 permissionMode,
                 serviceTier,
                 collaborationMode,
-                copilotAgentMode,
                 token,
                 sessionType,
                 worktreeName,
                 startingMode,
                 forkSession: forkSession === true,
-                validateDirectory: async (path) => await this.pathPolicy.allowsSpawn(path)
-                    && (!managedTask || await this.pathPolicy.resolveForCheck(path) === directory),
+                validateDirectory: async (path) => await this.pathPolicy.allowsSpawn(path),
             })
 
             switch (result.type) {
@@ -557,7 +545,8 @@ export class ApiMachineClient {
             auth: {
                 token: this.token,
                 clientType: 'machine-scoped' as const,
-                machineId: this.machine.id
+                machineId: this.machine.id,
+                protocolVersion: PROTOCOL_VERSION
             },
             path: '/socket.io/',
             reconnection: true,

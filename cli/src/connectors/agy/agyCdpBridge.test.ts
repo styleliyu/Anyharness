@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { createBuiltinConnectorRegistry } from '@/connectors/registry'
 import type { ConnectorRealtimeEvent } from '@/connectors/types'
 import {
     BRIDGE_UI_MISMATCH_CODE,
@@ -89,28 +88,16 @@ describe('Stage 1: AgyCdpBridge & agy connector slot #1', () => {
             fetchImpl: createFakeFetch({}),
         })
 
-        const registry = createBuiltinConnectorRegistry({
-            agyCdpProbe: (timeoutMs) => (portOpen ? bridge : closedBridge).createTransportSlot().probe(timeoutMs),
-            agyCliProbe: async () => ({ available: true, installed: true, loggedIn: true }),
-        })
+        const liveProbe = await bridge.createTransportSlot().probe(500)
+        expect(liveProbe.available).toBe(true)
+        expect(liveProbe.desktopRunning).toBe(true)
+        expect(liveProbe.target).toBe(AGY_CDP_BRIDGE_TARGET)
 
-        const liveSelection = await registry.selectTransport('agy', { force: true })
-        expect(liveSelection?.selectedTransport).toBe('electron-cdp')
-        expect(liveSelection?.bridgeChannel).toBe('desktop-bridge')
-        expect(liveSelection?.bridgeTarget).toBe(AGY_CDP_BRIDGE_TARGET)
-        expect(liveSelection?.fallbackUsed).toBe(false)
-        expect(liveSelection?.health.state).toBe('desktop-live')
-
-        // When CDP port 9333 is not enabled -> auto fallback to headless agy CLI
+        // When CDP port 9333 is not enabled -> probe reports unavailable for headless CLI fallback
         portOpen = false
-        const fallbackSelection = await registry.selectTransport('agy', { force: true })
-        expect(fallbackSelection?.selectedTransport).toBe('stream-json-cli')
-        expect(fallbackSelection?.bridgeChannel).toBe('cli-headless')
-        expect(fallbackSelection?.fallbackUsed).toBe(true)
-        expect(fallbackSelection?.health.state).toBe('cli-ready')
-
-        const diag = await registry.getDiagnostics({ force: true })
-        expect(diag.find(d => d.id === 'agy')?.transportStack).toEqual(['electron-cdp', 'stream-json-cli'])
+        const closedProbe = await (portOpen ? bridge : closedBridge).createTransportSlot().probe(500)
+        expect(closedProbe.available).toBe(false)
+        expect(closedProbe.desktopRunning).toBe(false)
     })
 
     it('declares honest capability flags in CDP mode vs headless CLI mode (FR-1.1)', () => {

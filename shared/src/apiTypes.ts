@@ -2,7 +2,6 @@ import { z } from 'zod'
 import {
     AttachmentMetadataSchema,
     CodexCollaborationModeSchema,
-    CopilotAgentModeSchema,
     DecryptedMessageSchema,
     MachineSchema,
     PermissionModeSchema,
@@ -111,17 +110,6 @@ export type CreateMachineResponse = z.infer<typeof CreateMachineResponseSchema>
 export const GetSessionResponseSchema = CreateSessionResponseSchema
 export type GetSessionResponse = CreateSessionResponse
 
-export const ClearOpencodeSessionResponseSchema = z.object({
-    ok: z.literal(true),
-    sessionId: z.string()
-})
-export type ClearOpencodeSessionResponse = z.infer<typeof ClearOpencodeSessionResponseSchema>
-
-export const ClearOpencodeSessionCallbackRequestSchema = z.object({
-    replacementSessionId: z.string()
-})
-export type ClearOpencodeSessionCallbackRequest = z.infer<typeof ClearOpencodeSessionCallbackRequestSchema>
-
 export type AuthResponse = {
     token: string
     user: {
@@ -215,8 +203,7 @@ export type ResumeSessionRequest = z.infer<typeof ResumeSessionRequestSchema>
 export const ReopenSessionResponseSchema = z.object({
     ok: z.literal(true),
     sessionId: z.string(),
-    resumed: z.boolean(),
-    cursorSessionProtocol: z.enum(['acp', 'stream-json']).optional()
+    resumed: z.boolean()
 })
 
 export type ReopenSessionResponse = z.infer<typeof ReopenSessionResponseSchema>
@@ -227,13 +214,6 @@ export const ReopenSessionMissingMetadataResponseSchema = z.object({
 })
 
 export type ReopenSessionMissingMetadataResponse = z.infer<typeof ReopenSessionMissingMetadataResponseSchema>
-
-export const CursorChatStoreStatusSchema = z.object({
-    onDisk: z.boolean(),
-    store: z.enum(['legacy', 'acp']).nullable()
-})
-
-export type CursorChatStoreStatus = z.infer<typeof CursorChatStoreStatusSchema>
 
 export const CodexImportedMessageSchema = z.union([
     z.object({
@@ -375,74 +355,11 @@ export const PiLocalSessionWithMessagesSchema = PiLocalSessionSummarySchema.exte
     activeEntryIds: z.array(z.string().min(1))
 })
 
-export const ListPiSessionsRpcRequestSchema = z.object({
-    cwd: z.string().nullable().optional(),
-    sessionIds: z.array(z.string().min(1)).optional()
-})
-
-export const ListPiSessionsRpcResponseSchema = z.union([
-    z.object({ success: z.literal(true), sessions: z.array(z.union([PiLocalSessionWithMessagesSchema, PiLocalSessionSummarySchema])) }),
-    z.object({ success: z.literal(false), error: z.string() })
-])
-
-export type PiImportedMessageContent = z.infer<typeof PiImportedMessageContentSchema>
-export type PiImportedMessage = z.infer<typeof PiImportedMessageSchema>
-export type PiLocalSessionSummary = z.infer<typeof PiLocalSessionSummarySchema>
-export type PiLocalSessionWithMessages = z.infer<typeof PiLocalSessionWithMessagesSchema>
-export type ListPiSessionsRpcRequest = z.infer<typeof ListPiSessionsRpcRequestSchema>
-export type ListPiSessionsRpcResponse = z.infer<typeof ListPiSessionsRpcResponseSchema>
-
-export const OpencodeImportedMessageContentSchema = CodexImportedMessageSchema
-
-export const OpencodeImportedMessageSchema = z.object({
-    localId: z.string().min(1),
-    createdAt: z.number(),
-    content: OpencodeImportedMessageContentSchema
-})
-
-export const OpencodeLocalSessionSummarySchema = z.object({
-    id: z.string().min(1),
-    title: z.string(),
-    lastUserMessage: z.string().nullable().optional(),
-    cwd: z.string().nullable().optional(),
-    file: z.string().min(1),
-    modifiedAt: z.number()
-})
-
-export const OpencodeLocalSessionWithMessagesSchema = OpencodeLocalSessionSummarySchema.extend({
-    messages: z.array(OpencodeImportedMessageSchema)
-})
-
-export const MAX_OPENCODE_SESSION_IMPORTS = 200
-
-export const ListOpencodeSessionsRpcRequestSchema = z.object({
-    cwd: z.string().nullable().optional(),
-    sessionIds: z.array(z.string().min(1)).max(MAX_OPENCODE_SESSION_IMPORTS).optional()
-})
-
-export const ListOpencodeSessionsRpcResponseSchema = z.union([
-    z.object({ success: z.literal(true), sessions: z.array(z.union([OpencodeLocalSessionWithMessagesSchema, OpencodeLocalSessionSummarySchema])) }),
-    z.object({ success: z.literal(false), error: z.string() })
-])
-
-export type OpencodeImportedMessageContent = z.infer<typeof OpencodeImportedMessageContentSchema>
-export type OpencodeImportedMessage = z.infer<typeof OpencodeImportedMessageSchema>
-export type OpencodeLocalSessionSummary = z.infer<typeof OpencodeLocalSessionSummarySchema>
-export type OpencodeLocalSessionWithMessages = z.infer<typeof OpencodeLocalSessionWithMessagesSchema>
-export type ListOpencodeSessionsRpcRequest = z.infer<typeof ListOpencodeSessionsRpcRequestSchema>
-export type ListOpencodeSessionsRpcResponse = z.infer<typeof ListOpencodeSessionsRpcResponseSchema>
-
 export const SessionCollaborationModeRequestSchema = z.object({
     mode: CodexCollaborationModeSchema
 })
 
 export type SessionCollaborationModeRequest = z.infer<typeof SessionCollaborationModeRequestSchema>
-
-export const SessionCopilotAgentModeRequestSchema = z.object({
-    mode: CopilotAgentModeSchema
-})
-
-export type SessionCopilotAgentModeRequest = z.infer<typeof SessionCopilotAgentModeRequestSchema>
 
 export const SessionModelRequestSchema = z.object({
     model: z.union([
@@ -524,42 +441,6 @@ export const RenameMachineRequestSchema = z.object({
 export type RenameMachineRequest = z.infer<typeof RenameMachineRequestSchema>
 
 export const MACHINE_DISPLAY_NAME_MAX_LENGTH = 64
-
-/** Per-session legacy stream-json → ACP migrator request. See tiann/hapi#824. */
-export const CursorMigrateToAcpRequestSchema = z.object({
-    /** Skip removing the legacy ~/.cursor/chats source store.db even after verify passes. */
-    keepSource: z.boolean().optional(),
-    /** Allow migrating a session whose lifecycleState === 'running' by archiving it first. */
-    forceArchiveRunning: z.boolean().optional(),
-    /** Skip the verify-by-prompt step (session/load alone is run). */
-    skipVerify: z.boolean().optional()
-})
-
-export type CursorMigrateToAcpRequest = z.infer<typeof CursorMigrateToAcpRequestSchema>
-
-export type CursorMigrateOutcome =
-    | { ok: true; sessionId: string; acpSessionId: string; replayNotifications: number; durationMs: number; lastUsedModelPreserved: string | null; sourceRemoved: boolean }
-    | { ok: false; sessionId: string; reason: CursorMigrateRefusalReason; message: string; durationMs: number }
-
-export type CursorMigrateRefusalReason =
-    | 'not_cursor_session'
-    | 'already_acp'
-    | 'running_refused'
-    | 'no_cursor_session_id'
-    | 'no_legacy_store_on_disk'
-    | 'target_already_exists'
-    | 'verify_load_failed'
-    | 'verify_prompt_failed'
-    | 'metadata_write_failed'
-    | 'archive_failed'
-    | 'lock_release_timeout'
-    | 'acp_transport_active'
-    | 'session_resumed_during_migrate'
-    | 'legacy_store_modified_during_migrate'
-    | 'cross_host_session'
-    | 'ambiguous_legacy_store'
-    | 'size_mismatch'
-    | 'internal_error'
 
 export const UploadFileRequestSchema = z.object({
     filename: z.string().min(1).max(255),
@@ -753,7 +634,6 @@ export const SpawnSessionRequestSchema = z.object({
     worktreeName: z.string().optional(),
     serviceTier: z.enum(['fast', 'standard']).optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
-    copilotAgentMode: CopilotAgentModeSchema.optional(),
     startingMode: z.enum(['remote', 'pty']).optional()
 })
 
@@ -946,35 +826,6 @@ export type CodexModelsResponse = {
 
 export type ListCodexModelsResponse = CodexModelsResponse
 
-export type OpencodeModelSummary = {
-    modelId: string
-    name?: string
-}
-
-export type OpencodeModelsResponse = {
-    success: boolean
-    availableModels?: OpencodeModelSummary[]
-    /** CLI `agent --list-models` skus grouped under ACP wire bases for variant pickers. */
-    cliModelSkus?: OpencodeModelSummary[]
-    currentModelId?: string | null
-    error?: string
-}
-
-export type ListOpencodeModelsResponse = OpencodeModelsResponse
-
-/** Variant values keyed by `providerId/modelId` from the OpenCode server catalog. */
-export type OpencodeModelVariantsResponse = {
-    success: boolean
-    variants?: Record<string, string[]>
-    error?: string
-}
-
-export type GrokModelSummary = {
-    modelId: string
-    name?: string
-    reasoningEfforts?: GrokReasoningEffortOption[]
-}
-
 export type DshModelSummary = {
     modelId: string
     name?: string
@@ -996,74 +847,6 @@ export type DshModelsResponse = {
 }
 export type ListDshModelsResponse = DshModelsResponse
 
-export type GrokReasoningEffortOption = {
-    value: string
-    name?: string
-    isDefault?: boolean
-}
-
-export type GrokModelsResponse = {
-    success: boolean
-    availableModels?: GrokModelSummary[]
-    currentModelId?: string | null
-    autoPermissionModeSupported?: boolean
-    error?: string
-}
-export type ListGrokModelsResponse = GrokModelsResponse
-
-export type CopilotModelSummary = {
-    modelId: string
-    name?: string
-}
-
-export type CopilotModelsResponse = {
-    success: boolean
-    availableModels?: CopilotModelSummary[]
-    currentModelId?: string | null
-    error?: string
-}
-
-export type ListCopilotModelsResponse = CopilotModelsResponse
-
-export type KimiModelSummary = {
-    /** Kimi model alias as used by `--model` / `session/set_model`. */
-    modelId: string
-    name?: string
-    provider?: string
-}
-
-export type KimiModelsResponse = {
-    success: boolean
-    availableModels?: KimiModelSummary[]
-    currentModelId?: string | null
-    error?: string
-}
-
-export type ListKimiModelsResponse = KimiModelsResponse
-
-export type GrokReasoningEffortResponse = {
-    success: boolean
-    options?: GrokReasoningEffortOption[]
-    currentValue?: string | null
-    error?: string
-}
-
-export type OpencodeReasoningEffortOption = {
-    value: string
-    name?: string
-}
-
-export type OpencodeReasoningEffortResponse = {
-    success: boolean
-    options?: OpencodeReasoningEffortOption[]
-    currentValue?: string | null
-    /** Backend-side model the options belong to — lets clients detect a pending model switch. */
-    currentModelId?: string | null
-    /** Concrete backend model requested by the session, including a resolved Default selection. */
-    targetModelId?: string | null
-    error?: string
-}
-
 export type AgyModelSummary = {
     modelId: string
     name?: string
@@ -1077,70 +860,6 @@ export type AgyModelsResponse = {
 }
 
 export type ListAgyModelsResponse = AgyModelsResponse
-
-export type CursorModelSummary = OpencodeModelSummary
-
-export type CursorModelsResponse = OpencodeModelsResponse & {
-    /**
-     * True when ACP advertised Cursor's parameterized model picker: bare model bases
-     * plus separate `fast` / `thought_level` config options. The ACP apply path
-     * expresses variant CLI skus through those options, so variant rows stay valid
-     * even when the catalog itself carries no bracket wire ids.
-     */
-    parameterized?: boolean
-}
-
-export type ListCursorModelsResponse = CursorModelsResponse
-
-/** Maps thinking levels to provider-specific values. null = unsupported. */
-export type PiThinkingLevelMap = Partial<Record<string, string | null>>
-
-export type PiModelSummary = {
-    provider: string
-    modelId: string
-    name?: string
-    contextWindow?: number
-    /** Whether the model supports reasoning/thinking */
-    reasoning?: boolean
-    /** Maps Pi thinking levels to provider values; null = unsupported level */
-    thinkingLevelMap?: PiThinkingLevelMap
-}
-
-export type PiModelsResponse = {
-    success: boolean
-    availableModels?: PiModelSummary[]
-    currentModelId?: string | null
-    error?: string
-}
-
-export type ListPiModelsResponse = PiModelsResponse
-
-/** One row of the `claude` CLI's own model picker, as reported by its `initialize` control response. */
-export type ClaudeModelSummary = {
-    /** What `claude --model` accepts: an alias that follows the family (`opus`) or a full model id. */
-    value: string
-    displayName?: string
-    /** Effort levels the model accepts: `[]` = no effort control, undefined = unknown. */
-    effortLevels?: string[]
-}
-
-export type ClaudeModelsResponse = {
-    success: boolean
-    availableModels?: ClaudeModelSummary[]
-    error?: string
-}
-
-export type PiCommandSummary = {
-    name: string
-    description?: string
-    source: 'extension' | 'prompt' | 'skill'
-}
-
-export type PiCommandsResponse = {
-    success: boolean
-    commands?: PiCommandSummary[]
-    error?: string
-}
 
 export type SlashCommand = {
     name: string

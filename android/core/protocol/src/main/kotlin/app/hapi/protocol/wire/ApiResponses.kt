@@ -26,6 +26,7 @@ data class MessagesPage(
     val hasMore: Boolean,
     val readThroughRevision: Long? = null,
 )
+
 /** `GET /api/sessions/:id/messages` — messages in ascending display order. */
 @Serializable
 data class MessagesResponse(
@@ -146,8 +147,6 @@ data class ReopenSessionResponse(
     val ok: Boolean = true,
     val sessionId: String,
     val resumed: Boolean,
-    /** `'acp' | 'stream-json'` (cursor only). */
-    val cursorSessionProtocol: String? = null,
 )
 
 /**
@@ -291,10 +290,7 @@ data class AgentAvailabilityEntry(
 
 /**
  * `GET /api/machines/:id/codex-models` (also the session-level twin) —
- * RPC-wrapped: check [success]. A runner that does not expose the machine RPC
- * answers 503 `{success:false, code:'rpc_target_missing'}` (surfaces as
- * [app.hapi.data.api] ApiError, not this body). Added for B-M3d (new-session
- * codex model picker); `CodexModelsResponse` in `shared/src/apiTypes.ts`.
+ * RPC-wrapped: check [success].
  */
 @Serializable
 data class CodexModelsResponse(
@@ -314,33 +310,6 @@ data class CodexModelSummary(
     val supportedReasoningEfforts: List<String>? = null,
     /** Service tier ids advertised for this model in the current auth/plan context (e.g. `fast`). */
     val serviceTiers: List<String>? = null,
-)
-
-/**
- * `GET /api/machines/:id/grok-models?cwd=` (RPC-wrapped: check [success]) —
- * the directory-scoped Grok probe; `GrokModelsResponse` in
- * `shared/src/apiTypes.ts`. This slice consumes only
- * [autoPermissionModeSupported] (the create-form Auto gate); model discovery
- * stays deferred and unknown fields are ignored by [HapiJson].
- */
-@Serializable
-data class GrokModelsResponse(
-    val success: Boolean,
-    val availableModels: List<GrokModelSummary>? = null,
-    val currentModelId: String? = null,
-    /**
-     * Nullable on purpose: the server may omit it, and the gate fires only on
-     * a literal `false` (web guards with `=== false`).
-     */
-    val autoPermissionModeSupported: Boolean? = null,
-    val error: String? = null,
-)
-
-/** `GrokModelSummary` (`shared/src/apiTypes.ts`). */
-@Serializable
-data class GrokModelSummary(
-    val modelId: String,
-    val name: String? = null,
 )
 
 /** `POST /api/sessions/:id/upload` (RPC-wrapped: check [success]). */

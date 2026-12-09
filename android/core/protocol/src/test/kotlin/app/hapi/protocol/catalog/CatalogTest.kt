@@ -1,142 +1,127 @@
 package app.hapi.protocol.catalog
 
+import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.SessionMetadata
+import app.hapi.protocol.wire.stringOrNull
+import java.io.File
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Catalog data pinned against `shared/src/modes.ts`, `shared/src/copilotModes.ts`
- * and `shared/src/flavors.ts`.
- *
- * TODO(K6): once track K lands `shared/fixtures/catalogs/modes.json`
- * (generated from `shared/src/modes.ts`), replace these hardcoded
- * expectations with assertions against that file so catalog drift turns this
- * suite red automatically.
+ * Catalog conformance pinned against `shared/fixtures/catalogs/modes.json`
+ * (generated from `shared/src/modes.ts`) and `shared/src/flavors.ts`.
  */
 class CatalogTest {
+
+    private val modesFixture by lazy {
+        val path = System.getProperty("hapi.fixtures.dir")
+        assertNotNull(path, "hapi.fixtures.dir system property not set (see core/protocol/build.gradle.kts)")
+        val file = File(path, "catalogs/modes.json")
+        assertTrue(file.isFile, "modes catalog fixture does not exist: $file")
+        HapiJson.parseToJsonElement(file.readText()).jsonObject
+    }
 
     @Test
     fun `permission mode ids follow PERMISSION_MODES declaration order`() {
         assertEquals(
             listOf(
-                "default", "acceptEdits", "auto", "bypassPermissions", "plan",
-                "ask", "debug", "autoReview", "read-only", "safe-yolo", "yolo",
+                "default", "auto", "plan", "autoReview", "read-only", "yolo",
                 "request-review", "agent-decides", "always-proceed",
             ),
-            PermissionMode.entries.map { it.wireId }
+            PermissionMode.entries.map { it.wireId },
         )
     }
 
     @Test
-    fun `labels and tones match modes-ts`() {
-        assertEquals("Yolo", PermissionMode.BypassPermissions.label)
-        assertEquals(PermissionModeTone.Danger, PermissionMode.BypassPermissions.tone)
-        assertEquals("Plan Mode", PermissionMode.Plan.label)
-        assertEquals(PermissionModeTone.Info, PermissionMode.Plan.tone)
-        assertEquals("Accept Edits", PermissionMode.AcceptEdits.label)
-        assertEquals(PermissionModeTone.Warning, PermissionMode.AcceptEdits.tone)
-        assertEquals("Auto", PermissionMode.AutoReview.label)
-        assertEquals("Read Only", PermissionMode.ReadOnly.label)
-        assertEquals(PermissionModeTone.Neutral, PermissionMode.Default.tone)
-        assertEquals(PermissionModeTone.Danger, PermissionMode.AlwaysProceed.tone)
+    fun `per-flavor permission modes match shared fixtures modes-json`() {
+        val byFlavor = modesFixture.getValue("permissionModesByFlavor").jsonObject
+        assertEquals(setOf("agy", "codex", "dsh"), byFlavor.keys)
+
+        for ((flavor, entriesJson) in byFlavor) {
+            val expected = entriesJson.jsonArray.map { entry ->
+                val obj = entry.jsonObject
+                Triple(
+                    obj.getValue("mode").stringOrNull,
+                    obj.getValue("label").stringOrNull,
+                    obj.getValue("tone").stringOrNull,
+                )
+            }
+            val actual = PermissionModes.forFlavor(flavor).map { mode ->
+                Triple(mode.wireId, mode.label, mode.tone.name.lowercase())
+            }
+            assertEquals(expected, actual, "permission modes drift for flavor=$flavor")
+        }
+
+        // Unknown / null / retired flavors return emptyList().
+        assertTrue(PermissionModes.forFlavor(null).isEmpty())
+        assertTrue(PermissionModes.forFlavor("mystery-agent").isEmpty())
+        assertTrue(PermissionModes.forFlavor("claude").isEmpty())
     }
 
     @Test
-    fun `per-flavor mode lists match getPermissionModesForFlavor`() {
-        assertEquals(
-            listOf("default", "acceptEdits", "auto", "bypassPermissions", "plan"),
-            PermissionModes.forFlavor("claude").map { it.wireId }
-        )
-        assertEquals(
-            listOf("default", "read-only", "autoReview", "yolo"),
-            PermissionModes.forFlavor("codex").map { it.wireId }
-        )
-        assertEquals(
-            listOf("default", "read-only", "safe-yolo", "yolo"),
-            PermissionModes.forFlavor("gemini").map { it.wireId }
-        )
-        // kimi/copilot share the gemini list.
-        assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("kimi"))
-        assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("copilot"))
-        assertEquals(
-            listOf("default", "auto", "plan", "bypassPermissions"),
-            PermissionModes.forFlavor("grok").map { it.wireId }
-        )
-        assertEquals(
-            listOf("default", "plan", "yolo"),
-            PermissionModes.forFlavor("opencode").map { it.wireId }
-        )
-        assertEquals(
-            listOf("request-review", "agent-decides", "always-proceed"),
-            PermissionModes.forFlavor("agy").map { it.wireId }
-        )
-        assertEquals(
-            listOf("default", "plan", "ask", "debug", "autoReview", "yolo"),
-            PermissionModes.forFlavor("cursor").map { it.wireId }
-        )
-        // Pi has no runtime permission switching.
-        assertTrue(PermissionModes.forFlavor("pi").isEmpty())
-        // Unknown / null flavors fall back to the Claude list.
-        assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor(null))
-        assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor("mystery-agent"))
+    fun `codex collaboration modes match shared fixtures modes-json`() {
+        val expected = modesFixture.getValue("codexCollaborationModes").jsonArray.map { entry ->
+            val obj = entry.jsonObject
+            obj.getValue("mode").stringOrNull to obj.getValue("label").stringOrNull
+        }
+        val actual = CodexCollaborationMode.entries.map { it.wireId to it.label }
+        assertEquals(expected, actual)
     }
 
     @Test
     fun `mode allowance mirrors isPermissionModeAllowedForFlavor`() {
-        assertTrue(PermissionModes.isAllowedForFlavor(PermissionMode.Plan, "claude"))
-        assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.AcceptEdits, "codex"))
-        assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.Yolo, "pi"))
+        assertTrue(PermissionModes.isAllowedForFlavor(PermissionMode.Plan, "dsh"))
+        assertTrue(PermissionModes.isAllowedForFlavor(PermissionMode.RequestReview, "agy"))
+        assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.RequestReview, "codex"))
+        assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.Yolo, "dsh"))
+        assertFalse(PermissionModes.isAllowedForFlavor(PermissionMode.Default, "unknown"))
     }
 
     @Test
-    fun `agent flavors match AGENT_FLAVORS and CREATABLE excludes gemini`() {
-        assertEquals(
-            listOf("agy", "claude", "codex", "dsh", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi"),
-            AgentFlavor.KNOWN.map { it.id }
-        )
-        assertFalse(AgentFlavor.CREATABLE.contains(AgentFlavor.Gemini))
-        assertEquals(AgentFlavor.KNOWN.size - 1, AgentFlavor.CREATABLE.size)
-        assertEquals(AgentFlavor.Claude, AgentFlavor.from("claude"))
+    fun `agent flavors match active AGENT_FLAVORS`() {
+        assertEquals(listOf("agy", "codex", "dsh"), AgentFlavor.KNOWN.map { it.id })
+        assertEquals(AgentFlavor.KNOWN, AgentFlavor.CREATABLE)
+        assertEquals(AgentFlavor.Agy, AgentFlavor.from("agy"))
+        assertEquals(AgentFlavor.Codex, AgentFlavor.from("codex"))
+        assertEquals(AgentFlavor.Dsh, AgentFlavor.from("dsh"))
         assertEquals(AgentFlavor.Other("newagent"), AgentFlavor.from("newagent"))
         assertNull(AgentFlavor.from(null))
-        assertTrue(AgentFlavor.isKnown("pi"))
+        assertTrue(AgentFlavor.isKnown("dsh"))
+        assertFalse(AgentFlavor.isKnown("claude"))
         assertFalse(AgentFlavor.isKnown("newagent"))
     }
 
     @Test
     fun `flavor capabilities and labels match flavors-ts`() {
-        assertTrue(Flavors.supportsEffort("claude"))
-        assertTrue(Flavors.supportsEffort("grok"))
-        assertTrue(Flavors.supportsEffort("pi"))
+        assertTrue(Flavors.supportsEffort("agy"))
+        assertTrue(Flavors.supportsEffort("dsh"))
         assertFalse(Flavors.supportsEffort("codex"))
         assertFalse(Flavors.supportsEffort(null))
         assertTrue(AgentFlavor.KNOWN.all { Flavors.supportsModelChange(it.id) })
-        assertTrue(Flavors.supportsEffort("dsh"))
         assertFalse(Flavors.supportsModelChange("unknown"))
         assertEquals("Antigravity", Flavors.label("agy"))
-        assertEquals("Grok Build", Flavors.label("grok"))
-        assertEquals("OpenCode", Flavors.label("opencode"))
+        assertEquals("Codex", Flavors.label("codex"))
         assertEquals("DeepSeek Harness", Flavors.label("dsh"))
         assertEquals("Unknown", Flavors.label("mystery"))
-        assertTrue(Flavors.isCodexFamily("copilot"))
-        assertFalse(Flavors.isCodexFamily("claude"))
-        assertFalse(Flavors.isCodexFamily("cursor"))
-        assertFalse(Flavors.isCodexFamily("pi"))
+        assertTrue(Flavors.isCodexFamily("codex"))
+        assertFalse(Flavors.isCodexFamily("agy"))
+        assertFalse(Flavors.isCodexFamily("dsh"))
     }
 
     @Test
-    fun `collaboration and copilot agent modes match the ts catalogs`() {
-        assertEquals(listOf("default", "plan"), CodexCollaborationMode.entries.map { it.wireId })
-        assertEquals("Plan", CodexCollaborationMode.Plan.label)
-
-        assertEquals(listOf("interactive", "plan", "autopilot"), CopilotAgentMode.entries.map { it.wireId })
-        assertEquals("Autopilot", CopilotAgentMode.Autopilot.label)
-        // Legacy 'fleet' (and anything invalid) coerces to Interactive.
-        assertEquals(CopilotAgentMode.Interactive, CopilotAgentMode.normalize("fleet"))
-        assertEquals(CopilotAgentMode.Interactive, CopilotAgentMode.normalize("nonsense"))
-        assertEquals(CopilotAgentMode.Interactive, CopilotAgentMode.normalize(null))
-        assertEquals(CopilotAgentMode.Plan, CopilotAgentMode.normalize("plan"))
+    fun `steering support is restricted to codex`() {
+        assertEquals(setOf("codex"), SteeringSupport.SUPPORTED_FLAVORS)
+        assertTrue(SteeringSupport.isSupportedForFlavor("codex"))
+        assertFalse(SteeringSupport.isSupportedForFlavor("agy"))
+        assertFalse(SteeringSupport.isSupportedForFlavor("dsh"))
+        assertTrue(SteeringSupport.isSupported(SessionMetadata(path = "/p", host = "h", flavor = "codex")))
+        assertFalse(SteeringSupport.isSupported(SessionMetadata(path = "/p", host = "h", flavor = "agy")))
+        assertFalse(SteeringSupport.isSupported(null))
     }
 }

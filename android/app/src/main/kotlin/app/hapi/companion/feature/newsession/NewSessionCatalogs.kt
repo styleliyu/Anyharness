@@ -1,41 +1,12 @@
 package app.hapi.companion.feature.newsession
 
-/**
- * A `(wire value, display label)` pair for the option pickers. [enabled]
- * covers per-option gating (grok's Auto mode when the machine reports the
- * capability as false); every static catalog keeps the default.
- */
+/** A `(wire value, display label)` pair for option pickers. */
 data class OptionItem(val value: String, val label: String, val enabled: Boolean = true)
 
-/**
- * Static option catalogs for the create form — data ports of
- * `shared/src/models.ts` (`CLAUDE_MODEL_LABELS`), `shared/src/effort.ts`
- * (`CLAUDE_EFFORT_LABELS`) and the web `CODEX_REASONING_EFFORT_OPTIONS`
- * (`web/src/components/NewSession/types.ts`). Kept in the feature (not
- * `:core:protocol`'s catalog package) because they are create-form option
- * lists, not wire-format contracts.
- */
+/** Static option catalogs for the new-session create form. */
 object NewSessionCatalogs {
 
-    /** `'auto'` sentinel rows use the web's "Default" label. */
-    val CLAUDE_MODELS: List<OptionItem> = listOf(
-        OptionItem("auto", "Default"),
-        OptionItem("opus", "Opus"),
-        OptionItem("fable", "Fable"),
-        OptionItem("sonnet", "Sonnet"),
-        OptionItem("haiku", "Haiku"),
-    )
-
-    val CLAUDE_EFFORTS: List<OptionItem> = listOf(
-        OptionItem("auto", "Auto"),
-        OptionItem("low", "Low"),
-        OptionItem("medium", "Medium"),
-        OptionItem("high", "High"),
-        OptionItem("xhigh", "XHigh"),
-        OptionItem("max", "Max"),
-    )
-
-    /** Static codex fallback when the model row advertises no efforts (web drops `max` for codex). */
+    /** Static codex fallback when the model row advertises no efforts. */
     val CODEX_REASONING_EFFORTS: List<OptionItem> = listOf(
         OptionItem("default", "Default"),
         OptionItem("low", "Low"),

@@ -113,7 +113,6 @@ fun NewSessionScreen(
             onPermissionModeSelected = viewModel::setPermissionMode,
             onYoloToggle = viewModel::setYolo,
             onCollaborationModeSelected = viewModel::setCollaborationMode,
-            onCopilotAgentModeSelected = viewModel::setCopilotAgentMode,
             onServiceTierSelected = viewModel::setServiceTier,
             onCreate = viewModel::create,
         )
@@ -152,7 +151,6 @@ internal fun NewSessionContent(
     onPermissionModeSelected: (String) -> Unit,
     onYoloToggle: (Boolean) -> Unit,
     onCollaborationModeSelected: (String) -> Unit,
-    onCopilotAgentModeSelected: (String) -> Unit,
     onServiceTierSelected: (String) -> Unit,
     onCreate: () -> Unit,
 ) {
@@ -213,15 +211,6 @@ internal fun NewSessionContent(
                 selected = form.collaborationMode,
                 enabled = !state.isSpawning,
                 onSelect = onCollaborationModeSelected,
-            )
-        }
-        if (state.showCopilotAgentMode) {
-            OptionDropdown(
-                label = stringResource(R.string.new_session_copilot_agent_mode),
-                options = state.copilotAgentModeOptions,
-                selected = form.copilotAgentMode,
-                enabled = !state.isSpawning,
-                onSelect = onCopilotAgentModeSelected,
             )
         }
         if (state.showFastMode) {
@@ -528,13 +517,6 @@ private fun PermissionSection(
                 enabled = !state.isSpawning,
                 onSelect = onPermissionModeSelected,
             )
-            if (state.grokAutoUnavailable) {
-                Text(
-                    text = stringResource(R.string.new_session_grok_auto_unavailable_desc),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
 
         is PermissionUi.YoloToggle -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -675,18 +657,15 @@ private fun previewState(form: NewSessionForm): NewSessionUiState = NewSessionUi
     ),
     agentAvailabilityLoading = false,
     agentAvailabilityError = null,
-    modelOptions = NewSessionCatalogs.CLAUDE_MODELS,
+    modelOptions = null,
     modelsLoading = false,
     modelsError = null,
-    effortOptions = NewSessionCatalogs.CLAUDE_EFFORTS,
+    effortOptions = null,
     reasoningEffortOptions = null,
     permission = PermissionUi.YoloToggle("Yolo"),
-    grokAutoUnavailable = false,
     showCollaborationMode = false,
     collaborationModeOptions = emptyList(),
     showFastMode = false,
-    showCopilotAgentMode = false,
-    copilotAgentModeOptions = emptyList(),
     worktreeNameError = null,
     isSpawning = false,
     spawnError = null,
@@ -696,12 +675,12 @@ private fun previewState(form: NewSessionForm): NewSessionUiState = NewSessionUi
 
 @Preview(showBackground = true)
 @Composable
-private fun NewSessionPreviewClaude() {
+private fun NewSessionPreviewAgy() {
     HapiTheme {
         Surface {
             NewSessionContent(
                 state = previewState(
-                    NewSessionForm(machineId = "m1", directory = "/data/github/hap", agent = "claude"),
+                    NewSessionForm(machineId = "m1", directory = "/data/github/hap", agent = "agy"),
                 ),
                 onMachineSelected = {},
                 onDirectoryChange = {},
@@ -716,7 +695,6 @@ private fun NewSessionPreviewClaude() {
                 onPermissionModeSelected = {},
                 onYoloToggle = {},
                 onCollaborationModeSelected = {},
-                onCopilotAgentModeSelected = {},
                 onServiceTierSelected = {},
                 onCreate = {},
             )
@@ -767,7 +745,6 @@ private fun NewSessionPreviewCodexWorktree() {
                 onPermissionModeSelected = {},
                 onYoloToggle = {},
                 onCollaborationModeSelected = {},
-                onCopilotAgentModeSelected = {},
                 onServiceTierSelected = {},
                 onCreate = {},
             )

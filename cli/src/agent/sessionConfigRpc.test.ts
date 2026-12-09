@@ -20,11 +20,11 @@ function createRpcHarness() {
 
 describe('sessionConfigRpc', () => {
     it('rejects permission modes that are not allowed for the agent flavor', () => {
-        expect(() => resolveSessionConfigPermissionMode('bypassPermissions', 'gemini')).toThrow('Invalid permission mode')
+        expect(() => resolveSessionConfigPermissionMode('bypassPermissions', 'codex')).toThrow('Invalid permission mode')
     })
 
-    it('accepts OpenCode plan permission mode', () => {
-        expect(resolveSessionConfigPermissionMode('plan', 'opencode')).toBe('plan')
+    it('accepts DSH plan permission mode', () => {
+        expect(resolveSessionConfigPermissionMode('plan', 'dsh')).toBe('plan')
     })
 
     it('accepts null model for agents that support model config', () => {
@@ -43,7 +43,7 @@ describe('sessionConfigRpc', () => {
 
         registerSessionConfigRpc({
             rpcHandlerManager: harness.rpcHandlerManager,
-            flavor: 'opencode',
+            flavor: 'dsh',
             modelMode: 'nullable',
             onApply
         })
@@ -94,7 +94,7 @@ describe('sessionConfigRpc', () => {
 
         registerSessionConfigRpc({
             rpcHandlerManager: harness.rpcHandlerManager,
-            flavor: 'cursor',
+            flavor: 'codex',
             modelMode: 'ignore',
             appliedFallback: () => ({ permissionMode: 'default' }),
             onApply
@@ -114,7 +114,7 @@ describe('sessionConfigRpc', () => {
 
         registerSessionConfigRpc({
             rpcHandlerManager: harness.rpcHandlerManager,
-            flavor: 'opencode',
+            flavor: 'codex',
             modelReasoningEffortMode: 'nullable',
             onApply
         })
@@ -125,13 +125,13 @@ describe('sessionConfigRpc', () => {
         expect(onApply).toHaveBeenCalledWith({ modelReasoningEffort: 'high' })
     })
 
-    it('applies nullable launch effort for Grok runtime switching', async () => {
+    it('applies nullable launch effort for DSH runtime switching', async () => {
         const harness = createRpcHarness()
         const onApply = vi.fn()
 
         registerSessionConfigRpc({
             rpcHandlerManager: harness.rpcHandlerManager,
-            flavor: 'grok',
+            flavor: 'dsh',
             effortMode: 'nullable',
             onApply
         })
@@ -147,7 +147,7 @@ describe('sessionConfigRpc', () => {
 
         registerSessionConfigRpc({
             rpcHandlerManager: harness.rpcHandlerManager,
-            flavor: 'cursor',
+            flavor: 'codex',
             onApply: vi.fn()
         })
 

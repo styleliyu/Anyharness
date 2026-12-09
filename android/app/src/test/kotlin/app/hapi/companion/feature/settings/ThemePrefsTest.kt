@@ -16,11 +16,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
-/**
- * Theme/language pref round-trips against a real temp-file Preferences
- * DataStore (pure JVM), including the cold-start reload path and unknown-value
- * degradation.
- */
 class ThemePrefsTest {
 
     @get:Rule
@@ -46,7 +41,6 @@ class ThemePrefsTest {
             firstScope.coroutineContext[Job]?.cancelAndJoin()
         }
 
-        // "Second process": a fresh DataStore over the same file.
         val secondScope = newScope()
         try {
             val prefs = ThemePrefs(testPreferencesDataStore(secondScope, file))
@@ -77,13 +71,9 @@ class ThemePrefsTest {
             val dataStore = testPreferencesDataStore(scope, storeFile("junk"))
             dataStore.edit {
                 it[ThemePrefs.MODE_KEY] = "amoled-ultra"
-                it[LanguagePrefs.LANGUAGE_KEY] = "klingon"
                 it[ThemePrefs.PRESET_KEY] = "windows-95"
             }
             assertEquals(ThemeMode.LIGHT, ThemePrefs(dataStore).settings.first().mode)
-            // Unknown language keys degrade to follow-system (B-M5a default).
-            assertEquals(AppLanguage.SYSTEM, LanguagePrefs(dataStore).language.first())
-            // Unknown preset ids degrade to the built-in schemes.
             assertEquals(
                 ColorThemePreset.DEFAULT,
                 ThemePrefs(dataStore).settings.first().preset,
@@ -105,9 +95,6 @@ class ThemePrefsTest {
                 ColorThemePreset.NORD,
                 prefs.settings.first().preset,
             )
-            // Switching back stores "default" explicitly: "never configured"
-            // and "deliberately default" persist identically on Android,
-            // where the key always carries a value.
             prefs.setPreset(ColorThemePreset.DEFAULT)
             assertEquals(
                 ColorThemePreset.DEFAULT,
@@ -127,26 +114,6 @@ class ThemePrefsTest {
             )
         } finally {
             secondScope.coroutineContext[Job]?.cancelAndJoin()
-        }
-    }
-
-    @Test
-    fun `language choice round-trips and coexists with theme keys`() = runTest {
-        val scope = newScope()
-        try {
-            val dataStore = testPreferencesDataStore(scope, storeFile("lang"))
-            val language = LanguagePrefs(dataStore)
-            val theme = ThemePrefs(dataStore)
-
-            // Nothing stored yet: follow-system is the B-M5a default.
-            assertEquals(AppLanguage.SYSTEM, language.language.first())
-            language.setLanguage(AppLanguage.SIMPLIFIED_CHINESE)
-            theme.setMode(ThemeMode.DARK)
-
-            assertEquals(AppLanguage.SIMPLIFIED_CHINESE, language.language.first())
-            assertEquals(ThemeMode.DARK, theme.settings.first().mode)
-        } finally {
-            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 }

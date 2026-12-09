@@ -702,7 +702,7 @@ class ChatViewModelInteractionTest {
         harness.api.sendFailures += ApiError(
             status = 409,
             message = "目标对话与桌面当前激活窗口不匹配，已阻止发送以防发错窗口",
-            code = "BRIDGE_UI_MISMATCH",
+            code = "bridge_ui_mismatch",
         )
         harness.viewModel.start()
         testScheduler.runCurrent()
@@ -720,7 +720,7 @@ class ChatViewModelInteractionTest {
 
         val mismatch = harness.viewModel.bridgeMismatch.first { it != null }
         assertNotNull(mismatch)
-        assertEquals("BRIDGE_UI_MISMATCH", mismatch.code)
+        assertEquals("bridge_ui_mismatch", mismatch.code)
         assertTrue(mismatch.isConversationMismatch)
         assertTrue(mismatch.message.contains("激活窗口"))
         assertEquals("发给项目 A 的指令", harness.viewModel.composer.value.text)
@@ -1562,16 +1562,16 @@ class ChatViewModelInteractionTest {
             notice = harness.viewModel.events.filterIsInstance<ChatEvent.Notice>().first().notice
         }
 
-        harness.viewModel.setPermissionMode(PermissionMode.AcceptEdits)
+        harness.viewModel.setPermissionMode(PermissionMode.Plan)
         // Optimistic flip is visible synchronously in the detail cache.
-        assertEquals("acceptEdits", harness.sessionStore.currentDetail(IX_SESSION)?.permissionMode)
+        assertEquals("plan", harness.sessionStore.currentDetail(IX_SESSION)?.permissionMode)
 
         collector.join()
         assertIs<ChatNotice.ConfigUpdateFailed>(notice)
         // Rollback = reload server truth (scripted detail carries "default").
         assertEquals("default", harness.sessionStore.currentDetail(IX_SESSION)?.permissionMode)
         assertTrue(harness.sessionStore.calls.value.count { it == "loadDetail:$IX_SESSION" } >= 2)
-        assertEquals(listOf("mode:acceptEdits"), harness.api.configCalls.value)
+        assertEquals(listOf("mode:plan"), harness.api.configCalls.value)
     }
 
     @Test
@@ -1621,8 +1621,8 @@ class ChatViewModelInteractionTest {
         harness.sessionStore.setDetail(
             detail(flavor = "claude", agentState = AgentState(controlledByUser = true)),
         )
-        harness.viewModel.setPermissionMode(PermissionMode.AcceptEdits)
-        harness.api.configCalls.first { "mode:acceptEdits" in it }
+        harness.viewModel.setPermissionMode(PermissionMode.Plan)
+        harness.api.configCalls.first { "mode:plan" in it }
     }
 
     @Test
@@ -1631,8 +1631,8 @@ class ChatViewModelInteractionTest {
         harness.viewModel.start()
         harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
 
-        harness.viewModel.setPermissionMode(PermissionMode.AcceptEdits)
-        harness.api.configCalls.first { "mode:acceptEdits" in it }
+        harness.viewModel.setPermissionMode(PermissionMode.Plan)
+        harness.api.configCalls.first { "mode:plan" in it }
     }
 
     @Test

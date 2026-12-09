@@ -19,7 +19,6 @@ import app.hapi.companion.HapiApp
 import app.hapi.companion.MainActivity
 import app.hapi.companion.R
 import app.hapi.companion.di.HubGraph
-import app.hapi.companion.di.localizedForAppLanguage
 import app.hapi.companion.fcm.PushNotifications
 import app.hapi.companion.feature.home.taskStatusLabel
 import app.hapi.data.sse.ConnectionState
@@ -63,7 +62,7 @@ class TaskWatchService : Service() {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + serviceExceptionHandler)
     private val graph get() = (application as HapiApp).appGraph
-    private val strings get() = localizedForAppLanguage(graph.appLanguage.value)
+    private val strings get() = this
     private var monitorJob: Job? = null
     private var capsule: TaskCapsule? = null
     private var current = TaskWatchState()
@@ -611,7 +610,7 @@ class TaskWatchService : Service() {
                 builder,
                 app.hapi.data.push.PushPayload(
                     type, "task-watch", actionSession,
-                    state.title, null, state.title, statusText(state), state.requestId, null, "1", null,
+                    state.title, null, state.title, statusText(state), state.requestId, null, "1",
                     sourceHubUrl = target.hubUrl,
                 ),
                 state.queueControl,

@@ -1,60 +1,21 @@
-import chalk from 'chalk'
 import { agyCommand } from './agy'
-import { authCommand } from './auth'
 import { codexCommand } from './codex'
 import { dshCommand } from './dsh'
-import { connectCommand } from './connect'
-import { runnerCommand } from './runner'
-import { resumeCommand } from './resume'
-import { doctorCommand } from './doctor'
 import { mcpCommand } from './mcp'
-import { mcpProxyCommand } from './mcpProxy'
-import { notifyCommand } from './notify'
 import { hubCommand } from './hub'
 import { hostCommand } from './host'
-import { pingPeerCommand } from './pingPeer'
-import { inspectPeerCommand } from './inspectPeer'
-import { spawnPeerCommand } from './spawnPeer'
-import { usageCommand } from './usage'
-import { setModeCommand } from './setMode'
+import { runnerCommand } from './runner'
 import type { CommandContext, CommandDefinition } from './types'
-
-// Gemini CLI was sunset (Google stopped serving the consumer Gemini CLI on
-// 2026-06-18) so the agent is no longer launchable. Keep an explicit tombstone
-// command so `hapi gemini` explains why the agent is no longer available.
-const removedGeminiCommand: CommandDefinition = {
-    name: 'gemini',
-    requiresRuntimeAssets: false,
-    run: async () => {
-        console.error(
-            chalk.red('Error:'),
-            'Gemini CLI is no longer supported and cannot be launched (Google sunset the consumer Gemini CLI on 2026-06-18). Existing Gemini sessions remain viewable in the web UI.'
-        )
-        process.exit(1)
-    }
-}
 
 const COMMANDS: CommandDefinition[] = [
     agyCommand,
-    authCommand,
-    connectCommand,
     codexCommand,
     dshCommand,
-    removedGeminiCommand,
     mcpCommand,
-    mcpProxyCommand,
     hubCommand,
     hostCommand,
     { ...hubCommand, name: 'server' },
-    doctorCommand,
-    resumeCommand,
     runnerCommand,
-    notifyCommand,
-    pingPeerCommand,
-    inspectPeerCommand,
-    spawnPeerCommand,
-    setModeCommand,
-    usageCommand
 ]
 
 const commandMap = new Map<string, CommandDefinition>()

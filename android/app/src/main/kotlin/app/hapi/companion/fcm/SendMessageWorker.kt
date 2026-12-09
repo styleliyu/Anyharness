@@ -5,17 +5,9 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.hapi.companion.R
 import app.hapi.companion.di.AppGraph
-import app.hapi.companion.di.localizedForAppLanguage
 import app.hapi.companion.di.chatDraftsDataStore
 import app.hapi.data.push.PushActionOutcome
 
-/**
- * Delivers a notification inline reply (`POST /sessions/:id/messages`
- * `{text, localId}`). The `localId` is minted once at tap time and reused
- * across retries, so a retry after a half-delivered attempt cannot enqueue
- * the message twice (the hub reconciles by localId) — same optimistic-send
- * id the in-app composer uses.
- */
 class SendMessageWorker(
     context: Context,
     params: WorkerParameters,
@@ -33,8 +25,7 @@ class SendMessageWorker(
 
         appGraph.awaitReady()
 
-        // In-app language (B-M5a): result strings resolve from the worker context.
-        val context = applicationContext.localizedForAppLanguage(appGraph.appLanguage.value)
+        val context = applicationContext
         return when (val outcome = appGraph.pushActionRunner(hubUrl).sendMessage(sessionId, text, localId)) {
             is PushActionOutcome.Success -> {
                 result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_sent), autoExpire = true)
@@ -53,8 +44,6 @@ class SendMessageWorker(
                     val drafts = app.hapi.companion.di.DataStoreChatDrafts(applicationContext.chatDraftsDataStore, hubUrl)
                     drafts.appendSharedText(sessionId, "notification:$localId", drafts.load(sessionId).orEmpty(), text)
                 }
-                // AlreadyHandled cannot happen for message sends; treat both
-                // as a hard rejection.
                 result(tag, sessionId, channelId, title, context.getString(if (outcome is PushActionOutcome.Failed && outcome.status == 409) R.string.harness_reply_preserved else R.string.notif_reply_failed), autoExpire = false)
                 Result.failure()
             }
@@ -78,7 +67,7 @@ class SendMessageWorker(
         autoExpire: Boolean,
     ) {
         PushNotifications.showActionResult(
-            applicationContext.localizedForAppLanguage(appGraph.appLanguage.value),
+            applicationContext,
             tag, sessionId, channelId, title, text, autoExpire,
         )
     }

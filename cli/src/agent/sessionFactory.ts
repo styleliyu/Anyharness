@@ -159,30 +159,15 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
 
     if (metadata.name !== undefined) preserved.name = metadata.name
     if (metadata.summary !== undefined) preserved.summary = metadata.summary
-    if (metadata.claudeSessionId !== undefined) preserved.claudeSessionId = metadata.claudeSessionId
     if (metadata.codexSessionId !== undefined) preserved.codexSessionId = metadata.codexSessionId
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
-    if (metadata.geminiSessionId !== undefined) preserved.geminiSessionId = metadata.geminiSessionId
-    if (metadata.opencodeSessionId !== undefined) preserved.opencodeSessionId = metadata.opencodeSessionId
-    if (metadata.grokSessionId !== undefined) preserved.grokSessionId = metadata.grokSessionId
     if (metadata.agySessionId !== undefined) preserved.agySessionId = metadata.agySessionId
-    if (metadata.cursorSessionId !== undefined) preserved.cursorSessionId = metadata.cursorSessionId
-    if (metadata.cursorSessionProtocol !== undefined) preserved.cursorSessionProtocol = metadata.cursorSessionProtocol
-    if (metadata.kimiSessionId !== undefined) preserved.kimiSessionId = metadata.kimiSessionId
-    if (metadata.copilotSessionId !== undefined) preserved.copilotSessionId = metadata.copilotSessionId
-    if (metadata.piSessionId !== undefined) preserved.piSessionId = metadata.piSessionId
     if (metadata.dshSessionId !== undefined) preserved.dshSessionId = metadata.dshSessionId
-    if (metadata.piResumeAttempt !== undefined) preserved.piResumeAttempt = metadata.piResumeAttempt
     if (metadata.ptyResumeAttempt !== undefined) preserved.ptyResumeAttempt = metadata.ptyResumeAttempt
     if (metadata.preferredPermissionMode !== undefined) preserved.preferredPermissionMode = metadata.preferredPermissionMode
     if (metadata.tools !== undefined) preserved.tools = metadata.tools
     if (metadata.slashCommands !== undefined) preserved.slashCommands = metadata.slashCommands
     if (metadata.worktree !== undefined) preserved.worktree = metadata.worktree
-    // Preserve cached Pi model list so the web can show models immediately
-    // on inactive-session view without waiting for an RPC round-trip.
-    if (metadata.piAvailableModels !== undefined) preserved.piAvailableModels = metadata.piAvailableModels
-    // Preserve provider-qualified Pi model selection (disambiguates duplicate modelIds).
-    if (metadata.piSelectedModel !== undefined) preserved.piSelectedModel = metadata.piSelectedModel
     if (metadata.conversationHistoryPoints !== undefined) {
         preserved.conversationHistoryPoints = metadata.conversationHistoryPoints
     }
@@ -191,9 +176,6 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     }
     if (metadata.conversationHistoryTurns !== undefined) {
         preserved.conversationHistoryTurns = metadata.conversationHistoryTurns
-    }
-    if (metadata.conversationHistoryEntryIds !== undefined) {
-        preserved.conversationHistoryEntryIds = metadata.conversationHistoryEntryIds
     }
     if (metadata.conversationHistoryDiverged !== undefined) {
         preserved.conversationHistoryDiverged = metadata.conversationHistoryDiverged

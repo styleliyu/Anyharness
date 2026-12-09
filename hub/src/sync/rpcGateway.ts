@@ -1,49 +1,31 @@
-import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
+import type { AgentFlavor, CodexCollaborationMode, PermissionMode } from '@hapi/protocol/types'
 import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import {
     ArchiveCodexSessionRpcResponseSchema,
     AgentAvailabilityResponseSchema,
-    CursorChatStoreStatusSchema,
     ListCodexSessionsRpcResponseSchema,
     ListLocalAgentSessionsRpcResponseSchema,
-    ListOpencodeSessionsRpcResponseSchema,
-    ListPiSessionsRpcResponseSchema,
     LoadLocalAgentSessionMessagesRpcResponseSchema
 } from '@hapi/protocol/apiTypes'
 import type {
     AgyModelsResponse,
-    ClaudeModelsResponse,
     AgentAvailabilityResponse,
     CodexModelSummary,
     CodexModelsResponse,
     CommandResponse,
-    CursorModelSummary,
-    CursorModelsResponse,
-    CursorChatStoreStatus,
     DeleteUploadResponse,
     DirectoryEntry,
     DshModelsResponse,
     FileReadResponse,
     GeneratedImageResponse,
     ImplementCodexPlanResult,
-    CopilotModelsResponse,
-    GrokModelsResponse,
-    KimiModelsResponse,
-    GrokReasoningEffortResponse,
     ListDirectoryResponse,
     ListCodexSessionsRpcResponse,
     ListLocalAgentSessionsRpcResponse,
-    ListPiSessionsRpcResponse,
-    ListOpencodeSessionsRpcResponse,
     LoadLocalAgentSessionMessagesRpcResponse,
     LocalAgentSessionFlavor,
     ArchiveCodexSessionRpcResponse,
-    OpencodeModelsResponse,
-    OpencodeModelSummary,
-    OpencodeModelVariantsResponse,
-    OpencodeReasoningEffortResponse,
     PathExistsResponse,
-    PiModelsResponse,
     SlashCommandsResponse,
     StatFilesResponse,
     UploadFileResponse,
@@ -132,24 +114,9 @@ export type RpcPathExistsResponse = PathExistsResponse
 export type RpcCodexModel = CodexModelSummary
 export type RpcListCodexModelsResponse = CodexModelsResponse
 export type RpcListCodexSessionsResponse = ListCodexSessionsRpcResponse
-export type RpcListPiSessionsResponse = ListPiSessionsRpcResponse
-export type RpcListOpencodeSessionsResponse = ListOpencodeSessionsRpcResponse
 export type RpcArchiveCodexSessionResponse = ArchiveCodexSessionRpcResponse
-export type RpcCursorModel = CursorModelSummary
-export type RpcListCursorModelsResponse = CursorModelsResponse
-export type RpcCursorChatStoreStatus = CursorChatStoreStatus
-export type RpcOpencodeModel = OpencodeModelSummary
-export type RpcListOpencodeModelsResponse = OpencodeModelsResponse
-export type RpcListOpencodeModelVariantsResponse = OpencodeModelVariantsResponse
-export type RpcListGrokModelsResponse = GrokModelsResponse
-export type RpcListCopilotModelsResponse = CopilotModelsResponse
-export type RpcListKimiModelsResponse = KimiModelsResponse
-export type RpcListGrokReasoningEffortOptionsResponse = GrokReasoningEffortResponse
-export type RpcListOpencodeReasoningEffortOptionsResponse = OpencodeReasoningEffortResponse
 export type RpcListAgyModelsResponse = AgyModelsResponse
 export type RpcListDshModelsResponse = DshModelsResponse
-export type RpcListPiModelsResponse = PiModelsResponse
-export type RpcListClaudeModelsResponse = ClaudeModelsResponse
 
 export class RpcGateway {
     queueConnection(sessionId: string, namespace: string): string | undefined {
@@ -274,17 +241,9 @@ export class RpcGateway {
             modelReasoningEffort?: string | null
             effort?: string | null
             collaborationMode?: CodexCollaborationMode
-            copilotAgentMode?: CopilotAgentMode
         }
     ): Promise<unknown> {
         return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfig, config)
-    }
-
-    async refreshPiModelCatalog(sessionId: string, connectionId: string): Promise<unknown> {
-        return this.sessionRpc(sessionId, RPC_METHODS.RefreshPiModelCatalog, { connectionId }, 20_000)
-    }
-    async confirmPiConfiguration(sessionId: string, request: { operationId: string; runtimeId: string; observedAt: number; action: 'observe' | 'accept' }) {
-        return this.sessionRpc(sessionId, RPC_METHODS.ConfirmPiConfiguration, request)
     }
 
     async killSession(sessionId: string): Promise<{ pid?: number; processStartMarker?: string }> {
@@ -329,7 +288,7 @@ export class RpcGateway {
     async spawnSession(
         machineId: string,
         directory: string,
-        agent: AgentFlavor = 'claude',
+        agent: AgentFlavor = 'codex',
         model?: string,
         modelReasoningEffort?: string,
         yolo?: boolean,
@@ -341,15 +300,10 @@ export class RpcGateway {
         serviceTier?: string,
         existingSessionId?: string,
         collaborationMode?: CodexCollaborationMode,
-        copilotAgentMode?: CopilotAgentMode,
         startingMode?: 'remote' | 'pty',
-        // Hub session id for this spawn (preallocated stub or reopen). Runner
-        // stamps `--existing-session-id` or `--hapi-session-id` by flavor; the
-        // latter is adopt-stub (create/getOrCreate with id), not reopen.
         forkSession?: boolean,
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
-        reservedSessionId?: string,
-        managedTask?: import('@hapi/protocol').HarnessManagedLaunch
+        reservedSessionId?: string
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -368,7 +322,6 @@ export class RpcGateway {
                 RPC_METHODS.SpawnHappySession,
                 {
                     type: 'spawn-in-directory',
-                    managedTask,
                     directory,
                     agent,
                     model,
@@ -382,11 +335,8 @@ export class RpcGateway {
                     serviceTier,
                     existingSessionId,
                     reservedSessionId,
-                    // Local HTTP / tracking may still read sessionId; prefer
-                    // reserved stub id, then reopen id.
                     sessionId: reservedSessionId ?? existingSessionId,
                     collaborationMode,
-                    copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true
                 },
@@ -409,7 +359,6 @@ export class RpcGateway {
                         ...(code ? { code } : {}),
                         ...(unavailableAgent ? { agent: unavailableAgent } : {}),
                         ...(childStarted === false ? { childStarted: false } : {}),
-                        ...(managedTask && obj.childExited === true ? { childExited: true } : {}),
                     }
                 }
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {
@@ -455,10 +404,6 @@ export class RpcGateway {
         return await this.machineRpc(machineId, RPC_METHODS.ResolveProjectDirectory, { path })
     }
 
-    async modelConnectionControl(machineId: string, action: string, input: Record<string, unknown>): Promise<unknown> {
-        return await this.machineRpc(machineId, RPC_METHODS.ModelConnectionControl, { action, input }, 45_000)
-    }
-
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.AgentAvailability, {})
         return AgentAvailabilityResponseSchema.parse(result)
@@ -486,20 +431,6 @@ export class RpcGateway {
             exists,
             ...(outsideWorkspaceRoots?.length ? { outsideWorkspaceRoots } : {}),
         }
-    }
-
-    async getCursorChatStoreStatus(
-        machineId: string,
-        workspacePath: string,
-        cursorSessionId: string,
-        homeDir?: string
-    ): Promise<RpcCursorChatStoreStatus> {
-        const result = await this.machineRpc(
-            machineId,
-            RPC_METHODS.CursorChatStoreStatus,
-            { workspacePath, cursorSessionId, homeDir }
-        )
-        return CursorChatStoreStatusSchema.parse(result)
     }
 
     async stopRunner(machineId: string): Promise<void> {
@@ -594,10 +525,6 @@ export class RpcGateway {
         return await this.machineRpc(machineId, RPC_METHODS.ListCodexModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCodexModelsResponse
     }
 
-    async listOpencodeModelVariantsForMachine(machineId: string, cwd?: string | null): Promise<RpcListOpencodeModelVariantsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListOpencodeModelVariants, { cwd: cwd ?? null }, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListOpencodeModelVariantsResponse
-    }
-
     async listCodexModelsForSession(sessionId: string): Promise<RpcListCodexModelsResponse> {
         return await this.sessionRpc(
             sessionId,
@@ -610,16 +537,6 @@ export class RpcGateway {
     async listCodexSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListCodexSessionsResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.ListCodexSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
         return ListCodexSessionsRpcResponseSchema.parse(result)
-    }
-
-    async listPiSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListPiSessionsResponse> {
-        const result = await this.machineRpc(machineId, RPC_METHODS.ListPiSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
-        return ListPiSessionsRpcResponseSchema.parse(result)
-    }
-
-    async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
-        const result = await this.machineRpc(machineId, RPC_METHODS.ListOpencodeSessions, { cwd: cwd ?? null, sessionIds }, MODEL_LIST_RPC_TIMEOUT_MS)
-        return ListOpencodeSessionsRpcResponseSchema.parse(result)
     }
 
     async listLocalAgentSessionsForMachine(
@@ -654,30 +571,6 @@ export class RpcGateway {
         return ArchiveCodexSessionRpcResponseSchema.parse(result)
     }
 
-    async listCursorModelsForSession(sessionId: string): Promise<RpcListCursorModelsResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ListCursorModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCursorModelsResponse
-    }
-
-    async listCursorModelsForMachine(machineId: string): Promise<RpcListCursorModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListCursorModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCursorModelsResponse
-    }
-
-    async listOpencodeModelsForSession(sessionId: string): Promise<RpcListOpencodeModelsResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ListOpencodeModels, {}) as RpcListOpencodeModelsResponse
-    }
-
-    async listOpencodeModelsForCwd(machineId: string, cwd: string): Promise<RpcListOpencodeModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListOpencodeModelsForCwd, { cwd }) as RpcListOpencodeModelsResponse
-    }
-
-    async listGrokModelsForCwd(machineId: string, cwd: string): Promise<RpcListGrokModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListGrokModelsForCwd, { cwd }) as RpcListGrokModelsResponse
-    }
-
-    async listGrokModelsForSession(sessionId: string): Promise<RpcListGrokModelsResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ListGrokModels, {}) as RpcListGrokModelsResponse
-    }
-
     async listDshModelsForMachine(machineId: string): Promise<RpcListDshModelsResponse> {
         return await this.machineRpc(machineId, RPC_METHODS.ListDshModelsForMachine, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListDshModelsResponse
     }
@@ -686,60 +579,6 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.ListDshModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListDshModelsResponse
     }
 
-    async listGrokReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListGrokReasoningEffortOptionsResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ListGrokReasoningEffortOptions, {}) as RpcListGrokReasoningEffortOptionsResponse
-    }
-
-    async listCopilotModelsForCwd(machineId: string, cwd: string): Promise<RpcListCopilotModelsResponse> {
-        return await this.machineRpc(
-            machineId,
-            RPC_METHODS.ListCopilotModelsForCwd,
-            { cwd },
-            MODEL_LIST_RPC_TIMEOUT_MS
-        ) as RpcListCopilotModelsResponse
-    }
-
-    async listCopilotModelsForSession(sessionId: string): Promise<RpcListCopilotModelsResponse> {
-        return await this.sessionRpc(
-            sessionId,
-            RPC_METHODS.ListCopilotModels,
-            {},
-            MODEL_LIST_RPC_TIMEOUT_MS
-        ) as RpcListCopilotModelsResponse
-    }
-
-    async listKimiModelsForCwd(machineId: string, cwd: string): Promise<RpcListKimiModelsResponse> {
-        return await this.machineRpc(
-            machineId,
-            RPC_METHODS.ListKimiModelsForCwd,
-            { cwd },
-            MODEL_LIST_RPC_TIMEOUT_MS
-        ) as RpcListKimiModelsResponse
-    }
-
-    /**
-     * Active-session Kimi discovery. The probe runs in the CLI that owns the
-     * session, so it works without a background runner on the machine.
-     */
-    async listKimiModelsForSession(sessionId: string): Promise<RpcListKimiModelsResponse> {
-        return await this.sessionRpc(
-            sessionId,
-            RPC_METHODS.ListKimiModels,
-            {},
-            MODEL_LIST_RPC_TIMEOUT_MS
-        ) as RpcListKimiModelsResponse
-    }
-
-    /** Generic Pi RPC call — routes all Pi-specific session RPCs through
-     *  a single entry point instead of per-method wrappers. */
-    async callPiRpc<T = unknown>(sessionId: string, method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> {
-        return await this.sessionRpc(sessionId, method, params ?? {}, timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS) as T
-    }
-
-    /**
-     * Ask the CLI to deliver one queued message into the active Pi turn
-     * (Pi native steer). Only the pi flavor registers this handler.
-     */
     async steerQueuedMessage(
         sessionId: string,
         localId: string
@@ -789,21 +628,9 @@ export class RpcGateway {
         ) as import('@hapi/protocol/apiTypes').RewindConversationRpcResult
     }
 
-    async listOpencodeReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListOpencodeReasoningEffortOptionsResponse> {
-        return await this.sessionRpc(sessionId, RPC_METHODS.ListOpencodeReasoningEffortOptions, {}) as RpcListOpencodeReasoningEffortOptionsResponse
-    }
-
     async listAgyModelsForMachine(machineId: string, options?: { refresh?: boolean }): Promise<RpcListAgyModelsResponse> {
         const params = { refresh: options?.refresh === true }
         return await this.machineRpc(machineId, RPC_METHODS.ListAgyModels, params, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListAgyModelsResponse
-    }
-
-    async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListPiModelsForMachine, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListPiModelsResponse
-    }
-
-    async listClaudeModelsForMachine(machineId: string): Promise<RpcListClaudeModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListClaudeModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListClaudeModelsResponse
     }
 
     async getAgentCapabilitiesForSession(

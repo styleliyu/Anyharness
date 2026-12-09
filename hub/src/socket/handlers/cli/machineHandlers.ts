@@ -1,17 +1,14 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
-import { HarnessAuthStateSchema } from '@hapi/protocol'
+import {
+    MachineAlivePayloadSchema,
+    type ClientToServerEvents,
+    type MachineAlivePayload
+} from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { Store, StoredMachine } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import type { CliSocketWithData } from '../../socketTypes'
 import type { AccessErrorReason, AccessResult } from './types'
-
-type MachineAlivePayload = {
-    machineId: string
-    time: number
-    health?: unknown
-}
 
 type ResolveMachineAccess = (machineId: string) => AccessResult<StoredMachine>
 
@@ -47,16 +44,17 @@ export type MachineHandlersDeps = {
 export function registerMachineHandlers(socket: CliSocketWithData, deps: MachineHandlersDeps): void {
     const { store, resolveMachineAccess, emitAccessError, onMachineAlive, onWebappEvent } = deps
 
-    socket.on('machine-alive', (data: MachineAlivePayload) => {
-        if (!data || typeof data.machineId !== 'string' || typeof data.time !== 'number') {
+    socket.on('machine-alive', (data: unknown) => {
+        const parsed = MachineAlivePayloadSchema.safeParse(data)
+        if (!parsed.success) {
             return
         }
-        const machineAccess = resolveMachineAccess(data.machineId)
+        const machineAccess = resolveMachineAccess(parsed.data.machineId)
         if (!machineAccess.ok) {
-            emitAccessError('machine', data.machineId, machineAccess.reason)
+            emitAccessError('machine', parsed.data.machineId, machineAccess.reason)
             return
         }
-        onMachineAlive?.(data)
+        onMachineAlive?.(parsed.data)
     })
 
     const handleMachineMetadataUpdate: MachineUpdateMetadataHandler = (data, cb) => {

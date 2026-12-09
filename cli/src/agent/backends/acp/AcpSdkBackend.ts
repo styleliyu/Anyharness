@@ -492,85 +492,22 @@ export class AcpSdkBackend implements AgentBackend {
         // in-flight prompt to drain so we never interleave a switch with a session/prompt.
         await this.waitForResponseComplete();
 
-        // opencode v2 removed `session/set_model` from the wire (verified
-        // 2026-10-15: "Method not found"); the replacement is
-        // `session/set_config_option` with the fixed configId "model". Only
-        // taken when the launcher opted in via `acpModelSwitchViaConfigOption`
-        // AND the session actually advertises a model config option —
-        // otherwise fall through to the legacy path below unchanged.
+        // When the launcher opted in via `acpModelSwitchViaConfigOption` AND
+        // the session advertises a model config option, use `session/set_config_option`.
         if (this.options.acpModelSwitchViaConfigOption === true) {
             const modelOption = this.sessionConfigOptions.get(sessionId)?.find((option) => option.id === 'model');
             if (modelOption) {
                 await this.setConfigOption(sessionId, 'model', modelId);
-                if (opts?.flavor === 'opencode' || opts?.flavor === 'grok') {
-                    this.updateCurrentModelOptimistic(sessionId, modelId);
-                }
                 return;
             }
         }
 
-        // ACP defines `session/set_model` ({ sessionId, modelId }) for inline model
-        // switching — see ACP SDK schema `x-method: session/set_model`. OpenCode
-        // 1.14.30 implements this exact wire name (the SDK's TypeScript helper is
-        // exposed as `unstable_setSessionModel` but the JSON-RPC method on the wire
-        // is unprefixed). Errors (including JSON-RPC 'method not found') propagate
-        // as rejections from the transport; the launcher's catch block handles them.
-        let configOptionResponse: unknown;
-        let usedConfigOption = false;
-        if (opts?.flavor === 'opencode') {
-            // OpenCode's `session/set_model` response only carries an opaque
-            // `_meta` block with no `configOptions`, so the per-session
-            // thought_level options captured at session/new go stale after an
-            // inline switch. `session/set_config_option` with configId "model"
-            // (OpenCode's fixed id for the model picker) echoes fresh
-            // `configOptions` including thought_level for the new model.
-            try {
-                configOptionResponse = await this.transport.sendRequest('session/set_config_option', {
-                    sessionId,
-                    configId: 'model',
-                    value: modelId
-                });
-                usedConfigOption = true;
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                // Older OpenCode builds predate set_config_option — fall back to
-                // the legacy set_model path below. Any other error propagates to
-                // the launcher's existing catch handling.
-                if (!/method not found/i.test(message)) {
-                    throw error;
-                }
-            }
-        }
-
-        const response = usedConfigOption
-            ? configOptionResponse
-            : await this.transport.sendRequest('session/set_model', {
-                sessionId,
-                modelId
-            });
-
-        if (usedConfigOption) {
-            this.captureSessionMetadata(sessionId, response);
-        } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok') {
-            // OpenCode's set_model response only carries an opaque `_meta` block,
-            // not `availableModels`/`currentModelId`. Optimistically update the
-            // cached currentModelId (the call succeeded, so the agent has switched)
-            // while preserving the availableModels list captured from session/new.
-            this.updateCurrentModelOptimistic(sessionId, modelId);
-            if (opts.flavor === 'opencode') {
-                const options = this.sessionConfigOptions.get(sessionId);
-                if (options) {
-                    this.sessionConfigOptions.set(
-                        sessionId,
-                        options.filter((option) => option.category !== 'thought_level')
-                    );
-                }
-            }
-        } else {
-            // For other flavors (e.g. Gemini), if the response carries metadata,
-            // capture it. Missing fields are silently ignored.
-            this.captureSessionMetadata(sessionId, response);
-        }
+        // ACP defines `session/set_model` ({ sessionId, modelId }) for inline model switching.
+        const response = await this.transport.sendRequest('session/set_model', {
+            sessionId,
+            modelId
+        });
+        this.captureSessionMetadata(sessionId, response);
     }
 
     async setConfigOption(
@@ -767,13 +704,7 @@ export class AcpSdkBackend implements AgentBackend {
             stopReason = isObject(response) ? asString(response.stopReason) : null;
             promptUsage = this.extractPromptUsage(response);
         } finally {
-            // Cursor (#2267/#2268): drain any session updates already queued with
-            // the native response, then seal a done footer before the quiet
-            // window so finished-shell harness text cannot bury it in one flush.
             await this.sessionUpdateQueue;
-            if (this.options.flavor === 'cursor') {
-                this.messageHandler?.sealDoneNotifySummaryIfPresent();
-            }
             await this.waitForSessionUpdateQuiet(
                 AcpSdkBackend.UPDATE_QUIET_PERIOD_MS,
                 AcpSdkBackend.UPDATE_DRAIN_TIMEOUT_MS

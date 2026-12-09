@@ -1,4 +1,5 @@
 import { existsSync, statSync } from 'node:fs'
+import { APP_ERROR_CODES } from '@hapi/protocol'
 import {
     CdpClient,
     DEFAULT_CDP_TIMEOUT_MS,
@@ -17,7 +18,7 @@ import {
     type LoadedElectronSelectors,
 } from './selectorSchema'
 
-export const BRIDGE_UI_MISMATCH_CODE = 'BRIDGE_UI_MISMATCH' as const
+export const BRIDGE_UI_MISMATCH_CODE = APP_ERROR_CODES.BRIDGE_UI_MISMATCH
 export const BRIDGE_INPUT_FAILED_CODE = 'BRIDGE_INPUT_FAILED' as const
 export const BRIDGE_SUBMIT_UNCONFIRMED_CODE = 'BRIDGE_SUBMIT_UNCONFIRMED' as const
 export const DEFAULT_MUTATION_THROTTLE_MS = 120

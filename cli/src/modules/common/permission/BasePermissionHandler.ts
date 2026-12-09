@@ -95,10 +95,6 @@ export function resolveToolAutoApprovalDecision(
         return 'approved_for_session';
     }
 
-    if (mode === 'safe-yolo') {
-        return 'approved';
-    }
-
     if (mode === 'read-only') {
         const isWriteTool = rules.writeToolNameHints.some((name) => lowerTool.includes(name));
         return isWriteTool ? null : 'approved';

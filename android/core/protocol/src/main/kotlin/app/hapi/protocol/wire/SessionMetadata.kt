@@ -4,14 +4,10 @@ import kotlinx.serialization.Serializable
 
 /**
  * Typed subset of the session `metadata` blob (`MetadataSchema`,
- * `shared/src/schemas.ts` — ~60 fields, most of them CLI/runner internals).
- * Only the fields a native client renders or branches on are modeled;
- * [HapiJson]'s `ignoreUnknownKeys` drops the rest on decode. This is safe
- * because clients never write metadata wholesale — mutations go through
- * dedicated REST endpoints (rename, summary, …).
+ * `shared/src/schemas.ts`). Only the fields a native client renders or branches
+ * on are modeled; [HapiJson]'s `ignoreUnknownKeys` drops the rest on decode.
  *
- * `path` and `host` are required, matching zod: the hub always writes them,
- * and the web client also fails the whole parse without them.
+ * `path` and `host` are required, matching zod: the hub always writes them.
  */
 @Serializable
 data class SessionMetadata(
@@ -21,7 +17,7 @@ data class SessionMetadata(
     val os: String? = null,
     val summary: MetadataSummary? = null,
     val machineId: String? = null,
-    /** Agent flavor id (`claude`, `codex`, …) — resolve via `catalog.AgentFlavor`. */
+    /** Agent flavor id (`agy`, `codex`, `dsh`) — resolve via `catalog.AgentFlavor`. */
     val flavor: String? = null,
     /** `'local' | 'remote' | 'pty'`. */
     val startingMode: String? = null,
@@ -33,24 +29,10 @@ data class SessionMetadata(
     val slashCommands: List<String>? = null,
     val tools: List<String>? = null,
     // Per-flavor agent session ids (`MetadataSchema`) — the resume handle for
-    // each CLI. Needed by the `SessionSummary.agentSessionId` projection
-    // (`getSummaryAgentSessionId`, `shared/src/sessionSummary.ts`).
-    val claudeSessionId: String? = null,
+    // each active CLI. Needed by the `SessionSummary.agentSessionId` projection.
     val codexSessionId: String? = null,
-    val geminiSessionId: String? = null,
-    val opencodeSessionId: String? = null,
-    val grokSessionId: String? = null,
     val agySessionId: String? = null,
-    val cursorSessionId: String? = null,
-    val cursorSessionProtocol: String? = null,
-    val kimiSessionId: String? = null,
-    val copilotSessionId: String? = null,
-    val piSessionId: String? = null,
     val dshSessionId: String? = null,
-    val piSelectedModel: PiSelectedModel? = null,
-    val piAvailableModels: List<PiCatalogModel>? = null,
-    val piAvailableThinkingLevels: List<String>? = null,
-    val piCatalogRefreshPending: Boolean = false,
     val dshSelectedModel: String? = null,
     val dshSelectedEffort: String? = null,
     val dshEffortOptions: List<DshEffortOption>? = null,
@@ -67,11 +49,7 @@ data class SessionMetadata(
 )
 
 @Serializable
-data class PiSelectedModel(val provider: String, val modelId: String)
-@Serializable
 data class DshEffortOption(val value: String, val name: String? = null)
-@Serializable
-data class PiCatalogModel(val modelId: String, val provider: String? = null, val name: String? = null)
 @Serializable
 data class RuntimeConfigurationStatus(val status: String, val observedAt: Long, val error: String? = null)
 @Serializable

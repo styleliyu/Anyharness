@@ -1,22 +1,8 @@
 import { RPC_METHODS } from './rpcMethods'
-
-/**
- * Capabilities the current runner generation advertises to the hub.
- *
- * `piExistingSessionResume` gates the Pi native-history resume path in
- * hub/src/sync/syncEngine.ts: the runner must be able to hand back an
- * existing native Pi process. The runner declares it at registration
- * (HTTP POST /machines) and again on every socket connect, because the hub
- * merges registration-time runner state only for brand-new machines and the
- * socket heartbeat owns the persisted runner_state afterwards — without the
- * socket-side advertisement, a runner upgraded in place would never get its
- * new capabilities observed by the hub.
- */
 import { getBuiltinAgentConfigDescriptors } from './agentConfig'
 
 export const RUNNER_CAPABILITIES = {
     codexSharedRuntime: true as const,
-    piExistingSessionResume: true as const,
     agentConfigs: getBuiltinAgentConfigDescriptors()
 }
 
@@ -31,7 +17,6 @@ export type RunnerCapabilities = typeof RUNNER_CAPABILITIES
 export const MACHINE_CAPABILITIES = {
     ForkArchivedCodex: 'fork-archived-codex',
     AgentAvailability: RPC_METHODS.AgentAvailability,
-    CursorChatStoreStatus: RPC_METHODS.CursorChatStoreStatus,
     StopRunner: RPC_METHODS.StopRunner,
     /** Read-only file/Git/search RPCs available on the long-lived runner. */
     WorkspaceFileAccess: 'workspace-file-access',
@@ -44,19 +29,16 @@ export type MachineCapability =
 export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.ForkArchivedCodex,
     MACHINE_CAPABILITIES.AgentAvailability,
-    MACHINE_CAPABILITIES.CursorChatStoreStatus,
     MACHINE_CAPABILITIES.StopRunner,
     MACHINE_CAPABILITIES.WorkspaceFileAccess,
 ]
 
 /**
  * Capabilities the hub requires on every connected runner for features it
- * hard-depends on. Missing entries → operator-visible skew banner (+ optional
- * stop-runner ensure when a newer binary is already on disk).
+ * hard-depends on.
  */
 export const REQUIRED_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.AgentAvailability,
-    MACHINE_CAPABILITIES.CursorChatStoreStatus,
 ]
 
 export function missingRequiredCapabilities(

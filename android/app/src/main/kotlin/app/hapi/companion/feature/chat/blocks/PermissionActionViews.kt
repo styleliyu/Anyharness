@@ -87,15 +87,12 @@ fun PendingPermissionFooter(
 
 /** `PermissionFooter.isCodexSession` twin (UI button-set selection). */
 private fun isCodexUx(flavor: String?, toolName: String): Boolean =
-    Flavors.isCodexFamily(flavor) || flavor == "cursor" ||
-        toolName.startsWith("Codex") || toolName.startsWith("Gemini") ||
-        toolName.startsWith("OpenCode") || toolName.startsWith("Copilot") ||
-        toolName.startsWith("Cursor")
+    Flavors.isCodexFamily(flavor) || toolName.startsWith("Codex")
 
 private val EDIT_TOOLS = setOf("Edit", "MultiEdit", "Write", "NotebookEdit")
 
 private val HIDE_ALLOW_FOR_SESSION = EDIT_TOOLS +
-    setOf("exit_plan_mode", "ExitPlanMode", "CursorCreatePlan")
+    setOf("exit_plan_mode", "ExitPlanMode")
 
 @Composable
 private fun PermissionActionsRow(
@@ -113,7 +110,7 @@ private fun PermissionActionsRow(
     val resolving = override == PermissionRowOverride.Resolving
     val codex = isCodexUx(flavor, tool.name)
     val canAllowForSession = !codex && tool.name !in HIDE_ALLOW_FOR_SESSION
-    val canAllowAllEdits = flavor == "claude" && tool.name in EDIT_TOOLS
+    val canAllowAllEdits = false
     var overflowOpen by remember { mutableStateOf(false) }
     var showDenyNote by remember(requestId) { mutableStateOf(false) }
     var denyNote by remember(requestId) { mutableStateOf("") }

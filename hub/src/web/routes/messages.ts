@@ -23,7 +23,7 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
                 recoverableViaBridgeRelaunch: true,
             }, 409)
         }
-        if (structured && (structured.code === 'BRIDGE_UI_MISMATCH' || structured.code === 'bridge_conversation_mismatch')) {
+        if (structured && (structured.code === 'bridge_ui_mismatch' || structured.code === 'bridge_conversation_mismatch')) {
             return c.json({
                 error: error instanceof Error ? error.message : '桌面窗口不匹配，已阻止发送',
                 code: structured.code,

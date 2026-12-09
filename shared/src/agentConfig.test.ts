@@ -12,7 +12,8 @@ describe('agent config descriptors', () => {
             id: 'effort', section: 'effort', kind: 'select', optionSource: 'model', availability: 'both'
         })
     })
-    test('exposes the three primary fields with their intended placements', () => {
+
+    test('exposes the five Codex fields with their intended placements', () => {
         const descriptor = getAgentConfigDescriptor('codex')
         expect(descriptor.fields.map((field) => [field.id, field.section])).toEqual([
             ['model', 'model'],
@@ -23,53 +24,20 @@ describe('agent config descriptors', () => {
         ])
     })
 
-    test('models Cursor variant as a dependent model field rather than a page-specific control', () => {
-        const descriptor = getAgentConfigDescriptor('cursor')
-        expect(descriptor.fields).toContainEqual(expect.objectContaining({
-            id: 'model',
-            kind: 'dependent-select',
-            optionSource: 'machine'
-        }))
-    })
-
-    test('reports DSH permission as managed by its ACP composition', () => {
+    test('exposes DSH model, effort, and selectable permission fields', () => {
         const descriptor = getAgentConfigDescriptor('dsh')
-        expect(descriptor.fields).toEqual([expect.objectContaining({
-            id: 'permission',
-            kind: 'status',
-            availability: 'managed'
-        })])
-        expect(resolveHapiYoloPermissionMode('dsh')).toBeNull()
-    })
-
-    test('reports Pi permission as managed rather than pretending YOLO applies', () => {
-        const descriptor = getAgentConfigDescriptor('pi')
-        expect(descriptor.fields).toContainEqual(expect.objectContaining({
-            id: 'permission',
-            kind: 'status',
-            availability: 'managed'
-        }))
-        expect(descriptor.fields).toContainEqual(expect.objectContaining({
-            id: 'model',
-            kind: 'grouped-select',
-            optionSource: 'machine',
-            availability: 'both'
-        }))
-        expect(descriptor.fields).toContainEqual(expect.objectContaining({
-            id: 'effort',
-            optionSource: 'static',
-            availability: 'both'
-        }))
-        expect(resolveHapiYoloPermissionMode('pi')).toBeNull()
+        expect(descriptor.fields.map((field) => [field.id, field.kind, field.availability])).toEqual([
+            ['model', 'select', 'both'],
+            ['effort', 'select', 'both'],
+            ['permission', 'select', 'both']
+        ])
+        expect(resolveHapiYoloPermissionMode('dsh')).toBe('auto')
     })
 
     test('maps HAPI YOLO to each supported agent native permission mode', () => {
-        expect(resolveHapiYoloPermissionMode('claude')).toBe('bypassPermissions')
-        expect(resolveHapiYoloPermissionMode('grok')).toBe('bypassPermissions')
+        expect(resolveHapiYoloPermissionMode('agy')).toBe('always-proceed')
         expect(resolveHapiYoloPermissionMode('codex')).toBe('yolo')
-        expect(resolveHapiYoloPermissionMode('cursor')).toBe('yolo')
-        expect(resolveHapiYoloPermissionMode('opencode')).toBe('yolo')
-        expect(resolveHapiYoloPermissionMode('kimi')).toBe('yolo')
+        expect(resolveHapiYoloPermissionMode('dsh')).toBe('auto')
     })
 
     test('validates descriptors received from a runner', () => {
@@ -87,7 +55,7 @@ describe('agent config descriptors', () => {
 
     test('every builtin descriptor validates and carries a permission field', () => {
         const descriptors = getBuiltinAgentConfigDescriptors()
-        expect(descriptors.length).toBeGreaterThan(0)
+        expect(descriptors.map((d) => d.flavor)).toEqual(['agy', 'codex', 'dsh'])
         for (const descriptor of descriptors) {
             expect(AgentConfigDescriptorSchema.safeParse(descriptor).success).toBe(true)
             expect(descriptor.fields.some((field) => field.id === 'permission')).toBe(true)
@@ -97,5 +65,5 @@ describe('agent config descriptors', () => {
 
 test('runner capabilities carry descriptors for every built-in agent', async () => {
     const { RUNNER_CAPABILITIES } = await import('./runnerCapabilities')
-    expect(RUNNER_CAPABILITIES.agentConfigs.map((descriptor) => descriptor.flavor)).toContain('cursor')
+    expect(RUNNER_CAPABILITIES.agentConfigs.map((descriptor) => descriptor.flavor)).toEqual(['agy', 'codex', 'dsh'])
 })

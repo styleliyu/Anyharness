@@ -16,15 +16,12 @@ object RunnerSkew {
     /** `RPC_METHODS.AgentAvailability` (`shared/src/rpcMethods.ts`). */
     const val CAPABILITY_AGENT_AVAILABILITY = "agent-availability"
 
-    /** `RPC_METHODS.CursorChatStoreStatus`. */
-    const val CAPABILITY_CURSOR_CHAT_STORE_STATUS = "cursor-chat-store-status"
-
     /**
      * Capabilities required on every connected runner. Kept as a `val` list
      * (not a set) so missing-capability reporting stays deterministic.
      */
     val REQUIRED_MACHINE_CAPABILITIES: List<String> =
-        listOf(CAPABILITY_AGENT_AVAILABILITY, CAPABILITY_CURSOR_CHAT_STORE_STATUS)
+        listOf(CAPABILITY_AGENT_AVAILABILITY)
 
     /**
      * The required capabilities absent from [advertised]. Null/empty

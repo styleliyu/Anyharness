@@ -9,36 +9,28 @@ import kotlin.test.assertTrue
 class RunnerSkewTest {
 
     @Test
-    fun `required capabilities are the two machine RPCs session creation depends on`() {
+    fun `required capabilities contain agent-availability only`() {
         assertEquals(
-            listOf(RunnerSkew.CAPABILITY_AGENT_AVAILABILITY, RunnerSkew.CAPABILITY_CURSOR_CHAT_STORE_STATUS),
+            listOf(RunnerSkew.CAPABILITY_AGENT_AVAILABILITY),
             RunnerSkew.REQUIRED_MACHINE_CAPABILITIES,
         )
     }
 
     @Test
-    fun `missing or empty advertised capabilities are fully skewed`() {
+    fun `missing or empty advertised capabilities are skewed`() {
         assertTrue(RunnerSkew.isMachineCapabilitySkewed(null))
         assertTrue(RunnerSkew.isMachineCapabilitySkewed(emptyList()))
         assertEquals(
-            listOf("agent-availability", "cursor-chat-store-status"),
+            listOf("agent-availability"),
             RunnerSkew.missingRequiredCapabilities(emptyList()),
         )
     }
 
     @Test
     fun `advertising the required capabilities is not skewed even with extras`() {
-        val advertised = listOf("agent-availability", "cursor-chat-store-status", "stop-runner")
+        val advertised = listOf("agent-availability", "stop-runner")
         assertFalse(RunnerSkew.isMachineCapabilitySkewed(advertised))
         assertEquals(emptyList(), RunnerSkew.missingRequiredCapabilities(advertised))
-    }
-
-    @Test
-    fun `a single missing capability is reported deterministically`() {
-        assertEquals(
-            listOf("cursor-chat-store-status"),
-            RunnerSkew.missingRequiredCapabilities(listOf("agent-availability")),
-        )
     }
 
     @Test

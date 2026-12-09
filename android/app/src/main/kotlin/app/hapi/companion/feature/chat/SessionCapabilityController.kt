@@ -6,7 +6,6 @@ import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.api.HarnessApi
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.protocol.catalog.CatalogOption
-import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
 import app.hapi.protocol.catalog.SteeringSupport
@@ -52,20 +51,9 @@ private val FLAVOR_CAPABILITY_PROFILES: Map<String, FlavorCapabilityProfile> = m
     "agy" to FlavorCapabilityProfile(
         fetchesRemoteModels = true,
     ),
-    "claude" to FlavorCapabilityProfile(),
     "codex" to FlavorCapabilityProfile(
         usesReasoningEffort = true,
         fetchesRemoteModels = true,
-    ),
-    "opencode" to FlavorCapabilityProfile(
-        usesReasoningEffort = true,
-    ),
-    "copilot" to FlavorCapabilityProfile(
-        blocksTerminalPermissionSwitch = true,
-    ),
-    "pi" to FlavorCapabilityProfile(
-        defersOptimisticConfig = true,
-        remembersPerModelEffort = true,
     ),
     "dsh" to FlavorCapabilityProfile(
         defersOptimisticConfig = true,
@@ -156,7 +144,6 @@ internal class SessionCapabilityController(
     fun configurationBlocked(detail: Session?): Boolean =
         (taskControlState.value?.phase?.let { it != "synced" } == true || pendingTaskControl != null) ||
             (detail?.metadata?.let {
-                it.piCatalogRefreshPending ||
                     it.runtimeConfiguration?.status in listOf("applying", "partial", "unknown")
             } ?: false)
 
@@ -348,11 +335,8 @@ internal class SessionCapabilityController(
     }
 
     private suspend fun saveRememberedEffort(flavor: String, before: Session?) {
-        val oldModel = when (flavor) {
-            "pi" -> before?.metadata?.piSelectedModel?.let { "${it.provider}/${it.modelId}" }
-            else -> before?.metadata?.dshSelectedModel
-        }
-        val oldEffort = if (flavor == "pi") before?.effort else before?.metadata?.dshSelectedEffort
+        val oldModel = before?.metadata?.dshSelectedModel
+        val oldEffort = before?.metadata?.dshSelectedEffort
         if (oldModel != null && oldEffort != null) {
             drafts?.saveState(sessionId, "thinking:$flavor:$oldModel", oldEffort)
         }
@@ -362,11 +346,7 @@ internal class SessionCapabilityController(
         sessionStore.loadSessionDetail(sessionId)
         val actual = currentDetail()
         val remembered = drafts?.loadState(sessionId, "thinking:$flavor:$model") ?: return
-        val levels = if (flavor == "pi") {
-            actual?.metadata?.piAvailableThinkingLevels
-        } else {
-            actual?.metadata?.dshEffortOptions?.map { it.value }
-        }
+        val levels = actual?.metadata?.dshEffortOptions?.map { it.value }
         if (remembered in levels.orEmpty()) {
             api.setEffort(sessionId, remembered.takeUnless { it.isEmpty() })
         }
@@ -402,7 +382,6 @@ internal class SessionCapabilityController(
         val profile = profileOf(flavor)
         val loadedCatalog = (models as? RemoteModelCatalogState.Loaded)?.catalog
         val model = when (flavor) {
-            "pi" -> detail?.metadata?.piSelectedModel?.let { "${it.provider}/${it.modelId}" } ?: detail?.model
             "dsh" -> detail?.metadata?.dshSelectedModel ?: detail?.model
             "agy" -> detail?.metadata?.agySelectedModel ?: detail?.model ?: loadedCatalog?.currentModel
             else -> detail?.model ?: loadedCatalog?.currentModel
@@ -413,19 +392,6 @@ internal class SessionCapabilityController(
         var effortOptions: List<CatalogOption>? = null
 
         when {
-            flavor == "pi" -> {
-                modelOptions = detail?.metadata?.piAvailableModels.orEmpty()
-                    .filter { !it.provider.isNullOrBlank() }
-                    .map { CatalogOption("${it.provider}/${it.modelId}", "${it.name ?: it.modelId} · ${it.provider}") }
-                effort = detail?.effort
-                effortOptions = detail?.metadata?.piAvailableThinkingLevels
-                    ?.map { CatalogOption(it, if (it == "off") "关闭" else it) }
-            }
-            flavor == "claude" -> {
-                modelOptions = ModelCatalog.claudeModelOptions(model)
-                effort = detail?.effort
-                effortOptions = ModelCatalog.claudeEffortOptions(effort)
-            }
             profile.fetchesRemoteModels -> {
                 when (models) {
                     is RemoteModelCatalogState.Loaded -> {
@@ -524,7 +490,7 @@ internal class SessionCapabilityController(
             effort = effort,
             effortOptions = effortOptions,
             runtimeStatus = detail?.metadata?.runtimeConfiguration?.status,
-            catalogRefreshPending = detail?.metadata?.piCatalogRefreshPending == true,
+            catalogRefreshPending = false,
             taskControlPhase = taskControlState.value?.phase,
             changeDisabled = configOpPending.value ||
                 (profile.defersOptimisticConfig && detail?.thinking == true),

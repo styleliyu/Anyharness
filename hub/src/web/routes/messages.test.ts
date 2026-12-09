@@ -110,10 +110,10 @@ describe('GET /api/sessions/:id/messages', () => {
         expect((await response.json() as { code: string }).code).toBe('control_unsettled')
     })
 
-    it('forwards structured BRIDGE_UI_MISMATCH as 409 so Android can block wrong-window sends cleanly', async () => {
+    it('forwards structured bridge_ui_mismatch as 409 so Android can block wrong-window sends cleanly', async () => {
         const mismatchErr = Object.assign(
             new Error('目标对话与桌面当前激活窗口不匹配，已阻止发送以防发错窗口'),
-            { code: 'BRIDGE_UI_MISMATCH', details: { mismatchKind: 'conversation_mismatch' } }
+            { code: 'bridge_ui_mismatch', details: { mismatchKind: 'conversation_mismatch' } }
         )
         const { app } = createApp({ sendMessage: async () => { throw mismatchErr } })
         const response = await app.request('/api/sessions/session-1/messages', {
@@ -121,7 +121,7 @@ describe('GET /api/sessions/:id/messages', () => {
         })
         expect(response.status).toBe(409)
         const payload = await response.json() as { code: string; mismatchKind: string; recoverableViaCliFallback: boolean }
-        expect(payload.code).toBe('BRIDGE_UI_MISMATCH')
+        expect(payload.code).toBe('bridge_ui_mismatch')
         expect(payload.mismatchKind).toBe('conversation_mismatch')
         expect(payload.recoverableViaCliFallback).toBe(true)
     })

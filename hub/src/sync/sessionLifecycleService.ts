@@ -18,16 +18,15 @@ import type { QueueControlService } from './queueControlService'
 import { RpcGateway, RpcTargetMissingError, RunnerStopRpcError } from './rpcGateway'
 import type { SessionCache } from './sessionCache'
 
-type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
-type ArchiveSnapshot = NonNullable<PiResumeAttempt['archiveSnapshot']>
+type ArchiveSnapshot = NonNullable<PtyResumeAttempt['archiveSnapshot']>
 
 export type ResumeSessionResult =
     | { type: 'success'; sessionId: string }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'no_machine_online' | 'resume_unavailable' | 'resume_failed'; rollbackSafe?: boolean }
 
 export type ReopenSessionResult =
-    | { type: 'success'; sessionId: string; resumed: boolean; cursorSessionProtocol?: 'acp' | 'stream-json' }
+    | { type: 'success'; sessionId: string; resumed: boolean }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'no_machine_online' | 'resume_unavailable' | 'resume_failed' | 'metadata_conflict' }
     | { type: 'incomplete'; message: string; missing: [string, ...string[]] }
 
@@ -55,8 +54,6 @@ export interface SessionLifecycleHost {
         opts?: { strictMachineId?: boolean }
     ) => Machine | null
     archivedForkPending: (sessionId: string, namespace?: string) => boolean
-    isOpenCodeClearSource: (session: Session) => boolean
-    recoverInactiveReservedClear: (session: Session, namespace: string) => Promise<boolean>
     hydrateLocalSessionMessagesIfNeeded: (sessionId: string, namespace: string) => Promise<void>
     emitCliSessionMetadataUpdate: (sessionId: string) => void
     releaseSessionEnumerations: (sessionId: string) => void
@@ -184,7 +181,7 @@ function buildArchiveSnapshot(metadata: NonNullable<Session['metadata']>): Archi
 
 export function resolveSessionFlavor(session: Session): AgentFlavor {
     const flavor = session.metadata?.flavor
-    return isKnownFlavor(flavor) ? flavor : 'claude'
+    return isKnownFlavor(flavor) ? flavor : 'codex'
 }
 
 export function hasSameAgentSessionIds(
@@ -192,15 +189,8 @@ export function hasSameAgentSessionIds(
     next: NonNullable<Session['metadata']>
 ): boolean {
     return (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
-        && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
-        && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
-        && (prev?.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
-        && (prev?.grokSessionId ?? null) === (next.grokSessionId ?? null)
-        && (prev?.cursorSessionId ?? null) === (next.cursorSessionId ?? null)
-        && (prev?.piSessionId ?? null) === (next.piSessionId ?? null)
-        && (prev?.kimiSessionId ?? null) === (next.kimiSessionId ?? null)
         && (prev?.agySessionId ?? null) === (next.agySessionId ?? null)
-        && (prev?.copilotSessionId ?? null) === (next.copilotSessionId ?? null)
+        && (prev?.dshSessionId ?? null) === (next.dshSessionId ?? null)
 }
 
 export class SessionLifecycleService {
@@ -209,9 +199,6 @@ export class SessionLifecycleService {
     private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
     private readonly ptyResumeInFlightIds = new Set<string>()
     private readonly ptyResumeQuarantinedIds = new Set<string>()
-    private readonly piResumeInFlightIds = new Set<string>()
-    readonly piResumeQuarantinedIds = new Set<string>()
-    private readonly piUnexpectedTempOriginalIds = new Map<string, string>()
 
     constructor(private readonly host: SessionLifecycleHost) {}
 
@@ -220,48 +207,21 @@ export class SessionLifecycleService {
             && session.metadata.codexResumePending.nativeSessionId === session.metadata.codexSessionId) {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
         }
-        if (session?.metadata?.piResumeAttempt) {
-            void this.writePiResumeAttempt(sessionId, session.namespace, null)
-                .then(() => {
-                    this.piResumeQuarantinedIds.delete(sessionId)
-                    this.host.triggerDedupIfNeeded(sessionId)
-                })
-                .catch(() => {})
-        }
     }
 
     onSessionEndedCleanup(
         sessionId: string,
         before: Session | undefined,
-        restorePiArchive: boolean,
         restorePtyArchive: boolean,
-        ownsPiAttempt: boolean,
-        isPiAttemptChild: boolean,
         ownsPtyAttempt: boolean
     ): void {
-        this.piResumeQuarantinedIds.delete(sessionId)
-        this.piUnexpectedTempOriginalIds.delete(sessionId)
-        if (ownsPiAttempt || isPiAttemptChild) {
-            void this.clearPiAttemptForEndedSession(sessionId, restorePiArchive)
-        }
         if (ownsPtyAttempt && before) {
             void this.writePtyResumeAttempt(sessionId, before.namespace, null, restorePtyArchive).catch(() => {})
         }
     }
 
-    canRunCursorDedup(session: Session): boolean {
-        if (this.piResumeInFlightIds.has(session.id) || this.piResumeQuarantinedIds.has(session.id)) return false
-        if (session.metadata?.piResumeAttempt) return false
-        if (this.host.sessionCache.getSessions().some((c) => c.metadata?.piResumeAttempt?.childSessionId === session.id)) return false
-        const piSessionId = session.metadata?.piSessionId
-        if (piSessionId && this.host.sessionCache.getSessions().some((c) =>
-            c.id !== session.id
-            && c.namespace === session.namespace
-            && c.metadata?.piResumeAttempt !== undefined
-            && c.metadata.piSessionId === piSessionId
-        )) return false
-        if (session.metadata?.flavor !== 'cursor' || session.metadata?.cursorSessionProtocol !== 'acp') return true
-        return this.host.sessionReadyIds.has(session.id)
+    canRunCursorDedup(_session: Session): boolean {
+        return true
     }
 
     isPtySession(sessionId: string, namespace: string): boolean {
@@ -391,85 +351,6 @@ export class SessionLifecycleService {
         }
     }
 
-    // --------------------------------------------------------- cursor migrate
-
-    flipCursorSessionProtocolToAcp(
-        sessionId: string,
-        namespace: string,
-        lastUsedModel: string | null
-    ): { result: 'success' | 'version-mismatch' | 'not-found' | 'session-active' } {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            const latest = this.host.sessionCache.getSessionByNamespace(sessionId, namespace)
-                ?? this.host.sessionCache.refreshSession(sessionId)
-            if (!latest?.metadata) return { result: 'not-found' }
-            if (latest.active === true) return { result: 'session-active' }
-
-            const oldLifecycle = typeof latest.metadata.lifecycleState === 'string' ? latest.metadata.lifecycleState : undefined
-            const nextMetadata: typeof latest.metadata = {
-                ...latest.metadata,
-                cursorSessionProtocol: 'acp' as const,
-                ...(isLiveLifecycleState(oldLifecycle) ? { lifecycleState: 'archived' as const } : {})
-            }
-            if (latest.metadata.cursorMigrationState !== undefined) {
-                delete nextMetadata.cursorMigrationState
-            }
-            const result = this.host.store.sessions.updateSessionMetadata(
-                sessionId,
-                nextMetadata,
-                latest.metadataVersion,
-                namespace,
-                { touchUpdatedAt: false }
-            )
-            if (result.result === 'version-mismatch') {
-                this.host.sessionCache.refreshSession(sessionId)
-                continue
-            }
-            if (result.result !== 'success') return { result: 'not-found' }
-            this.host.sessionCache.refreshSession(sessionId)
-            if (lastUsedModel && lastUsedModel.trim().length > 0) {
-                this.host.store.sessions.setSessionModel(sessionId, lastUsedModel.trim(), namespace, { touchUpdatedAt: false })
-                this.host.sessionCache.refreshSession(sessionId)
-            }
-            return { result: 'success' }
-        }
-        return { result: 'version-mismatch' }
-    }
-
-    private updateCursorMigrationState(
-        sessionId: string,
-        namespace: string,
-        state: 'in_progress' | 'ambiguous' | undefined
-    ): boolean {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            const latest = this.host.sessionCache.getSessionByNamespace(sessionId, namespace)
-                ?? this.host.sessionCache.refreshSession(sessionId)
-            if (!latest?.metadata) return false
-            if (latest.metadata.cursorMigrationState === state) return true
-            const nextMetadata = { ...latest.metadata }
-            if (state === undefined) delete nextMetadata.cursorMigrationState
-            else nextMetadata.cursorMigrationState = state
-
-            const result = this.host.store.sessions.updateSessionMetadata(
-                sessionId,
-                nextMetadata,
-                latest.metadataVersion,
-                namespace,
-                { touchUpdatedAt: false }
-            )
-            if (result.result === 'success') {
-                this.host.sessionCache.refreshSession(sessionId)
-                return true
-            }
-            if (result.result !== 'version-mismatch') return false
-            this.host.sessionCache.refreshSession(sessionId)
-        }
-        return false
-    }
-
-    async maybeAutoMigrateLegacyCursorSession(session: Session, _namespace: string): Promise<Session> {
-        return session
-    }
-
     // --------------------------------------------------- local resume targets
 
     private resolveAgentResumeId(session: Session, namespace: string): string | null {
@@ -479,16 +360,8 @@ export class SessionLifecycleService {
         const flavor = resolveSessionFlavor(session)
         switch (flavor) {
             case 'codex': return metadata.codexSessionId ?? this.recoverCodexSessionIdFromMessages(session.id, namespace)
-            case 'gemini': return metadata.geminiSessionId ?? null
-            case 'opencode': return metadata.opencodeSessionId ?? null
-            case 'grok': return metadata.grokSessionId ?? null
             case 'agy': return metadata.agySessionId ?? null
-            case 'cursor': return metadata.cursorSessionId ?? null
-            case 'kimi': return metadata.kimiSessionId ?? null
-            case 'copilot': return metadata.copilotSessionId ?? null
-            case 'pi': return metadata.piSessionId ?? null
             case 'dsh': return metadata.dshSessionId ?? null
-            default: return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
         }
     }
 
@@ -533,8 +406,7 @@ export class SessionLifecycleService {
                 effort: session.effort ?? null,
                 modelReasoningEffort: session.modelReasoningEffort ?? null,
                 permissionMode: session.permissionMode,
-                collaborationMode: session.collaborationMode,
-                copilotAgentMode: session.copilotAgentMode
+                collaborationMode: session.collaborationMode
             }
         }
     }
@@ -623,12 +495,6 @@ export class SessionLifecycleService {
             }
             initialSession = this.host.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
         }
-        if (await this.host.recoverInactiveReservedClear(initialSession, namespace)) {
-            initialSession = this.host.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
-        }
-        if (this.host.isOpenCodeClearSource(initialSession)) {
-            return { type: 'error', message: 'This OpenCode session was replaced by /clear', code: 'resume_unavailable' }
-        }
 
         const initialPtyMode = (initialSession.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
         if (initialPtyMode && this.ptyResumeInFlightIds.has(access.sessionId)) {
@@ -649,7 +515,7 @@ export class SessionLifecycleService {
         }
 
         await this.host.hydrateLocalSessionMessagesIfNeeded(access.sessionId, namespace)
-        const session = await this.maybeAutoMigrateLegacyCursorSession(initialSession, namespace)
+        const session = initialSession
 
         const targetResult = this.resolveLocalResumeTarget(access.sessionId, namespace)
         let flavor: AgentFlavor
@@ -669,38 +535,9 @@ export class SessionLifecycleService {
 
         const metadata = session.metadata!
         const targetMachine = this.host.resolveOnlineMachineForSession(session, namespace, {
-            strictMachineId: flavor === 'cursor'
-                || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+            strictMachineId: flavor === 'dsh' && resumeToken !== undefined
         })
         if (!targetMachine) return { type: 'error', message: 'No machine online', code: 'no_machine_online' }
-        if (flavor === 'pi' && resumeToken && targetMachine.runnerState?.capabilities?.piExistingSessionResume !== true) {
-            return { type: 'error', message: 'Pi resume requires an upgraded runner', code: 'resume_failed' }
-        }
-
-        const requiresPiNativeReady = flavor === 'pi' && resumeToken !== undefined
-        if (requiresPiNativeReady) {
-            if (this.isPiResumeBlocked(access.sessionId)) {
-                return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
-            }
-            this.piResumeInFlightIds.add(access.sessionId)
-            this.host.sessionReadyIds.delete(access.sessionId)
-            try {
-                await this.writePiResumeAttempt(access.sessionId, namespace, {
-                    state: 'resuming',
-                    machineId: targetMachine.id,
-                    startedAt: Date.now(),
-                    archiveSnapshot: buildArchiveSnapshot(metadata)
-                })
-            } catch {
-                this.piResumeInFlightIds.delete(access.sessionId)
-                return { type: 'error', message: 'Failed to record Pi resume attempt', code: 'resume_failed' }
-            }
-        }
-
-        if (flavor === 'cursor' && resumeToken) {
-            const probeError = await this.probeCursorChatStoreBeforeResume(access.sessionId, targetMachine.id, directory, resumeToken, metadata.homeDir)
-            if (probeError) return probeError
-        }
 
         const metadataPermissionMode = session.metadata?.preferredPermissionMode
         const preferredPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
@@ -729,7 +566,6 @@ export class SessionLifecycleService {
             this.host.sessionReadyIds.delete(access.sessionId)
         }
 
-        let piResumeSucceeded = false
         let ptyResumeSucceeded = false
         try {
             const liveBeforeSpawn = this.host.sessionCache.getSessionByNamespace(access.sessionId, namespace)
@@ -753,37 +589,24 @@ export class SessionLifecycleService {
                 undefined, undefined, undefined, resumeToken,
                 session.effort ?? undefined, preferredPermissionMode,
                 session.serviceTier ?? undefined, access.sessionId,
-                session.collaborationMode ?? undefined, session.copilotAgentMode ?? undefined,
+                session.collaborationMode ?? undefined,
                 resumedStartingMode
             )
 
             if (spawnResult.type !== 'success') {
                 return await this.handleResumeSpawnFailure(
-                    access.sessionId, namespace, targetMachine.id, flavor, resumeToken, requiresPiNativeReady, spawnResult
+                    access.sessionId, namespace, flavor, resumeToken, spawnResult
                 )
-            }
-            if (requiresPiNativeReady && spawnResult.sessionId !== access.sessionId) {
-                const removed = await this.terminateUnexpectedPiTemp(targetMachine.id, spawnResult.sessionId, access.sessionId, namespace)
-                return {
-                    type: 'error',
-                    message: removed
-                        ? 'Pi runner created an unexpected session; upgrade the runner and retry'
-                        : 'Pi runner created an unexpected live session; upgrade the runner and retry',
-                    code: 'resume_failed'
-                }
             }
 
             const becameActive = await this.host.waitForSessionActive(spawnResult.sessionId)
             if (!becameActive) {
-                return await this.handleResumeNotActive(access.sessionId, namespace, targetMachine.id, resumedStartingMode, requiresPiNativeReady)
+                return await this.handleResumeNotActive(access.sessionId, namespace, resumedStartingMode)
             }
 
-            const needsReadyBeforeSuccess = resumedStartingMode === 'pty'
-                || requiresPiNativeReady
-                || (spawnResult.sessionId !== access.sessionId && flavor === 'cursor' && metadata.cursorSessionProtocol === 'acp')
-            if (needsReadyBeforeSuccess) {
+            if (resumedStartingMode === 'pty') {
                 const readyFailure = await this.awaitResumeReadyBarrier(
-                    access.sessionId, spawnResult.sessionId, namespace, targetMachine.id, flavor, resumedStartingMode, requiresPiNativeReady
+                    access.sessionId, spawnResult.sessionId, namespace, targetMachine.id, resumedStartingMode
                 )
                 if (readyFailure) return readyFailure
             }
@@ -800,8 +623,6 @@ export class SessionLifecycleService {
             }
 
             this.host.sessionCache.markSessionActive(spawnResult.sessionId)
-            piResumeSucceeded = true
-            if (requiresPiNativeReady) await this.writePiResumeAttempt(access.sessionId, namespace, null)
             if (resumedStartingMode === 'pty') {
                 try {
                     await this.writePtyResumeAttempt(access.sessionId, namespace, null)
@@ -815,56 +636,21 @@ export class SessionLifecycleService {
             return { type: 'success', sessionId: spawnResult.sessionId }
         } finally {
             await this.cleanupResumeAttemptsAfterExit(
-                access.sessionId, namespace, resumedStartingMode, requiresPiNativeReady, ptyResumeSucceeded, piResumeSucceeded
+                access.sessionId, namespace, resumedStartingMode, ptyResumeSucceeded
             )
         }
-    }
-
-    private async probeCursorChatStoreBeforeResume(
-        sessionId: string,
-        machineId: string,
-        directory: string,
-        resumeToken: string,
-        homeDir?: string
-    ): Promise<ResumeSessionResult | null> {
-        try {
-            const chatStatus = await this.host.rpcGateway.getCursorChatStoreStatus(machineId, directory, resumeToken, homeDir)
-            if (!chatStatus.onDisk) {
-                return {
-                    type: 'error',
-                    message: 'Cursor chat data is no longer available on the recorded machine',
-                    code: 'resume_unavailable'
-                }
-            }
-        } catch (error) {
-            console.warn('[resume] Cursor chat-store probe failed; proceeding with reopen attempt', {
-                sessionId,
-                machineId,
-                message: error instanceof Error ? error.message : 'Failed to inspect Cursor chat store'
-            })
-        }
-        return null
     }
 
     private async handleResumeSpawnFailure(
         sessionId: string,
         namespace: string,
-        machineId: string,
         flavor: AgentFlavor,
         resumeToken: string | undefined,
-        requiresPiNativeReady: boolean,
         spawnResult: { type: 'error'; message: string; childStarted?: boolean }
     ): Promise<ResumeSessionResult> {
         if (flavor === 'codex' && resumeToken) {
             if (spawnResult.childStarted === false) this.writeCodexResumePending(sessionId, namespace, undefined)
             else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
-        }
-        if (requiresPiNativeReady) {
-            const stopped = await this.terminateInPlacePiResume(machineId, sessionId, namespace)
-            if (!stopped) {
-                await this.quarantinePiResume(sessionId, namespace, machineId)
-                return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
-            }
         }
         return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
     }
@@ -872,9 +658,7 @@ export class SessionLifecycleService {
     private async handleResumeNotActive(
         sessionId: string,
         namespace: string,
-        machineId: string,
-        resumedStartingMode: 'pty' | undefined,
-        requiresPiNativeReady: boolean
+        resumedStartingMode: 'pty' | undefined
     ): Promise<ResumeSessionResult> {
         if (resumedStartingMode === 'pty') {
             const current = this.host.sessionCache.getSessionByNamespace(sessionId, namespace)
@@ -882,13 +666,6 @@ export class SessionLifecycleService {
             if (!stopped) {
                 this.ptyResumeQuarantinedIds.add(sessionId)
                 return { type: 'error', message: 'PTY resume failed and the child is still active', code: 'resume_failed', rollbackSafe: false }
-            }
-        }
-        if (requiresPiNativeReady) {
-            const inactive = await this.terminateInPlacePiResume(machineId, sessionId, namespace)
-            if (!inactive) {
-                await this.quarantinePiResume(sessionId, namespace, machineId)
-                return { type: 'error', message: 'Pi resume failed and the child is still active', code: 'resume_failed', rollbackSafe: false }
             }
         }
         return { type: 'error', message: 'Session failed to become active', code: 'resume_failed' }
@@ -899,9 +676,7 @@ export class SessionLifecycleService {
         spawnedSessionId: string,
         namespace: string,
         machineId: string,
-        flavor: AgentFlavor,
-        resumedStartingMode: 'pty' | undefined,
-        requiresPiNativeReady: boolean
+        resumedStartingMode: 'pty' | undefined
     ): Promise<ResumeSessionResult | null> {
         const readyResult = await this.host.waitForSessionReady(spawnedSessionId)
         if (readyResult === 'ready') return null
@@ -909,13 +684,6 @@ export class SessionLifecycleService {
         if (resumedStartingMode === 'pty' && readyResult === 'timeout') {
             const stopFailure = await this.stopTimedOutPtyChild(sessionId, spawnedSessionId, namespace, machineId)
             if (stopFailure) return stopFailure
-        }
-        if (requiresPiNativeReady && readyResult !== 'ended') {
-            const inactive = await this.terminateInPlacePiResume(machineId, sessionId, namespace)
-            if (!inactive) {
-                await this.quarantinePiResume(sessionId, namespace, machineId)
-                return { type: 'error', message: 'Pi native resume timed out and the child is still active', code: 'resume_failed', rollbackSafe: false }
-            }
         }
         if (resumedStartingMode === 'pty') {
             try {
@@ -926,11 +694,9 @@ export class SessionLifecycleService {
             }
         }
 
-        const message = flavor === 'pi'
-            ? (readyResult === 'ended' ? 'Pi session ended before native resume completed' : 'Pi session failed to become native-ready')
-            : resumedStartingMode === 'pty'
-                ? (readyResult === 'ended' ? 'Session ended before the agent PTY became ready' : 'Session failed to become ready')
-                : (readyResult === 'ended' ? 'Session ended before Cursor ACP load completed' : 'Session failed to become ready')
+        const message = readyResult === 'ended'
+            ? 'Session ended before the agent PTY became ready'
+            : 'Session failed to become ready'
         return { type: 'error', message, code: 'resume_failed' }
     }
 
@@ -975,24 +741,13 @@ export class SessionLifecycleService {
         sessionId: string,
         namespace: string,
         resumedStartingMode: 'pty' | undefined,
-        requiresPiNativeReady: boolean,
-        ptyResumeSucceeded: boolean,
-        piResumeSucceeded: boolean
+        ptyResumeSucceeded: boolean
     ): Promise<void> {
         if (resumedStartingMode === 'pty') {
             this.ptyResumeInFlightIds.delete(sessionId)
             if (!ptyResumeSucceeded && !this.ptyResumeQuarantinedIds.has(sessionId)
                 && this.host.sessionCache.getSession(sessionId)?.metadata?.ptyResumeAttempt?.state === 'resuming') {
                 await this.writePtyResumeAttempt(sessionId, namespace, null, true).catch(() => {})
-            }
-        }
-        if (requiresPiNativeReady) {
-            this.piResumeInFlightIds.delete(sessionId)
-            if (!piResumeSucceeded && this.host.sessionCache.getSession(sessionId)?.metadata?.piResumeAttempt?.state === 'resuming') {
-                await this.writePiResumeAttempt(sessionId, namespace, null, true).catch(() => {})
-            }
-            if (piResumeSucceeded) {
-                this.host.triggerDedupIfNeeded(sessionId)
             }
         }
     }
@@ -1045,9 +800,6 @@ export class SessionLifecycleService {
             const result = await this.resumeSessionUnlocked(sessionId, namespace)
             return result.type === 'error' ? result : { type: 'success', sessionId: result.sessionId, resumed: true }
         }
-        if (await this.host.recoverInactiveReservedClear(session, namespace)) {
-            session = this.host.sessionCache.getSessionByNamespace(sessionId, namespace) ?? session
-        }
 
         let metadata = session.metadata
         const isPtyResume = (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
@@ -1065,20 +817,6 @@ export class SessionLifecycleService {
             session = this.host.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? session
             metadata = session.metadata
         }
-        if (this.host.isOpenCodeClearSource(session)) {
-            return { type: 'error', message: 'This OpenCode session was replaced by /clear', code: 'resume_unavailable' }
-        }
-        if (metadata?.flavor === 'pi' && this.isPiResumeBlocked(access.sessionId)) {
-            if (!session.active && metadata.piResumeAttempt && !this.piResumeInFlightIds.has(access.sessionId)) {
-                const reconciled = await this.reconcilePersistedPiResumeAttempt(session)
-                return {
-                    type: 'error',
-                    message: reconciled ? 'Previous Pi resume attempt was cleaned up; retry' : 'Pi resume is already in progress',
-                    code: 'resume_failed'
-                }
-            }
-            return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
-        }
         if (session.active) {
             return { type: 'success', sessionId: access.sessionId, resumed: false }
         }
@@ -1091,15 +829,6 @@ export class SessionLifecycleService {
                 : { type: 'success', sessionId: resumeResult.sessionId, resumed: true }
         }
 
-        if (metadata.flavor === 'cursor' && !metadata.cursorSessionId
-            && this.host.store.messages.getFirstMessages(access.sessionId, 1).length > 0) {
-            return {
-                type: 'incomplete',
-                message: 'Cursor session id is missing from metadata; reopen requires the original cursor chat id',
-                missing: ['cursorSessionId']
-            }
-        }
-
         const archiveSnapshot = buildArchiveSnapshot(metadata)
         const resumeResult = await this.resumeSessionUnlocked(access.sessionId, namespace)
         if (resumeResult.type === 'error') {
@@ -1110,16 +839,10 @@ export class SessionLifecycleService {
             return resumeResult
         }
 
-        const after = this.host.sessionCache.getSessionByNamespace(access.sessionId, namespace)?.metadata
-        const cursorSessionProtocol = after?.flavor === 'cursor'
-            && (after.cursorSessionProtocol === 'acp' || after.cursorSessionProtocol === 'stream-json')
-            ? after.cursorSessionProtocol
-            : undefined
         return {
             type: 'success',
             sessionId: resumeResult.sessionId,
-            resumed: true,
-            ...(cursorSessionProtocol ? { cursorSessionProtocol } : {})
+            resumed: true
         }
     }
 
@@ -1195,15 +918,6 @@ export class SessionLifecycleService {
         return true
     }
 
-    private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string): string | null {
-        const messages = this.host.messageService.getMessages(sessionId, 200)
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-            const found = extractClaudeSessionId(messages[i].content)
-            if (found) return this.persistRecoveredAgentSessionId(sessionId, namespace, 'claudeSessionId', found)
-        }
-        return null
-    }
-
     private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string): string | null {
         const messages = this.host.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -1218,7 +932,7 @@ export class SessionLifecycleService {
     private persistRecoveredAgentSessionId(
         sessionId: string,
         namespace: string,
-        field: 'claudeSessionId' | 'codexSessionId',
+        field: 'codexSessionId',
         agentSessionId: string
     ): string {
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1245,138 +959,6 @@ export class SessionLifecycleService {
             if (typeof refreshed?.metadata?.[field] === 'string') return refreshed.metadata[field] as string
         }
         return agentSessionId
-    }
-
-    async terminateInPlacePiResume(machineId: string, sessionId: string, namespace: string): Promise<boolean> {
-        const existingAttempt = this.host.sessionCache.getSession(sessionId)?.metadata?.piResumeAttempt
-        await this.writePiResumeAttempt(sessionId, namespace, {
-            ...existingAttempt,
-            state: 'terminating',
-            machineId,
-            startedAt: Date.now()
-        })
-        let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
-        try {
-            status = await this.host.rpcGateway.stopRunnerSession(machineId, sessionId)
-        } catch {
-            status = 'still_alive'
-        }
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        const session = this.host.sessionCache.refreshSession(sessionId) ?? this.host.sessionCache.getSession(sessionId)
-        if (status === 'still_alive' || status === 'unknown') {
-            return session?.metadata?.piResumeAttempt === undefined
-        }
-        if (session?.active) this.host.handleSessionEnd({ sid: sessionId, time: Date.now(), reason: 'error' })
-        await this.writePiResumeAttempt(sessionId, namespace, null, true).catch(() => {})
-        return true
-    }
-
-    async terminateUnexpectedPiTemp(
-        machineId: string,
-        sessionId: string,
-        originalSessionId: string,
-        namespace: string
-    ): Promise<boolean> {
-        this.piUnexpectedTempOriginalIds.set(sessionId, originalSessionId)
-        const existingAttempt = this.host.sessionCache.getSession(originalSessionId)?.metadata?.piResumeAttempt
-        await this.writePiResumeAttempt(originalSessionId, namespace, {
-            ...existingAttempt,
-            state: 'terminating',
-            machineId,
-            startedAt: Date.now(),
-            childSessionId: sessionId
-        })
-        let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
-        try {
-            status = await this.host.rpcGateway.stopRunnerSession(machineId, sessionId)
-        } catch {
-            status = 'still_alive'
-        }
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        const session = this.host.sessionCache.refreshSession(sessionId) ?? this.host.sessionCache.getSession(sessionId)
-        const original = this.host.sessionCache.refreshSession(originalSessionId) ?? this.host.sessionCache.getSession(originalSessionId)
-        if ((status === 'still_alive' || status === 'unknown') && original?.metadata?.piResumeAttempt !== undefined) {
-            await this.writePiResumeAttempt(originalSessionId, namespace, {
-                ...existingAttempt,
-                state: 'quarantined',
-                machineId,
-                startedAt: Date.now(),
-                childSessionId: sessionId
-            })
-            return false
-        }
-        if (session?.active) this.host.handleSessionEnd({ sid: sessionId, time: Date.now(), reason: 'error' })
-        const remaining = this.host.sessionCache.getSession(sessionId)
-        if (remaining && !remaining.active) {
-            await this.host.sessionCache.deleteSession(sessionId)
-            this.host.releaseSessionEnumerations(sessionId)
-        }
-        this.piUnexpectedTempOriginalIds.delete(sessionId)
-        await this.writePiResumeAttempt(originalSessionId, namespace, null, true).catch(() => {})
-        return true
-    }
-
-    private async quarantinePiResume(sessionId: string, namespace: string, machineId: string): Promise<void> {
-        this.piResumeQuarantinedIds.add(sessionId)
-        const existingAttempt = this.host.sessionCache.getSession(sessionId)?.metadata?.piResumeAttempt
-        await this.writePiResumeAttempt(sessionId, namespace, {
-            ...existingAttempt,
-            state: 'quarantined',
-            machineId,
-            startedAt: Date.now()
-        })
-    }
-
-    private isPiResumeBlocked(sessionId: string): boolean {
-        const metadataAttempt = this.host.sessionCache.getSession(sessionId)?.metadata?.piResumeAttempt
-        return this.piResumeInFlightIds.has(sessionId)
-            || this.piResumeQuarantinedIds.has(sessionId)
-            || metadataAttempt !== undefined
-            || [...this.piUnexpectedTempOriginalIds.values()].includes(sessionId)
-    }
-
-    private async writePiResumeAttempt(
-        sessionId: string,
-        namespace: string,
-        attempt: PiResumeAttempt | null,
-        restoreArchive = false
-    ): Promise<void> {
-        for (let i = 0; i < 5; i += 1) {
-            const current = this.host.sessionCache.getSessionByNamespace(sessionId, namespace)
-                ?? this.host.sessionCache.refreshSession(sessionId)
-            if (!current?.metadata) return
-            const next = { ...current.metadata }
-            if (attempt) {
-                next.piResumeAttempt = attempt
-            } else {
-                const snapshot = current.metadata.piResumeAttempt?.archiveSnapshot
-                delete next.piResumeAttempt
-                if (restoreArchive) restoreArchiveSnapshotFields(next, snapshot)
-            }
-            const result = this.host.store.sessions.updateSessionMetadata(
-                sessionId, next, current.metadataVersion, namespace, { touchUpdatedAt: false }
-            )
-            if (result.result === 'success') {
-                this.host.sessionCache.refreshSession(sessionId)
-                return
-            }
-            if (result.result !== 'version-mismatch') throw new Error('Failed to update Pi resume attempt')
-            this.host.sessionCache.refreshSession(sessionId)
-        }
-        throw new Error('Pi resume attempt metadata was modified concurrently')
-    }
-
-    private async clearPiAttemptForEndedSession(endedSessionId: string, restoreArchive: boolean): Promise<void> {
-        const ended = this.host.sessionCache.getSession(endedSessionId)
-        if (ended?.metadata?.piResumeAttempt) {
-            await this.writePiResumeAttempt(endedSessionId, ended.namespace, null, restoreArchive).catch(() => {})
-            return
-        }
-        for (const session of this.host.sessionCache.getSessions()) {
-            if (session.metadata?.piResumeAttempt?.childSessionId === endedSessionId) {
-                await this.writePiResumeAttempt(session.id, session.namespace, null, true).catch(() => {})
-            }
-        }
     }
 
     private async writePtyResumeAttempt(
@@ -1430,31 +1012,5 @@ export class SessionLifecycleService {
             this.ptyResumeQuarantinedIds.add(session.id)
             return false
         }
-    }
-
-    private async reconcilePersistedPiResumeAttempt(session: Session): Promise<boolean> {
-        const attempt = session.metadata?.piResumeAttempt
-        if (!attempt) return true
-        const childSessionId = attempt.childSessionId ?? session.id
-        let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
-        try {
-            status = await this.host.rpcGateway.stopRunnerSession(attempt.machineId, childSessionId)
-        } catch {
-            return false
-        }
-        if (status === 'still_alive' || status === 'unknown') return false
-        const child = this.host.sessionCache.getSession(childSessionId)
-        if (child?.active) this.host.handleSessionEnd({ sid: childSessionId, time: Date.now(), reason: 'error' })
-        if (childSessionId !== session.id) {
-            const remaining = this.host.sessionCache.getSession(childSessionId)
-            if (remaining && !remaining.active) {
-                await this.host.sessionCache.deleteSession(childSessionId)
-                this.host.releaseSessionEnumerations(childSessionId)
-            }
-        }
-        await this.writePiResumeAttempt(session.id, session.namespace, null, true)
-        this.piResumeQuarantinedIds.delete(session.id)
-        this.piUnexpectedTempOriginalIds.delete(childSessionId)
-        return true
     }
 }

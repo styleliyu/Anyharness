@@ -54,13 +54,6 @@ internal fun agentDisplayName(flavor: String?): String = when (flavor?.lowercase
     "agy" -> "AGY"
     "codex" -> "Codex"
     "dsh" -> "DSH"
-    "claude" -> "Claude"
-    "cursor" -> "Cursor"
-    "opencode" -> "OpenCode"
-    "kimi" -> "Kimi"
-    "copilot" -> "Copilot"
-    "grok" -> "Grok"
-    "pi" -> "Pi"
     null, "" -> "Agent"
     else -> flavor.replaceFirstChar { it.uppercase() }
 }

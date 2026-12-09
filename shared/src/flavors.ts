@@ -1,6 +1,6 @@
+import { BUILTIN_CONNECTOR_MANIFESTS } from './connectorContract'
 import type { AgentFlavor } from './modes'
 
-// --- Capability constants (prevent literal scattering) ---
 export const Capabilities = {
     ModelChange: 'model-change',
     Effort: 'effort',
@@ -8,37 +8,16 @@ export const Capabilities = {
 
 export type Capability = typeof Capabilities[keyof typeof Capabilities]
 
-// --- Per-flavor capability sets ---
 const FLAVOR_CAPS: Record<AgentFlavor, ReadonlySet<Capability>> = {
     agy: new Set([Capabilities.ModelChange, Capabilities.Effort]),
-    claude: new Set([Capabilities.ModelChange, Capabilities.Effort]),
-    gemini: new Set([Capabilities.ModelChange]),
-    kimi: new Set([Capabilities.ModelChange]),
-    copilot: new Set([Capabilities.ModelChange]),
-    grok: new Set([Capabilities.ModelChange, Capabilities.Effort]),
     codex: new Set([Capabilities.ModelChange]),
     dsh: new Set([Capabilities.ModelChange, Capabilities.Effort]),
-    cursor: new Set([Capabilities.ModelChange]),
-    opencode: new Set([Capabilities.ModelChange]),
-    pi: new Set([Capabilities.ModelChange, Capabilities.Effort]),
 }
 
-// --- Flavor display names ---
-const FLAVOR_LABELS: Record<AgentFlavor, string> = {
-    agy: 'Antigravity',
-    claude: 'Claude',
-    gemini: 'Gemini',
-    kimi: 'Kimi',
-    copilot: 'Copilot',
-    grok: 'Grok Build',
-    codex: 'Codex',
-    dsh: 'DeepSeek Harness',
-    cursor: 'Cursor',
-    opencode: 'OpenCode',
-    pi: 'Pi',
-}
+const FLAVOR_LABELS: Record<AgentFlavor, string> = Object.fromEntries(
+    BUILTIN_CONNECTOR_MANIFESTS.map((manifest) => [manifest.id, manifest.displayName])
+) as Record<AgentFlavor, string>
 
-// --- Query functions ---
 export function isKnownFlavor(flavor: string | null | undefined): flavor is AgentFlavor {
     return typeof flavor === 'string' && Object.hasOwn(FLAVOR_CAPS, flavor)
 }
@@ -53,7 +32,6 @@ export function getFlavorLabel(flavor: string | null | undefined): string {
     return FLAVOR_LABELS[flavor]
 }
 
-// --- Convenience functions ---
 export function supportsModelChange(flavor: string | null | undefined): boolean {
     return hasCapability(flavor, Capabilities.ModelChange)
 }
@@ -64,9 +42,4 @@ export function supportsEffort(flavor: string | null | undefined): boolean {
 
 export function isCodexFamilyFlavor(flavor: string | null | undefined): boolean {
     return flavor === 'codex'
-        || flavor === 'gemini'
-        || flavor === 'grok'
-        || flavor === 'kimi'
-        || flavor === 'copilot'
-        || flavor === 'opencode'
 }

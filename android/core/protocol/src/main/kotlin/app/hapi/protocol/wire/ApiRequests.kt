@@ -6,16 +6,9 @@ import kotlinx.serialization.json.JsonElement
 /**
  * Request bodies for the hub REST surface (`docs/api/client-contract/rest.md`;
  * zod sources in `shared/src/apiTypes.ts`, named per schema).
- *
- * Encoded with [HapiJson]: `explicitNulls = false` means Kotlin-`null` fields
- * are *omitted* from the wire body — matching the web client's `?? undefined`
- * convention. Bodies where an explicit JSON `null` is semantically different
- * from absence (the model/effort/service-tier config endpoints, which use
- * `null` to mean "clear") are built as raw `JsonObject`s in `:core:data`'s
- * `HapiApi` instead of living here.
  */
 
-/** `POST /api/auth` (`AuthRequestSchema`, accessToken variant — natives never use `initData`). */
+/** `POST /api/auth` (`AuthRequestSchema`, accessToken variant). */
 @Serializable
 data class AuthRequest(
     val accessToken: String,
@@ -23,10 +16,6 @@ data class AuthRequest(
 
 /**
  * `POST /api/sessions/:id/messages` (`SendMessageRequestSchema`).
- *
- * Cross-field rules enforced hub-side (400 on violation): text or attachments
- * required; `scheduledAt` requires [localId], must be ≤ 7 days out, and
- * excludes attachments and `deliveryMode: "steer"`.
  */
 @Serializable
 data class SendMessageRequest(
@@ -47,11 +36,6 @@ data class QueuedStateRequest(
 /**
  * `POST /api/sessions/:id/permissions/:requestId/approve`
  * (`hub/src/web/routes/permissions.ts`).
- *
- * [answers] has two wire formats depending on the requesting tool — flat
- * `{question: [answer, ...]}` (AskUserQuestion) or nested
- * `{question: {answers: [...]}}` (request_user_input) — so it stays a raw
- * [JsonElement] built by the caller.
  */
 @Serializable
 data class ApprovePermissionRequest(
@@ -113,14 +97,13 @@ data class SpawnSessionRequest(
     val serviceTier: String? = null,
     /** `'default' | 'plan'` (codex). */
     val collaborationMode: String? = null,
-    val copilotAgentMode: String? = null,
     /** `'remote' | 'pty'` (agy accepts only `remote`). */
     val startingMode: String? = null,
 )
 
 /**
  * `PATCH /api/machines/:id` (`RenameMachineRequestSchema`). An empty string
- * clears the custom name back to the hostname (hence no min-length).
+ * clears the custom name back to the hostname.
  */
 @Serializable
 data class RenameMachineRequest(
@@ -155,31 +138,9 @@ data class DeleteUploadRequest(
 )
 
 /**
- * `POST /api/devices/register` (upsert) — FCM push contract
- * (`docs/api/native-companion-contract.md`, `hub/src/web/routes/devices.ts`).
- */
-@Serializable
-data class RegisterDeviceRequest(
-    /** FCM registration token. */
-    val token: String,
-    /** `'phone' | 'wear'`. */
-    val platform: String,
-    /** Any stable 1–128-char install id (persisted UUID). */
-    val deviceId: String,
-    /** Base64 of the install's 32-byte AES-GCM key; required for relay delivery. */
-    val pushKey: String,
-)
-
-/** `DELETE /api/devices/register`. */
-@Serializable
-data class UnregisterDeviceRequest(
-    val token: String,
-)
-
-/**
  * `POST /api/visibility` (`hub/src/web/routes/events.ts`). [subscriptionId]
  * comes from the SSE `connection-changed` event; reporting foreground /
- * background lets the hub suppress redundant push while the app is visible.
+ * background lets the hub suppress redundant notifications while visible.
  */
 @Serializable
 data class VisibilityRequest(

@@ -82,16 +82,16 @@ describe('toSessionSummary', () => {
         expect(toSessionSummary(makeSession()).globalPinned).toBe(false)
     })
 
-    it('uses grokSessionId as the native resume token', () => {
+    it('uses agySessionId as the native resume token', () => {
         const summary = toSessionSummary(makeSession({
             metadata: {
                 path: '/proj',
                 host: 'local',
-                flavor: 'grok',
-                grokSessionId: 'grok-session-1'
+                flavor: 'agy',
+                agySessionId: 'agy-session-1'
             }
         }))
-        expect(summary.metadata?.agentSessionId).toBe('grok-session-1')
+        expect(summary.metadata?.agentSessionId).toBe('agy-session-1')
     })
 
     it('uses the native id matching the current flavor instead of a stale id', () => {
@@ -99,13 +99,13 @@ describe('toSessionSummary', () => {
             metadata: {
                 path: '/proj',
                 host: 'local',
-                flavor: 'cursor',
+                flavor: 'agy',
                 codexSessionId: 'stale-codex-id',
-                cursorSessionId: 'cursor-session-1'
+                agySessionId: 'agy-session-1'
             }
         }))
 
-        expect(summary.metadata?.agentSessionId).toBe('cursor-session-1')
+        expect(summary.metadata?.agentSessionId).toBe('agy-session-1')
     })
 
     it('uses the DSH native session id as the resume token', () => {
@@ -127,38 +127,8 @@ describe('toSessionSummary', () => {
             metadata: {
                 path: '/proj',
                 host: 'local',
-                flavor: 'pi',
+                flavor: 'dsh',
                 codexSessionId: 'stale-codex-id'
-            }
-        }))
-
-        expect(summary.metadata?.agentSessionId).toBeUndefined()
-    })
-
-    it('includes piSessionId as the native resume token', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'pi',
-                piSessionId: 'pi-session-1'
-            }
-        }))
-
-        expect(summary.metadata?.agentSessionId).toBe('pi-session-1')
-    })
-
-    it.each([
-        undefined,
-        'custom',
-        ' PI '
-    ])('does not infer a Pi identity for an unknown flavor: %s', (flavor) => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor,
-                piSessionId: 'pi-session-1'
             }
         }))
 
@@ -346,9 +316,9 @@ describe('summary derivation helpers', () => {
         const summary = toSessionSummaryMetadata({
             path: '/p',
             host: 'h',
-            cursorSessionId: 'cursor-xyz'
+            dshSessionId: 'dsh-xyz'
         })
-        expect(summary?.agentSessionId).toBe('cursor-xyz')
+        expect(summary?.agentSessionId).toBe('dsh-xyz')
     })
 
     it('carries current-fork capability into list summaries', () => {

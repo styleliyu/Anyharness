@@ -20,7 +20,7 @@ import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle
 import { readAgyConversationTitle } from '../utils/agySessionTitle';
 import { resolveAgyTurnModels } from '../utils/agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
-import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, normalizeAgyModelId, splitAgyModelSelection, type AgyEffortLevel, type AgyExecutionMode } from '@hapi/protocol';
+import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, APP_ERROR_CODES, normalizeAgyModelId, splitAgyModelSelection, type AgyEffortLevel, type AgyExecutionMode } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { startIdleSleepMonitor, type IdleSleepMonitor } from '@/agent/runnerLifecycle';
@@ -942,7 +942,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 } else {
                     sendResult = {
                         delivered: false,
-                        errorCode: created.errorCode ?? 'BRIDGE_UI_MISMATCH',
+                        errorCode: created.errorCode ?? APP_ERROR_CODES.BRIDGE_UI_MISMATCH,
                         mismatchKind: created.mismatchKind,
                         message: created.message,
                     };
@@ -987,7 +987,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 }
                 this.session.client.sendSessionEvent({
                     type: 'error',
-                    message: sendResult.message || 'BRIDGE_UI_MISMATCH: 目标对话与 Antigravity 桌面端当前窗口不匹配，已阻止发送。',
+                    message: sendResult.message || `${APP_ERROR_CODES.BRIDGE_UI_MISMATCH}: 目标对话与 Antigravity 桌面端当前窗口不匹配，已阻止发送。`,
                 });
                 this.session.client.sendSessionEvent({ type: 'abort-restore', text: prompt });
                 return 'handled';

@@ -6,10 +6,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
- * The SSE event union (`SyncEventSchema`, `shared/src/schemas.ts`;
- * `docs/api/client-contract/sse.md` — 13 types, discriminated on `type`).
- * Decode with [SyncEvents.parse]; there is no polymorphic serializer because
- * frames arrive one JSON document per SSE `data:` line and unknown /
+ * The SSE event union (`SyncEventSchema`, `shared/src/schemas.ts`, discriminated
+ * on `type`). Decode with [SyncEvents.parse]; there is no polymorphic serializer
+ * because frames arrive one JSON document per SSE `data:` line and unknown /
  * malformed frames must degrade to [Unknown] instead of throwing.
  *
  * `session-updated` / `session-added` / `machine-updated` keep their `data`
@@ -63,6 +62,8 @@ sealed interface SyncEvent {
     data class MessagesInvalidated(
         override val namespace: String? = null,
         val sessionId: String,
+        val reason: String? = null,
+        val truncateFromLocalId: String? = null,
     ) : SyncEvent
 
     @Serializable
@@ -92,6 +93,13 @@ sealed interface SyncEvent {
         val data: OptionalField<JsonElement> = OptionalField.Absent,
     ) : SyncEvent
 
+    /** Antigravity model catalog refreshed on [machineId]. */
+    @Serializable
+    data class MachineAgyModelsUpdated(
+        override val namespace: String? = null,
+        val machineId: String,
+    ) : SyncEvent
+
     @Serializable
     data class Toast(
         override val namespace: String? = null,
@@ -113,6 +121,7 @@ sealed interface SyncEvent {
         val sessionId: String,
         val localIds: List<String>,
         val invokedAt: Long,
+        val steered: Boolean? = null,
     ) : SyncEvent
 
     @Serializable
@@ -120,6 +129,7 @@ sealed interface SyncEvent {
         override val namespace: String? = null,
         val sessionId: String,
         val localIds: List<String>,
+        val dispatching: Boolean? = null,
     ) : SyncEvent
 
     @Serializable
@@ -206,6 +216,7 @@ object SyncEvents {
             "scheduled-matured" -> SyncEvent.ScheduledMatured.serializer()
             "session-ended" -> SyncEvent.SessionEnded.serializer()
             "machine-updated" -> return parseMachineUpdated(obj)
+            "machine-agy-models-updated" -> SyncEvent.MachineAgyModelsUpdated.serializer()
             "toast" -> SyncEvent.Toast.serializer()
             "messages-consumed" -> SyncEvent.MessagesConsumed.serializer()
             "messages-indeterminate" -> SyncEvent.MessagesIndeterminate.serializer()
