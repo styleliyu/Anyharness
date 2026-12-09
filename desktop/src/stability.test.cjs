@@ -3,8 +3,7 @@ const { EventEmitter } = require('node:events');
 const { LogRing } = require('./runtime/log-ring.cjs');
 const { PowerGuard } = require('./runtime/power-guard.cjs');
 const { HubClient, isManagerRoute } = require('./runtime/hub-client.cjs');
-const { HubSupervisor, AUTO_RESTART_BACKOFF_MS, MAX_AUTO_RESTARTS } = require('./runtime/hub-supervisor.cjs');
-const { RunnerSupervisor } = require('./runtime/runner-supervisor.cjs');
+const { HostSupervisor, AUTO_RESTART_BACKOFF_MS, MAX_AUTO_RESTARTS } = require('./runtime/host-supervisor.cjs');
 const { discoverAgents } = require('./services/discovery.cjs');
 
 describe('Desktop Stage 2: LogRing, PowerGuard, Backoff Self-Heal, RL-5 Routing & dsh Discovery', () => {
@@ -135,47 +134,30 @@ describe('Desktop Stage 2: LogRing, PowerGuard, Backoff Self-Heal, RL-5 Routing 
         ]);
     });
 
-    test('HubSupervisor & RunnerSupervisor exponential backoff self-heal caps at 5 attempts and cancels on stop', async () => {
+    test('HostSupervisor backs off across crashes, caps retries and cancels pending retries on stop', async () => {
         expect(AUTO_RESTART_BACKOFF_MS).toEqual([2000, 5000, 15000, 30000]);
         expect(MAX_AUTO_RESTARTS).toBe(5);
 
-        const attempts = [];
-        let exhaustedCount = 0;
-        const hubSup = new HubSupervisor({
-            spawnChild: () => null,
-            waitFor: async () => true,
-            checkHealth: async () => true,
-            backoffMs: [10, 15, 20],
-            maxAutoRestarts: 3
-        });
-
-        for (let i = 0; i < 3; i++) {
-            const info = hubSup.scheduleAutoRestart(
-                attempt => attempts.push(attempt),
-                count => { exhaustedCount = count; }
-            );
-            expect(info).not.toBeNull();
-            await new Promise(resolve => setTimeout(resolve, 35));
+        const host = new HostSupervisor({ backoffMs: [0, 1] });
+        for (const [index, delayMs] of [0, 1, 1, 1, 1].entries()) {
+            const attempt = index + 1;
+            const firedAttempt = await new Promise(resolve => {
+                expect(host.scheduleAutoRestart(resolve)).toEqual({ attempt, delayMs });
+                expect(host.scheduleAutoRestart(() => {})).toBeNull();
+            });
+            expect(firedAttempt).toBe(attempt);
         }
-        expect(attempts).toEqual([1, 2, 3]);
-        const fourth = hubSup.scheduleAutoRestart(() => {}, count => { exhaustedCount = count; });
-        expect(fourth).toBeNull();
-        expect(exhaustedCount).toBe(3);
+        const exhausted = [];
+        expect(host.scheduleAutoRestart(() => {}, count => exhausted.push(count))).toBeNull();
+        expect(exhausted).toEqual([5]);
 
-        // Intentional stop cancels pending backoff
-        const runnerSup = new RunnerSupervisor({
-            spawnChild: () => null,
-            api: async () => ({}),
-            waitFor: async () => ({}),
-            hasActiveHub: () => false,
-            backoffMs: [50],
-            maxAutoRestarts: 5
-        });
-        let runnerFired = false;
-        runnerSup.scheduleAutoRestart(() => { runnerFired = true; });
-        await runnerSup.stop();
-        await new Promise(resolve => setTimeout(resolve, 80));
-        expect(runnerFired).toBe(false);
+        host.resetBackoff();
+        const callbacks = [];
+        expect(host.scheduleAutoRestart(attempt => callbacks.push(attempt))).toEqual({ attempt: 1, delayMs: 0 });
+        await host.stop();
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(callbacks).toEqual([]);
+        expect(host.scheduleAutoRestart(() => {})).toBeNull();
     });
 
     test('Windows dsh discovery probes standard install paths without hardcoded developer paths', () => {

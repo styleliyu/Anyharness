@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { discoverAgentWorkspaces, normalizeWorkspacePath, workspaceKeyFor } = require('./projects.cjs');
 const { validateConfig } = require('../config.cjs');
-const { sameRoots } = require('../runtime/runner-supervisor.cjs');
+const { sameRoots } = require('../runtime/host-supervisor.cjs');
 
 const WORKSPACES_CACHE_TTL_MS = 30_000;
 

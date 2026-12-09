@@ -1,15 +1,25 @@
+const net = require('node:net');
 const { stopProcessGracefully } = require('./process-runner.cjs');
-const { freePort, AUTO_RESTART_BACKOFF_MS, MAX_AUTO_RESTARTS } = require('./hub-supervisor.cjs');
-const { sameRoots } = require('./runner-supervisor.cjs');
 
-/**
- * Unified single-process supervisor for `hapi host` (v0.11.0 Stage 2).
- *
- * Replaces separate HubSupervisor + RunnerSupervisor child processes with ONE
- * managed backend process (`hapi host`), cutting Windows process layers from 5 → 3
- * and enabling in-process workspaceRoots/agent hot-reload via `/api/host/reload-config`
- * without disconnecting mobile clients.
- */
+const AUTO_RESTART_BACKOFF_MS = [2000, 5000, 15000, 30000];
+const MAX_AUTO_RESTARTS = 5;
+
+async function freePort() {
+    const server = net.createServer();
+    await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+    });
+    const port = server.address().port;
+    await new Promise(resolve => server.close(resolve));
+    return port;
+}
+
+function sameRoots(actual, expected) {
+    const canonical = values => (values ?? []).map(value => process.platform === 'win32' ? value.toLowerCase() : value).sort();
+    return JSON.stringify(canonical(actual)) === JSON.stringify(canonical(expected));
+}
+
 class HostSupervisor {
     constructor({
         spawnChild,
