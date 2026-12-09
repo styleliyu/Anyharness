@@ -421,20 +421,20 @@ export class SessionCache {
         if (patch.collaborationMode !== undefined) session.collaborationMode = patch.collaborationMode
         if (patch.backgroundTaskCount !== undefined) session.backgroundTaskCount = patch.backgroundTaskCount
         if (patch.backgroundTasks !== undefined) session.backgroundTasks = patch.backgroundTasks
-        if (patch.todos !== undefined) {
+        if (patch.todos !== undefined && patch.todos.version > (session.todosUpdatedAt ?? -1)) {
             session.todos = patch.todos.value
             session.todosUpdatedAt = patch.todos.version
         }
         // Versioned teamState: key present + value null = TeamDelete clear.
-        if (patch.teamState !== undefined) {
+        if (patch.teamState !== undefined && patch.teamState.version > (session.teamStateUpdatedAt ?? -1)) {
             session.teamState = patch.teamState.value ?? undefined
             session.teamStateUpdatedAt = patch.teamState.version
         }
-        if (patch.metadata !== undefined) {
+        if (patch.metadata !== undefined && patch.metadata.version > session.metadataVersion) {
             session.metadata = patch.metadata.value
             session.metadataVersion = patch.metadata.version
         }
-        if (patch.agentState !== undefined) {
+        if (patch.agentState !== undefined && patch.agentState.version > session.agentStateVersion) {
             session.agentState = patch.agentState.value
             session.agentStateVersion = patch.agentState.version
         }

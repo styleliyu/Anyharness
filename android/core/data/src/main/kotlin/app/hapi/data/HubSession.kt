@@ -75,7 +75,8 @@ class HubSession internal constructor(
     /** Normalized canonical hub origin (invariant across LAN / Public route switches). */
     val hubUrl: String = this.baseUrl.toString().removeSuffix("/")
 
-    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+    /** Shared base OkHttp client (RL-7 cleartext guard, EndpointRouter rewrite, device headers). */
+    val baseClient: OkHttpClient = OkHttpClient.Builder()
         .apply {
             if (!userAgent.isNullOrBlank() || !deviceModel.isNullOrBlank()) {
                 addInterceptor { chain ->

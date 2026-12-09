@@ -91,9 +91,11 @@ class HubGraph(
     /** Normalized canonical origin (via [HubSession]'s own normalization). */
     val hubUrl: String get() = session.hubUrl
 
+    private val sseTransport: OkHttpSseTransport = OkHttpSseTransport(baseClient = session.baseClient)
+
     val sseEngine: SseEngine = SseEngine(
         baseUrl = session.hubUrl,
-        transport = OkHttpSseTransport(),
+        transport = sseTransport,
         tokenProvider = SessionTokenProvider(session, credentialStore),
         scope = scope,
         baseUrlProvider = endpointRouter::currentBaseUrl,
@@ -234,6 +236,7 @@ class HubGraph(
         networkMonitor.close()
         lastSeenStore.shutdown()
         scope.cancel()
+        sseTransport.close()
         imageLoader.shutdown()
         session.close()
     }

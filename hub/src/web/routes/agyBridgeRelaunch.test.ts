@@ -137,6 +137,7 @@ describe('Stage 1 · POST /api/machines/:id/agy-bridge/relaunch & 409 AGY_DESKTO
         const fakeSocket = {
             id: 'sock-zombie',
             connected: true,
+            data: { namespace: 'default' },
             timeout: () => ({
                 emitWithAck: async () => { throw new Error('operation has timed out') }
             })
@@ -156,6 +157,6 @@ describe('Stage 1 · POST /api/machines/:id/agy-bridge/relaunch & 409 AGY_DESKTO
 
         expect(await gateway.probeSessionSocketAlive('sess-z', 'sock-zombie', 20)).toBe(false)
         expect(staleEvents).toEqual([{ sessionId: 'sess-z', reason: 'ping-timeout' }])
-        expect(registry.getSocketIdForMethod('sess-z:abort')).toBeNull()
+        expect(registry.getSocketIdForMethod('sess-z:abort', 'default')).toBeNull()
     })
 })

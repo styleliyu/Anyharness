@@ -39,9 +39,16 @@ export function createAuthRoutes(
     const app = new Hono<WebAppEnv>()
 
     app.post('/auth', async (c) => {
-        const clientKey = c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
-            || c.req.header('cf-connecting-ip')?.trim()
-            || 'direct'
+        const envObj = c.env as { remoteAddress?: unknown } | undefined
+        const peerAddress = typeof envObj?.remoteAddress === 'string' && envObj.remoteAddress.trim()
+            ? envObj.remoteAddress.trim()
+            : 'direct'
+        const trustProxy = process.env.HAPI_TRUST_PROXY === '1'
+        const clientKey = trustProxy
+            ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim()
+                || c.req.header('cf-connecting-ip')?.trim()
+                || peerAddress)
+            : peerAddress
         const verdict = rateLimiter.check(clientKey)
         if (!verdict.allowed) {
             c.header('Retry-After', String(verdict.retryAfterSec))

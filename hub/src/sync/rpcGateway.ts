@@ -153,8 +153,8 @@ export type RpcListClaudeModelsResponse = ClaudeModelsResponse
 
 export class RpcGateway {
     queueConnection(sessionId: string, namespace: string): string | undefined {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(`${sessionId}:${RPC_METHODS.QueueSnapshot}`)
-        if (!socketId || this.rpcRegistry.getSocketIdForMethod(`${sessionId}:${RPC_METHODS.QueueControl}`) !== socketId
+        const socketId = this.rpcRegistry.getSocketIdForMethod(`${sessionId}:${RPC_METHODS.QueueSnapshot}`, namespace)
+        if (!socketId || this.rpcRegistry.getSocketIdForMethod(`${sessionId}:${RPC_METHODS.QueueControl}`, namespace) !== socketId
             || this.io.of('/cli').sockets.get(socketId)?.data.namespace !== namespace
             || this.io.of('/cli').sockets.get(socketId)?.handshake.auth.sessionId !== sessionId) return undefined
         return socketId
@@ -162,12 +162,12 @@ export class RpcGateway {
 
     async syncQueue(sessionId: string, request: QueueSyncRequest, namespace: string) {
         if (!this.queueConnection(sessionId, namespace)) throw new Error('Queue runtime unavailable in this namespace')
-        return QueueRuntimeSnapshotSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.QueueSnapshot, request))
+        return QueueRuntimeSnapshotSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.QueueSnapshot, request, DEFAULT_RPC_TIMEOUT_MS, namespace))
     }
 
     async controlQueue(sessionId: string, request: QueueControlRpcRequest, namespace: string) {
         if (!this.queueConnection(sessionId, namespace)) throw new Error('Queue runtime unavailable in this namespace')
-        return QueueControlRpcResponseSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.QueueControl, request))
+        return QueueControlRpcResponseSchema.parse(await this.sessionRpc(sessionId, RPC_METHODS.QueueControl, request, DEFAULT_RPC_TIMEOUT_MS, namespace))
     }
     private readonly stalePingFailures = new Map<string, number>()
 
@@ -175,7 +175,11 @@ export class RpcGateway {
         private readonly io: Server,
         private readonly rpcRegistry: RpcRegistry,
         private readonly diagnostics: DiagnosticsRegistry = defaultDiagnosticsRegistry,
-        private readonly onStaleSessionSocket?: (sessionId: string, socketId: string, reason: string) => void
+        private readonly onStaleSessionSocket?: (sessionId: string, socketId: string, reason: string) => void,
+        private readonly namespaceResolvers?: {
+            resolveSessionNamespace?: (sessionId: string) => string | null
+            resolveMachineNamespace?: (machineId: string) => string | null
+        }
     ) {
     }
 
@@ -843,12 +847,17 @@ export class RpcGateway {
         sessionId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        namespaceOverride?: string
     ): Promise<unknown> {
         const fullMethod = `${sessionId}:${method}`
-        const socketId = this.rpcRegistry.getSocketIdForMethod(fullMethod)
+        const namespace = namespaceOverride ?? this.namespaceResolvers?.resolveSessionNamespace?.(sessionId) ?? null
+        if (!namespace) {
+            throw new RpcTargetMissingError(fullMethod, 'handler-not-registered')
+        }
+        const socketId = this.rpcRegistry.getSocketIdForMethod(fullMethod, namespace)
         try {
-            const result = await this.rpcCall(fullMethod, params, timeoutMs)
+            const result = await this.rpcCall(fullMethod, params, timeoutMs, namespace)
             this.stalePingFailures.delete(sessionId)
             return result
         } catch (error) {
@@ -868,21 +877,32 @@ export class RpcGateway {
         machineId: string,
         method: string,
         params: unknown,
-        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        namespaceOverride?: string
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs)
+        const fullMethod = `${machineId}:${method}`
+        const namespace = namespaceOverride ?? this.namespaceResolvers?.resolveMachineNamespace?.(machineId) ?? null
+        if (!namespace) {
+            throw new RpcTargetMissingError(fullMethod, 'handler-not-registered')
+        }
+        return await this.rpcCall(fullMethod, params, timeoutMs, namespace)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
+    private async rpcCall(
+        method: string,
+        params: unknown,
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        namespace: string
+    ): Promise<unknown> {
         const started = performance.now()
-        const socketId = this.rpcRegistry.getSocketIdForMethod(method)
+        const socketId = this.rpcRegistry.getSocketIdForMethod(method, namespace)
         if (!socketId) {
             this.diagnostics.recordRpc(performance.now() - started, 'error')
             throw new RpcTargetMissingError(method, 'handler-not-registered')
         }
 
         const socket = this.io.of('/cli').sockets.get(socketId)
-        if (!socket) {
+        if (!socket || socket.data.namespace !== namespace) {
             this.diagnostics.recordRpc(performance.now() - started, 'error')
             throw new RpcTargetMissingError(method, 'socket-disconnected')
         }

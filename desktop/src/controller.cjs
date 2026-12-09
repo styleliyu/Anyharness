@@ -430,6 +430,18 @@ class Controller {
                     }
                     const raw = Buffer.concat(chunks).toString('utf8').trim();
                     const body = raw ? JSON.parse(raw) : {};
+                    if (typeof body.directory === 'string' && body.directory.trim()) {
+                        try {
+                            body.directory = this.resolveAllowedDirectory(body.directory.trim());
+                        } catch (dirError) {
+                            sendJson(403, {
+                                ok: false,
+                                code: 'directory_forbidden',
+                                error: dirError instanceof Error ? dirError.message : '目录超出开放范围'
+                            });
+                            return;
+                        }
+                    }
                     const result = await this.relaunchAntigravityBridge({
                         ...body,
                         isRemote: true
@@ -450,8 +462,18 @@ class Controller {
                     }
                     const raw = Buffer.concat(chunks).toString('utf8').trim();
                     const body = raw ? JSON.parse(raw) : {};
+                    try {
+                        body.stagedExePath = this.resolveAllowedStagedExePath(body.stagedExePath);
+                    } catch (stageError) {
+                        sendJson(stageError.httpStatus || 403, {
+                            ok: false,
+                            code: stageError.code || 'staged_path_forbidden',
+                            error: stageError instanceof Error ? stageError.message : String(stageError)
+                        });
+                        return;
+                    }
                     const result = await this.hotSwapBackend(body);
-                    sendJson(result.ok ? 200 : 500, result);
+                    sendJson(result.httpStatus || (result.ok ? 200 : 500), result);
                     return;
                 }
                 sendJson(404, { ok: false, error: 'Not found' });
@@ -483,11 +505,32 @@ class Controller {
         });
     }
 
-    async hotSwapBackend(options = {}) {
-        const defaultStaged = path.join(path.dirname(this.backend), 'staging', path.basename(this.backend));
-        const stagedExePath = typeof options.stagedExePath === 'string' && options.stagedExePath.trim()
-            ? options.stagedExePath.trim()
+    resolveAllowedStagedExePath(rawPath) {
+        const stagingRoot = path.resolve(path.dirname(this.backend), 'staging');
+        const defaultStaged = path.join(stagingRoot, path.basename(this.backend));
+        const requested = typeof rawPath === 'string' && rawPath.trim()
+            ? path.resolve(rawPath.trim())
             : defaultStaged;
+        const canonicalRoot = fs.existsSync(stagingRoot)
+            ? (typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(stagingRoot) : fs.realpathSync(stagingRoot))
+            : stagingRoot;
+        const canonicalTarget = fs.existsSync(requested)
+            ? (typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(requested) : fs.realpathSync(requested))
+            : requested;
+        const cmpRoot = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
+        const cmpTarget = process.platform === 'win32' ? canonicalTarget.toLowerCase() : canonicalTarget;
+        const rel = path.relative(cmpRoot, cmpTarget);
+        if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) {
+            const err = new Error('stagedExePath 必须位于后端 staging 目录内');
+            err.httpStatus = 403;
+            err.code = 'staged_path_forbidden';
+            throw err;
+        }
+        return canonicalTarget;
+    }
+
+    async hotSwapBackend(options = {}) {
+        const stagedExePath = this.resolveAllowedStagedExePath(options.stagedExePath);
         const result = await hotSwapBackendExecutable({
             targetExePath: this.backend,
             stagedExePath,
@@ -522,13 +565,25 @@ class Controller {
         if (readiness) { this._readinessCache = null; this._readinessPromise = null; }
     }
 
+    mergePreservedSecrets(input) {
+        if (!input || typeof input !== 'object') return input;
+        const next = { ...input };
+        if (
+            (next.cloudflaredToken === '' || next.cloudflaredToken === undefined)
+            && next.clearCloudflaredToken !== true
+            && this.config?.cloudflaredToken
+        ) {
+            next.cloudflaredToken = this.config.cloudflaredToken;
+        }
+        delete next.clearCloudflaredToken;
+        return next;
+    }
+
     async setTheme(themeName) {
         const nextTheme = themeName === 'dark' ? 'dark' : 'light';
         if (this.config.theme === nextTheme) return { theme: nextTheme };
         this.config = { ...this.config, theme: nextTheme };
-        const file = path.join(this.home, 'desktop.json');
-        await fs.promises.mkdir(path.dirname(file), { recursive: true });
-        await fs.promises.writeFile(file, `${JSON.stringify(this.config, null, 2)}\n`, 'utf8');
+        writeJson(path.join(this.home, 'desktop.json'), this.config);
         return { theme: nextTheme };
     }
 
@@ -536,7 +591,7 @@ class Controller {
         if (this.busy || this.phase !== 'stopped') {
             throw new Error('请先停止连接服务，再修改环境或项目范围；现有任务不会被归档');
         }
-        this.config = validateConfig(input);
+        this.config = validateConfig(this.mergePreservedSecrets(input));
         writeJson(path.join(this.home, 'desktop.json'), this.config);
         this.invalidateCaches({ agents: true, workspaces: true, readiness: true });
         return this.config;
@@ -724,7 +779,7 @@ class Controller {
     }
 
     async apply(input) {
-        const config = validateConfig(input);
+        const config = validateConfig(this.mergePreservedSecrets(input));
         if (this.busy || !['running', 'stopped', 'error'].includes(this.phase)) {
             throw new Error('连接操作进行中，请稍候');
         }
@@ -823,8 +878,10 @@ class Controller {
                 linkState = this.config.relay || this.config.ingressMode === 'cloudflared' ? 'waiting' : 'not_configured';
             }
         }
+        const safeConfig = { ...this.config, cloudflaredToken: '' };
         return {
-            config: this.config,
+            config: safeConfig,
+            hasCloudflaredToken: Boolean(this.config.cloudflaredToken),
             phase: this.phase,
             error: this.error,
             origin: this.origin,

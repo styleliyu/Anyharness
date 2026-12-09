@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import {
@@ -29,7 +29,10 @@ export function writeStoredAgentDefaults(dataDir: string, updates: AgentDefaults
     const current = readStoredAgentDefaults(dataDir)
     const merged = mergeAgentDefaults({ ...current, ...updates })
     mkdirSync(dataDir, { recursive: true })
-    writeFileSync(join(dataDir, AGENT_DEFAULTS_FILE), JSON.stringify(merged, null, 2), 'utf8')
+    const filePath = join(dataDir, AGENT_DEFAULTS_FILE)
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+    writeFileSync(tmpPath, JSON.stringify(merged, null, 2), { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmpPath, filePath)
     return merged
 }
 
@@ -41,6 +44,9 @@ export function createAgentDefaultsRoutes(dataDir: string): Hono<WebAppEnv> {
     })
 
     app.put('/agent-defaults', async (c) => {
+        if (c.get('namespace') !== 'default') {
+            return c.json({ error: 'Only default namespace can update agent defaults' }, 403)
+        }
         const body = await c.req.json().catch(() => null)
         const payload = body && typeof body === 'object' && 'defaults' in (body as Record<string, unknown>)
             ? (body as Record<string, unknown>).defaults

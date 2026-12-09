@@ -90,7 +90,7 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
                 body: {
                     t: 'update-machine' as const,
                     machineId: id,
-                    metadata: { version: result.version, value: metadata },
+                    metadata: { version: result.version, value: result.value },
                     runnerState: null
                 }
             }
@@ -136,7 +136,7 @@ export function registerMachineHandlers(socket: CliSocketWithData, deps: Machine
                     t: 'update-machine' as const,
                     machineId: id,
                     metadata: null,
-                    runnerState: { version: result.version, value: runnerState }
+                    runnerState: { version: result.version, value: result.value }
                 }
             }
             socket.to(`machine:${id}`).emit('update', update)

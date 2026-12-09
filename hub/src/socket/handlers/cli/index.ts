@@ -171,9 +171,14 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
         socket.emit('error', { message, code: reason, scope, id })
     }
 
-    registerRpcHandlers(socket, rpcRegistry)
+    registerRpcHandlers(socket, {
+        rpcRegistry,
+        resolveSessionAccess,
+        resolveMachineAccess,
+        emitAccessError
+    })
     registerSessionHandlers(socket, {
-        ownsQueueRuntime: sid => rpcRegistry.getSocketIdForMethod(`${sid}:queue-snapshot`) === socket.id,
+        ownsQueueRuntime: sid => Boolean(namespace && rpcRegistry.getSocketIdForMethod(`${sid}:queue-snapshot`, namespace) === socket.id),
         store,
         resolveSessionAccess,
         emitAccessError,

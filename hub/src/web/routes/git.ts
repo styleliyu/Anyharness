@@ -393,22 +393,45 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             return c.json({ success: false, error: result.error ?? 'Generated image not found' }, 404)
         }
 
+        const MAX_GENERATED_IMAGE_BYTES = 10 * 1024 * 1024
+        const SAFE_INLINE_MEDIA_TYPES = new Set([
+            'image/png',
+            'image/jpeg',
+            'image/jpg',
+            'image/webp',
+            'image/gif',
+            'image/avif',
+            'video/mp4',
+            'video/webm',
+            'audio/mpeg',
+            'audio/ogg',
+            'audio/wav',
+            'audio/webm'
+        ])
+
         const decodedBuf = Buffer.from(result.content, 'base64')
+        if (decodedBuf.byteLength > MAX_GENERATED_IMAGE_BYTES) {
+            return c.json({ success: false, error: 'Generated media exceeds 10 MiB limit' }, 413)
+        }
         const bytes = new Uint8Array(decodedBuf.buffer, decodedBuf.byteOffset, decodedBuf.byteLength)
         const mimeType = result.mimeType ?? 'application/octet-stream'
-        const disposition = !result.mimeType || mimeType.startsWith('image/') || mimeType.startsWith('video/') || mimeType.startsWith('audio/')
-            ? 'inline'
-            : 'attachment'
-        // Generated images are content-addressed by an immutable random id, so the bytes for a
-        // given id never change. Cache aggressively so remounts/scroll/session reopen don't
-        // re-run the full HTTP -> socket.io RPC -> base64 round-trip every time (issue #927).
-        return c.body(bytes, 200, {
+        const normalizedMime = mimeType.split(';')[0]?.trim().toLowerCase() ?? ''
+        const isSafeInline = SAFE_INLINE_MEDIA_TYPES.has(normalizedMime)
+        const disposition = isSafeInline ? 'inline' : 'attachment'
+        const headers: Record<string, string> = {
             'Content-Type': mimeType,
             'Content-Disposition': `${disposition}; filename="${encodeURIComponent(result.fileName ?? 'generated-media')}"`,
             'X-Content-Type-Options': 'nosniff',
             'Cache-Control': GENERATED_IMAGE_CACHE_CONTROL,
             ETag: etag
-        })
+        }
+        if (!isSafeInline) {
+            headers['Content-Security-Policy'] = 'sandbox'
+        }
+        // Generated images are content-addressed by an immutable random id, so the bytes for a
+        // given id never change. Cache aggressively so remounts/scroll/session reopen don't
+        // re-run the full HTTP -> socket.io RPC -> base64 round-trip every time (issue #927).
+        return c.body(bytes, 200, headers)
     })
 
     app.get('/sessions/:id/files', async (c) => {

@@ -1,11 +1,13 @@
 package app.hapi.data.sse
 
+import java.io.Closeable
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -39,7 +41,7 @@ sealed interface TransportEvent {
      * The flow completes right after. A clean server EOF completes the flow
      * without a [Failure].
      */
-    data class Failure(val code: Int?) : TransportEvent
+    data class Failure(val code: Int?, val cause: Throwable? = null) : TransportEvent
 }
 
 /**
@@ -119,12 +121,13 @@ fun buildEventsUrl(
 class OkHttpSseTransport(
     baseClient: OkHttpClient = OkHttpClient(),
     private val acceptEncodingIdentity: Boolean = false,
-) : SseTransport {
+) : SseTransport, Closeable {
 
-    private val client: OkHttpClient = baseClient.newBuilder()
+    internal val client: OkHttpClient = baseClient.newBuilder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .connectTimeout(ReconnectPolicy.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .cache(null)
+        .connectionPool(ConnectionPool())
         .dispatcher(Dispatcher())
         .build()
 
@@ -171,12 +174,19 @@ class OkHttpSseTransport(
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 // Do not report 200 OK from an already-opened stream that later dropped offline (#46).
                 val failureCode = response?.code?.takeIf { it !in 200..299 }
-                trySendBlocking(TransportEvent.Failure(failureCode))
+                val failureCause = if (failureCode == null) t else null
+                trySendBlocking(TransportEvent.Failure(failureCode, failureCause))
                 channel.close()
             }
         }
 
         val source = EventSources.createFactory(client).newEventSource(request, listener)
         awaitClose { source.cancel() }
+    }
+
+    override fun close() {
+        client.dispatcher.cancelAll()
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
     }
 }

@@ -30,7 +30,11 @@ export function renderSettingsPage() {
     }
     if (!state.cloudflaredDirty) {
         $('cloudflared-bin-input').value = cfg.cloudflaredBin || '';
-        $('cloudflared-token-input').value = cfg.cloudflaredToken || '';
+        const tokenInput = $('cloudflared-token-input');
+        tokenInput.value = '';
+        tokenInput.placeholder = snap.hasCloudflaredToken
+            ? '已保存 Tunnel Token（留空保持不变）'
+            : '可选：粘贴 Cloudflare Zero Trust Tunnel Token';
         const cfUrlInput = $('cloudflared-public-url-input');
         if (cfUrlInput) cfUrlInput.value = cfg.publicUrl || '';
     }
@@ -213,12 +217,13 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
         const cloudflaredToken = $('cloudflared-token-input').value.trim();
         const publicUrl = $('cloudflared-public-url-input')?.value.trim() || '';
         try {
+            const hasEffectiveToken = Boolean(cloudflaredToken || state.snapshot?.hasCloudflaredToken);
             await api.apply({
                 ...state.snapshot.config,
                 ingressMode: 'cloudflared',
                 cloudflaredBin,
                 cloudflaredToken,
-                publicUrl: cloudflaredToken ? publicUrl : ''
+                publicUrl: hasEffectiveToken ? publicUrl : ''
             });
             state.cloudflaredDirty = false;
             showToast('已保存并启用 cloudflared 托管隧道');

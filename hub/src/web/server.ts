@@ -164,6 +164,20 @@ export type HostConfigHotReloadHandler = (
  * Dedicated local-only management Hono app (RL-5).
  * Bound strictly to 127.0.0.1 on HAPI_MANAGER_PORT; never proxied by tunnels.
  */
+const ALLOWED_HOT_RELOAD_ENV_KEYS = new Set([
+    'HAPI_AGY_PATH',
+    'HAPI_AGY_ARGS',
+    'HAPI_CODEX_PATH',
+    'HAPI_CODEX_ARGS',
+    'HAPI_CODEX_APP_SERVER_BIN',
+    'HAPI_DSH_PATH',
+    'HAPI_DSH_ACP_COMMAND',
+    'HAPI_DSH_ACP_ARGS_JSON',
+    'HAPI_DSH_ARGS',
+    'DSH_HOME',
+    'ANYHARNESS_SCRATCH_DIR'
+])
+
 export function createManagerApp(options: {
     getSyncEngine: () => SyncEngine | null
     getSseManager: () => SSEManager | null
@@ -192,6 +206,9 @@ export function createManagerApp(options: {
     }))
     if (options.onHotReloadConfig) {
         app.post('/api/host/reload-config', async (c) => {
+            if (!c.get('manager')) {
+                return c.json({ error: 'Manager access required' }, 403)
+            }
             const raw = await c.req.json().catch(() => ({})) as {
                 workspaceRoots?: unknown
                 envOverrides?: Record<string, unknown>
@@ -199,14 +216,19 @@ export function createManagerApp(options: {
             const workspaceRoots = Array.isArray(raw.workspaceRoots)
                 ? raw.workspaceRoots.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
                 : undefined
-            const envOverrides: Record<string, string | null> | undefined =
-                raw.envOverrides && typeof raw.envOverrides === 'object'
-                    ? Object.fromEntries(
-                        Object.entries(raw.envOverrides).filter(
-                            ([, value]) => typeof value === 'string' || value === null
-                        ) as Array<[string, string | null]>
-                    )
-                    : undefined
+            let envOverrides: Record<string, string | null> | undefined
+            if (raw.envOverrides && typeof raw.envOverrides === 'object') {
+                const filtered: Record<string, string | null> = {}
+                for (const [key, value] of Object.entries(raw.envOverrides)) {
+                    if (!ALLOWED_HOT_RELOAD_ENV_KEYS.has(key)) {
+                        return c.json({ ok: false, error: `Disallowed env override key: ${key}` }, 400)
+                    }
+                    if (typeof value === 'string' || value === null) {
+                        filtered[key] = value
+                    }
+                }
+                envOverrides = filtered
+            }
             try {
                 const result = await options.onHotReloadConfig!({ workspaceRoots, envOverrides })
                 return c.json({ ok: true, ...result })
@@ -294,13 +316,14 @@ export async function startWebServer(options: {
                 originalWsHandler.close?.(ws as never, code as never, reason as never)
             }
         },
-        fetch: async (req: Request, server: { upgrade: (req: Request, opts?: unknown) => boolean }) => {
+        fetch: async (req: Request, server: { upgrade: (req: Request, opts?: unknown) => boolean; requestIP?: (req: Request) => { address: string } | null }) => {
             const url = new URL(req.url)
             if (url.pathname.startsWith('/socket.io/')) {
                 return socketHandler.fetch(req, server as never)
             }
 
-            return app.fetch(req)
+            const remoteAddress = server.requestIP?.(req)?.address ?? 'direct'
+            return app.fetch(req, { remoteAddress })
         }
     })
 

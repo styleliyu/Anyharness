@@ -785,6 +785,19 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             mimeType = parsed.data.mimeType
         }
 
+        // Sanitize uploaded filename at the Hub boundary to block path traversal and control bytes.
+        const sanitizeUploadFilename = (raw: string): string => {
+            const stripped = raw.replace(/[\x00-\x1f\x7f]/g, '').replaceAll('\\', '/')
+            const lastSegment = stripped.split('/').filter(Boolean).pop() ?? ''
+            const cleaned = lastSegment
+                .replace(/\.\.+/g, '_')
+                .replace(/[<>:"/\\|?*]/g, '_')
+                .replace(/^[.\s]+|[.\s]+$/g, '')
+                .slice(0, 180)
+            return cleaned || 'upload'
+        }
+        filename = sanitizeUploadFilename(filename)
+
         // Auto-resume dormant sessions before file upload so mobile image upload works seamlessly (#3).
         let targetSessionId = sessionResult.sessionId
         if (!sessionResult.session.active && typeof engine.resumeSession === 'function') {

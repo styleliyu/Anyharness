@@ -16,6 +16,11 @@ import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
 
+function redactSecretToken(token: string): string {
+    if (!token || token.length < 12) return '***'
+    return `${token.slice(0, 4)}...${token.slice(-4)}`
+}
+
 /** Format config source for logging */
 function formatSource(source: ConfigSource | 'generated'): string {
     switch (source) {
@@ -124,7 +129,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         console.log('  NEW CLI_API_TOKEN GENERATED')
         console.log('='.repeat(70))
         console.log('')
-        console.log(`  Token: ${config.cliApiToken}`)
+        console.log(`  Token: ${redactSecretToken(config.cliApiToken)} (stored in settings.json)`)
         console.log('')
         console.log(`  Saved to: ${config.settingsFile}`)
         console.log('')
@@ -252,9 +257,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             })
             const directAccessUrl = `${officialWebUrl}/?${params.toString()}`
 
+            const redactedDirectUrl = `${officialWebUrl}/?hub=${encodeURIComponent(tunnelUrl)}&token=${encodeURIComponent(redactSecretToken(config.cliApiToken))}`
+
             console.log('')
             console.log('Open in browser:')
-            console.log(`  ${directAccessUrl}`)
+            console.log(`  ${redactedDirectUrl}`)
             console.log('')
             console.log('or scan the QR code to open:')
 
@@ -278,9 +285,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 code: config.cliApiToken
             })
             const companionDeeplink = `hapicompanion://bind?${companionParams.toString()}`
+            const redactedCompanionDeeplink = `hapicompanion://bind?hub=${encodeURIComponent(tunnelUrl)}&code=${encodeURIComponent(redactSecretToken(config.cliApiToken))}`
             console.log('')
             console.log('Or pair the HAPI companion app (iOS / Android / Wear OS):')
-            console.log(`  ${companionDeeplink}`)
+            console.log(`  ${redactedCompanionDeeplink}`)
             try {
                 const companionQrString = await QRCode.toString(companionDeeplink, {
                     type: 'terminal',

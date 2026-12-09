@@ -235,6 +235,11 @@ export class SyncEngine {
                 console.warn(`[Hub] Marking stale zombie session inactive: ${staleSessionId} (${reason})`)
                 this.handleSessionEnd({ sid: staleSessionId, time: Date.now(), reason: 'error' })
             }
+        }, {
+            resolveSessionNamespace: (sid) =>
+                this.sessionCache.getSession(sid)?.namespace ?? this.store.sessions.getSession(sid)?.namespace ?? null,
+            resolveMachineNamespace: (mid) =>
+                this.store.machines.getMachine(mid)?.namespace ?? null
         })
         this.queueControlService = new QueueControlService(store, this.rpcGateway, this.messageService,
             sessionId => { this.sessionCache.refreshSession(sessionId) })

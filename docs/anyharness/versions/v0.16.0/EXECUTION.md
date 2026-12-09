@@ -2,7 +2,7 @@
 
 - **文档角色**：`v0.16.0` 第一实现权威、阶段门禁与跨窗口交接总控表（**前置：`v0.15.1` 已发布归档 @ `b5e24c98`**）
 - **触发口令**：**「开始 v0.16.0」** 或 **「按 v0.16.0 EXECUTION.md 执行 Stage X」**
-- **状态**：In Progress（Stage 0 Done · 推进 Stage 1）
+- **状态**：In Progress（Stage 0–1 Done · 下一窗口推进 Stage 2A–2D）
 - **最近更新**：2026-12-09
 - **渐进式披露铁律**：进入任一 Stage 前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（**始终必读 `DESIGN.md#rl-all`**）。禁止一次性预载全部 Stage 详情。
 
@@ -28,7 +28,7 @@
 | Stage | 阶段目标 | 必读切片 | 状态 |
 |---|---|---|---|
 | **Stage 0** | 基建止血（`shared` tsc、`bun.lock`、8 文件桌面测试）与确定性校验脚本 `scripts/verify-repo.ts` | [PRD#fr-stage0](PRD.md#fr-stage0) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage0](DESIGN.md#arch-stage0) | Done |
-| **Stage 1** | 全栈 P0 安全边界与协议不变量封堵（Hub RPC 命名空间隔离、鉴权/限流/SVG XSS、版本单调性、Desktop 秘密/RL-1、Android SSE RL-7） | [PRD#fr-stage1](PRD.md#fr-stage1) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage1](DESIGN.md#arch-stage1) | Pending |
+| **Stage 1** | 全栈 P0 安全边界与协议不变量封堵（Hub RPC 命名空间隔离、鉴权/限流/SVG XSS、版本单调性、Desktop 秘密/RL-1、Android SSE RL-7） | [PRD#fr-stage1](PRD.md#fr-stage1) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage1](DESIGN.md#arch-stage1) | Done |
 | **Stage 2A** | Android 稳定性、FGS 解耦与性能（F1 死锁 / F2 闪烁、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴、缓存与 1440px 预览器） | [PRD#fr-stage2a](PRD.md#fr-stage2a) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2a](DESIGN.md#arch-stage2a) | Pending |
 | **Stage 2B** | CLI `hapi host` 事件循环解阻与三连接器稳态（消灭 `spawn.sync`、热重载白名单、F3/F4/F5 + CDP 并发、`AcpSdkBackend`、Codex、`apiSession`） | [PRD#fr-stage2b](PRD.md#fr-stage2b) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2b](DESIGN.md#arch-stage2b) | Pending |
 | **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Pending |
@@ -78,7 +78,18 @@
 - **Stage Exit Gate**：
   - 所有安全与版本回归单测先红后绿（跨命名空间 RPC 拒绝、`reload-config` 403、伪造 `X-Forwarded-For` 仍 429、`agent-defaults` 403、SVG `sandbox`+`attachment`、`sessionCache` 拒旧版本、Desktop `snapshot` 0 明文 token + 越界 `/internal/*` 拒绝、Android SSE 非私网 HTTP 抛 RL-7 `IOException`）；
   - `bun run verify --fast` + 受影响包单测全绿，本地提交并写 Handoff Snapshot。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**：
+  - **完成时间**：2026-12-09
+  - **关键变更**：
+    - **FR-1.1 Hub RPC 命名空间隔离**：`hub/src/socket/rpcRegistry.ts` 按 `namespace` 分桶并强制 `getSocketIdForMethod(method, namespace)`；`rpcHandlers.ts` 注册前校验 `resolveSessionAccess`/`resolveMachineAccess` 归属；`rpcGateway.ts` + `syncEngine.ts` 解析目标命名空间并二次断言 `socket.data.namespace === namespace`。
+    - **FR-1.2 & FR-1.3 Hub 鉴权、限流与媒体边界**：`web/server.ts` `/api/host/reload-config` 校验 `c.get('manager') === true` 与 `ALLOWED_HOT_RELOAD_ENV_KEYS` 白名单并透传 `server.requestIP(req)`；`rateLimit.ts` + `routes/auth.ts` 默认取对端 IP（仅 `HAPI_TRUST_PROXY=1` 解析代理头）并叠加全局失败兜底桶；`routes/agentDefaults.ts` 限制 `namespace === 'default'` 并改 `.tmp` + `rename`（`0o600`）原子写入；`routes/git.ts` `/generated-images/:imageId` 对非安全内联 MIME（含 `image/svg+xml`）强加 `attachment` + `Content-Security-Policy: sandbox` 且限制 ≤10 MiB（超限返回 413）；`routes/sessions.ts` 在边界净化上传 `filename`；`startHub.ts` 脱敏所有 `CLI_API_TOKEN` 日志输出。
+    - **FR-1.4 Hub 内存版本单调性**：`sessionCache.ts:applySessionPatch` 对 `metadata`/`agentState`/`todos`/`teamState` 强制严格递增版本才写入；`sessionHandlers.ts` 与 `machineHandlers.ts` 广播持久化返回的 `result.value`。
+    - **FR-1.5 Desktop 秘密与沙箱**：`controller.cjs` `snapshot()` 剥离 `cloudflaredToken` 明文并输出 `hasCloudflaredToken`，`apply`/`save` 保留未改动秘密，`setTheme` 复用原子 `0o600` `writeJson`，`/internal/agy-bridge/relaunch` 校验 `resolveAllowedDirectory`（RL-1），`/internal/hot-swap-backend` 校验 `stagedExePath` 严格位于 `<backendDir>/staging/`；`ui/pages/settings.js` 适配掩码占位符；`ui/index.html` CSP 补齐 `object-src 'none'; base-uri 'none'; form-action 'none'`；`ui/store.js` `escapeHtml` 补充 `'` 转义。
+    - **FR-1.6 Android SSE RL-7**：`HubSession.kt` 公开 `baseClient`；`SseConnection.kt` `OkHttpSseTransport` 实现 `Closeable`、复用 `baseClient.newBuilder()` 继承 `CleartextLanOnlyInterceptor` 与设备头并在 `close()` 释放独立 `Dispatcher`/`ConnectionPool`；`HubGraph.kt` 传入 `session.baseClient` 并在 `close()` 释放 `sseTransport`。
+  - **Exit Gate 实测证据（先红后绿）**：
+    - 红测复现：`hub/src/security/stage1Security.test.ts` 9/9 失败；`desktop/src/stage1-security.test.cjs` 3/4 失败；`SseRl7SecurityTest.kt` 编译期暴露缺失 `baseClient`/`close`/`cause`。
+    - 绿测通过：`bun test hub/src/security/stage1Security.test.ts ...` 32/32 pass；`bun test desktop/src/stage1-security.test.cjs ...` 37/37 pass（`config.test.cjs` 18/19 零新回归）；`gradlew.bat --no-configuration-cache :core:data:testDebugUnitTest --tests app.hapi.data.sse.SseRl7SecurityTest :app:compileDebugKotlin` `BUILD SUCCESSFUL`；`bun run verify --fast` 10/10 pass（exit 0）。
+  - **下一阶段入口**：新窗口开启 `/poteto-mode`，按 `EXECUTION.md` 切片读取并执行 Stage 2A–2D（四端稳定性、并发竞态、内存泄漏与性能根治）。
 
 ---
 
