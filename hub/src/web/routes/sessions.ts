@@ -1,7 +1,6 @@
 import { compareSessionSummaries } from '@hapi/protocol'
 import { QueueControlRequestSchema } from '@hapi/protocol'
 import { QueueControlError } from '../../sync/queueControlService'
-import { SessionConfigurationError } from '../../sync/sessionConfigurationError'
 import {
     SessionReadStateRequestSchema,
     DeleteUploadRequestSchema,
@@ -15,23 +14,14 @@ import {
     ResumeSessionRequestSchema,
     RewindConversationRequestSchema,
     SessionCollaborationModeRequestSchema,
-    SessionEffortRequestSchema,
-    SessionModelReasoningEffortRequestSchema,
-    SessionServiceTierRequestSchema,
-    SessionModelRequestSchema,
     SessionPermissionModeRequestSchema,
     UpdateSessionSummaryRequestSchema,
-    supportsModelChange,
-    supportsEffort,
     toSessionSummary,
     UploadFileRequestSchema
 } from '@hapi/protocol'
-import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
-import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { SyncEngine, Session } from '../../sync/syncEngine'
-import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { TitleSuggestionError } from '../../sync/titleSuggestion'
 import {
@@ -40,6 +30,7 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { createSessionCatalogsRoutes } from './sessionCatalogs'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 // Leave room for the query, limit, and JSON envelope; the serialized session
@@ -91,30 +82,6 @@ export function buildBoundedSearchSnippet(
     const finalMatchStart = lowerQuery ? snippet.toLocaleLowerCase().indexOf(lowerQuery) : -1
     const finalMatchEnd = finalMatchStart >= 0 ? Math.min(snippet.length, finalMatchStart + lowerQuery.length) : -1
     return { snippet, matchStart: finalMatchStart, matchEnd: finalMatchEnd }
-}
-
-function commandsFromMetadataSlashCommands(names: readonly string[] | undefined): SlashCommand[] {
-    if (!names?.length) {
-        return []
-    }
-
-    return names
-        .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
-        .map((name) => ({
-            name,
-            source: 'builtin'
-        }))
-}
-
-function mergeSlashCommands(
-    primary: readonly SlashCommand[],
-    fallback: readonly SlashCommand[]
-): SlashCommand[] {
-    const commandMap = new Map<string, SlashCommand>()
-    for (const command of [...fallback, ...primary]) {
-        commandMap.set(command.name, command)
-    }
-    return Array.from(commandMap.values())
 }
 
 function estimateBase64Bytes(base64: string): number {
@@ -253,18 +220,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
 
         return c.json({ results, hasPotentiallyIncompleteResults: hasPotentiallyIncompleteResults || Boolean(nativeSearch?.timedOut) })
     }
-
-    app.get('/capabilities/catalog', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-        const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true'
-        const machineId = c.req.query('machineId')?.trim() || undefined
-        const catalog = await engine.getCapabilitiesCatalog(c.get('namespace'), { machineId, refresh })
-        c.header('Cache-Control', 'no-store')
-        return c.json({ success: true, ...catalog })
-    })
 
     app.get('/sessions/search', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
@@ -1126,178 +1081,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
     })
 
-    app.post('/sessions/:id/model', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const body = await c.req.json().catch(() => null)
-        const parsed = SessionModelRequestSchema.safeParse(body)
-        if (!parsed.success) {
-            return c.json({ error: 'Invalid body' }, 400)
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
-        if (!supportsModelChange(flavor)) {
-            return c.json({ error: 'Model selection is not supported for this session' }, 400)
-        }
-        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            if (flavor === 'codex') {
-                return c.json({ error: 'Model selection can only be changed for remote Codex sessions' }, 409)
-            }
-        }
-
-        const { model, effort } = parsed.data
-        if (effort !== undefined && flavor !== 'agy') {
-            return c.json({ error: 'Effort can only be sent with a model change for Antigravity sessions' }, 400)
-        }
-
-        try {
-            await engine.applySessionConfig(sessionResult.sessionId, effort === undefined ? { model } : { model, effort })
-            return c.json({ ok: true })
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Failed to apply model'
-            if (message.startsWith('Invalid model ')) {
-                return c.json({ error: message, code: 'invalid_model' }, 400)
-            }
-            if (error instanceof SessionConfigurationError) return c.json({ error: message, code: error.code, status: 'partial', applied: error.applied }, 409)
-            return c.json({ error: message }, 409)
-        }
-    })
-
-    app.post('/sessions/:id/model-reasoning-effort', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
-        if (flavor !== 'codex') {
-            return c.json({ error: 'Model reasoning effort is only supported for Codex sessions' }, 400)
-        }
-        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Model reasoning effort can only be changed for remote sessions' }, 409)
-        }
-
-        const body = await c.req.json().catch(() => null)
-        const parsed = SessionModelReasoningEffortRequestSchema.safeParse(body)
-        if (!parsed.success) {
-            return c.json({ error: 'Invalid body' }, 400)
-        }
-
-        try {
-            await engine.applySessionConfig(sessionResult.sessionId, {
-                modelReasoningEffort: parsed.data.modelReasoningEffort
-            })
-            return c.json({ ok: true })
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Failed to apply model reasoning effort'
-            return c.json({ error: message }, 409)
-        }
-    })
-
-    app.post('/sessions/:id/effort', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const body = await c.req.json().catch(() => null)
-        const parsed = SessionEffortRequestSchema.safeParse(body)
-        if (!parsed.success) {
-            return c.json({ error: 'Invalid body' }, 400)
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
-        if (!supportsEffort(flavor)) {
-            return c.json({ error: 'Effort selection is not supported for this session type' }, 400)
-        }
-
-        try {
-            await engine.applySessionConfig(sessionResult.sessionId, { effort: parsed.data.effort })
-            return c.json({ ok: true })
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Failed to apply effort'
-            if (error instanceof SessionConfigurationError) return c.json({ error: message, code: error.code, status: 'partial', applied: error.applied }, 409)
-            return c.json({ error: message }, 409)
-        }
-    })
-
-    app.post('/sessions/:id/service-tier', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
-        if (flavor !== 'codex') {
-            return c.json({ error: 'Fast mode is only supported for Codex sessions' }, 400)
-        }
-        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Fast mode can only be changed for remote sessions' }, 409)
-        }
-
-        const body = await c.req.json().catch(() => null)
-        const parsed = SessionServiceTierRequestSchema.safeParse(body)
-        if (!parsed.success) {
-            return c.json({ error: 'Invalid body' }, 400)
-        }
-
-        try {
-            await engine.applySessionConfig(sessionResult.sessionId, {
-                serviceTier: parsed.data.serviceTier
-            })
-            return c.json({ ok: true })
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Failed to apply service tier'
-            return c.json({ error: message }, 409)
-        }
-    })
-
-    app.get('/sessions/:id/capabilities', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true'
-        try {
-            const result = await engine.getSessionCapabilities(sessionResult.sessionId, { refresh })
-            return c.json(result)
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to load session capabilities'
-            }, 500)
-        }
-    })
-
     app.post('/sessions/:id/execution-mode', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -1520,131 +1303,5 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
     })
 
-    app.get('/sessions/:id/slash-commands', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        // Session must exist but doesn't need to be active
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        // Get agent type from session metadata, default to 'codex'
-        const agent = sessionResult.session.metadata?.flavor ?? 'codex'
-
-        const metadataCommands = commandsFromMetadataSlashCommands(
-            sessionResult.session.metadata?.slashCommands
-        )
-
-        try {
-            const result = await engine.listSlashCommands(sessionResult.sessionId, agent)
-            if (result.success && result.commands) {
-                return c.json({
-                    ...result,
-                    commands: mergeSlashCommands(result.commands, metadataCommands)
-                })
-            }
-
-            if (metadataCommands.length > 0) {
-                return c.json({ success: true, commands: metadataCommands })
-            }
-
-            return c.json(result)
-        } catch (error) {
-            if (metadataCommands.length > 0) {
-                return c.json({ success: true, commands: metadataCommands })
-            }
-
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list slash commands'
-            })
-        }
-    })
-
-    app.get('/sessions/:id/skills', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        // Session must exist but doesn't need to be active
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        try {
-            const result = await engine.listSkills(
-                sessionResult.sessionId,
-                sessionResult.session.metadata?.flavor ?? 'codex'
-            )
-            return c.json(result)
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list skills'
-            })
-        }
-    })
-
-    app.get('/sessions/:id/codex-models', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
-        if (flavor !== 'codex') {
-            return c.json({
-                success: false,
-                error: 'Codex models are only available for Codex sessions'
-            }, 400)
-        }
-
-        try {
-            const result = await engine.listCodexModelsForSession(sessionResult.sessionId)
-            return c.json(result)
-        } catch (error) {
-            if (error instanceof RpcTargetMissingError) {
-                return c.json({
-                    success: false,
-                    error: error.message,
-                    code: RPC_TARGET_MISSING_ERROR_CODE
-                }, 503)
-            }
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Codex models'
-            }, 500)
-        }
-    })
-
-    app.get('/sessions/:id/dsh-models', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) return sessionResult
-        if (sessionResult.session.metadata?.flavor !== 'dsh') {
-            return c.json({ success: false, error: 'DSH models are only available for DeepSeek Harness sessions' }, 400)
-        }
-        try {
-            return c.json(await engine.listDshModelsForSession(sessionResult.sessionId))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list DSH models'
-            }, 500)
-        }
-    })
-
-    return app
+    return app.route('/', createSessionCatalogsRoutes(getSyncEngine))
 }
