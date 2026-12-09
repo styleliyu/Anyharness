@@ -25,7 +25,7 @@ describe('permission mode persistence', () => {
 
         const session = engine.getOrCreateSession(
             'permission-mode-keepalive',
-            { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
             { requests: {}, completedRequests: {} },
             'default'
         )
@@ -33,14 +33,14 @@ describe('permission mode persistence', () => {
         engine.handleSessionAlive({
             sid: session.id,
             time: Date.now(),
-            permissionMode: 'bypassPermissions'
+            permissionMode: 'yolo'
         })
 
         const reloadedEngine = simulateHubRestart(store)
         const reloadedSession = reloadedEngine.getSession(session.id)
 
-        expect(reloadedSession?.metadata?.preferredPermissionMode).toBe('bypassPermissions')
-        expect(reloadedSession?.permissionMode).toBe('bypassPermissions')
+        expect(reloadedSession?.metadata?.preferredPermissionMode).toBe('yolo')
+        expect(reloadedSession?.permissionMode).toBe('yolo')
     })
 
     it('restores permission mode from applySessionConfig after hub restart', async () => {
@@ -69,7 +69,7 @@ describe('permission mode persistence', () => {
 
         const session = engine.getOrCreateSession(
             'permission-mode-active-restart',
-            { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
             { requests: {}, completedRequests: {} },
             'default'
         )
@@ -77,14 +77,14 @@ describe('permission mode persistence', () => {
         engine.handleSessionAlive({
             sid: session.id,
             time: Date.now(),
-            permissionMode: 'bypassPermissions'
+            permissionMode: 'yolo'
         })
 
         const reloadedEngine = simulateHubRestart(store)
         const reloadedSession = reloadedEngine.getSession(session.id)
 
         expect(reloadedSession?.active).toBe(false)
-        expect(reloadedSession?.permissionMode).toBe('bypassPermissions')
+        expect(reloadedSession?.permissionMode).toBe('yolo')
     })
 
     it('passes persisted permission mode when resuming after hub restart', async () => {

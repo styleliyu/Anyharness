@@ -51,7 +51,7 @@ describe('machines routes', () => {
         const spawn = await app.request('/api/machines/machine-1/spawn', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ directory: '/tmp/project', agent: 'claude' })
+            body: JSON.stringify({ directory: '/tmp/project', agent: 'codex' })
         })
         expect(spawn.status).toBe(200)
         expect(await spawn.json()).toEqual({
@@ -75,7 +75,7 @@ describe('machines routes', () => {
             getMachineByNamespace: () => machine,
             getAgentAvailability: async () => ({
                 agents: [
-                    { agent: 'claude' as const, available: false, reason: 'not_found' as const },
+                    { agent: 'codex' as const, available: false, reason: 'not_found' as const },
                     { agent: 'codex' as const, available: true }
                 ]
             }),
@@ -92,7 +92,7 @@ describe('machines routes', () => {
         expect(availability.status).toBe(200)
         expect(await availability.json()).toEqual({
             agents: [
-                { agent: 'claude', available: false, reason: 'not_found' },
+                { agent: 'codex', available: false, reason: 'not_found' },
                 { agent: 'codex', available: true }
             ]
         })
@@ -107,51 +107,6 @@ describe('machines routes', () => {
             exists: { '/workspace': true, '/outside': false },
             outsideWorkspaceRoots: ['/outside']
         })
-    })
-
-    it('forwards Grok Auto permission mode when spawning', async () => {
-        const machine = createMachine()
-        let capturedPermissionMode: string | undefined
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            spawnSession: async (
-                _machineId: string,
-                _directory: string,
-                _agent?: string,
-                _model?: string,
-                _modelReasoningEffort?: string,
-                _yolo?: boolean,
-                _sessionType?: string,
-                _worktreeName?: string,
-                _resumeSessionId?: string,
-                _effort?: string,
-                permissionMode?: string
-            ) => {
-                capturedPermissionMode = permissionMode
-                return { type: 'success' as const, sessionId: 'session-1' }
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/spawn', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-                directory: '/tmp/project',
-                agent: 'grok',
-                permissionMode: 'auto'
-            })
-        })
-
-        expect(response.status).toBe(200)
-        expect(capturedPermissionMode).toBe('auto')
     })
 
     it('applies hub peerSpawnDefaults when agent and permissionMode are omitted', async () => {
@@ -189,9 +144,9 @@ describe('machines routes', () => {
         })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
             getPeerSpawnDefaults: () => ({
-                agent: 'claude',
+                agent: 'codex',
                 permissionMode: 'yolo',
-                models: { claude: 'sonnet[1m]' }
+                models: { codex: 'gpt-5.4' }
             })
         }))
 
@@ -202,9 +157,9 @@ describe('machines routes', () => {
         })
 
         expect(response.status).toBe(200)
-        expect(capturedAgent).toBe('claude')
-        expect(capturedPermissionMode).toBe('bypassPermissions')
-        expect(capturedModel).toBe('sonnet[1m]')
+        expect(capturedAgent).toBe('codex')
+        expect(capturedPermissionMode).toBe('yolo')
+        expect(capturedModel).toBe('gpt-5.4')
     })
 
     it('keeps explicit spawn overrides over hub peerSpawnDefaults', async () => {
@@ -240,7 +195,7 @@ describe('machines routes', () => {
         })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
             getPeerSpawnDefaults: () => ({
-                agent: 'cursor',
+                agent: 'agy',
                 permissionMode: 'yolo'
             })
         }))
@@ -250,13 +205,13 @@ describe('machines routes', () => {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
                 directory: '/tmp/project',
-                agent: 'claude',
+                agent: 'codex',
                 permissionMode: 'default'
             })
         })
 
         expect(response.status).toBe(200)
-        expect(capturedAgent).toBe('claude')
+        expect(capturedAgent).toBe('codex')
         expect(capturedPermissionMode).toBe('default')
     })
 
@@ -293,7 +248,7 @@ describe('machines routes', () => {
         })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
             getPeerSpawnDefaults: () => ({
-                agent: 'claude',
+                agent: 'codex',
                 permissionMode: 'yolo',
                 models: { claude: 'sonnet' }
             })
@@ -305,7 +260,7 @@ describe('machines routes', () => {
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
                     directory: '/tmp/project',
-                    agent: 'claude',
+                    agent: 'codex',
                     yolo
                 })
             })
@@ -331,7 +286,7 @@ describe('machines routes', () => {
         })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
             getPeerSpawnDefaults: () => ({
-                agent: 'claude',
+                agent: 'codex',
                 permissionMode: 'yolo',
                 models: { claude: 'sonnet' }
             })
@@ -342,7 +297,7 @@ describe('machines routes', () => {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
                 directory: '/tmp/project',
-                agent: 'claude',
+                agent: 'codex',
                 permissionMode: 'read-only'
             })
         })
@@ -375,9 +330,9 @@ describe('machines routes', () => {
         })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
             getPeerSpawnDefaults: () => ({
-                agent: 'opencode',
+                agent: 'codex',
                 permissionMode: 'default',
-                models: { opencode: 'provider/hub-model' }
+                models: { codex: 'gpt-5.4' }
             })
         }))
 
@@ -386,7 +341,7 @@ describe('machines routes', () => {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
                 directory: '/tmp/project',
-                agent: 'opencode'
+                agent: 'codex'
             })
         })
         expect(response.status).toBe(200)
@@ -454,93 +409,6 @@ describe('machines routes', () => {
         })
     })
 
-    it('returns Pi models for an online machine', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listPiModelsForMachine: async () => ({
-                success: true,
-                availableModels: [
-                    { provider: 'openai-codex', modelId: 'gpt-5.6-sol', reasoning: true }
-                ],
-                currentModelId: null
-            })
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/pi-models')
-
-        expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({
-            success: true,
-            availableModels: [
-                { provider: 'openai-codex', modelId: 'gpt-5.6-sol', reasoning: true }
-            ],
-            currentModelId: null
-        })
-    })
-
-    it('returns Claude models for an online machine', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listClaudeModelsForMachine: async () => ({
-                success: true,
-                availableModels: [
-                    { value: 'opus', displayName: 'Opus 5.5', effortLevels: ['low'] }
-                ]
-            })
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/claude-models')
-
-        expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({
-            success: true,
-            availableModels: [
-                { value: 'opus', displayName: 'Opus 5.5', effortLevels: ['low'] }
-            ]
-        })
-    })
-
-    it('returns a stable code when a runner predates Claude model discovery', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listClaudeModelsForMachine: async () => {
-                throw new RpcTargetMissingError('machine-1:listClaudeModels', 'handler-not-registered')
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/claude-models')
-
-        expect(response.status).toBe(503)
-        expect(await response.json()).toMatchObject({ success: false, code: RPC_TARGET_MISSING_ERROR_CODE })
-    })
-
     it('returns a stable code when the Codex machine RPC target is absent', async () => {
         const machine = createMachine()
         const engine = {
@@ -567,92 +435,6 @@ describe('machines routes', () => {
         expect(await response.json()).toEqual({
             success: false,
             error: 'RPC handler not registered: machine-1:listCodexModels',
-            code: 'rpc_target_missing'
-        })
-    })
-
-    it('returns OpenCode model variants for an online machine', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listOpencodeModelVariantsForMachine: async () => ({
-                success: true,
-                variants: {
-                    'opencode-go/ox-alpha-free': ['low', 'high', 'max']
-                }
-            })
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/opencode-model-variants')
-
-        expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({
-            success: true,
-            variants: {
-                'opencode-go/ox-alpha-free': ['low', 'high', 'max']
-            }
-        })
-    })
-
-    it('forwards the cwd query parameter to the machine RPC', async () => {
-        let receivedCwd: string | null | undefined = 'unset'
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listOpencodeModelVariantsForMachine: async (machineId: string, cwd?: string | null) => {
-                void machineId
-                receivedCwd = cwd
-                return { success: true as const, variants: {} }
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/opencode-model-variants?cwd=%2Ftmp')
-        expect(response.status).toBe(200)
-        expect(receivedCwd).toBe('/tmp')
-    })
-
-    it('returns a stable code when the OpenCode variants machine RPC target is absent', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listOpencodeModelVariantsForMachine: async () => {
-                throw new RpcTargetMissingError(
-                    'machine-1:listOpencodeModelVariants',
-                    'handler-not-registered'
-                )
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/opencode-model-variants')
-
-        expect(response.status).toBe(503)
-        expect(await response.json()).toEqual({
-            success: false,
-            error: 'RPC handler not registered: machine-1:listOpencodeModelVariants',
             code: 'rpc_target_missing'
         })
     })
@@ -684,9 +466,7 @@ describe('machines routes', () => {
 
         expect(response.status).toBe(200)
         expect(captured).not.toBeNull()
-        // startingMode is the last positional argument, after collaborationMode
-        // and copilotAgentMode.
-        expect(captured![15]).toBe('pty')
+        expect(captured![14]).toBe('pty')
         expect(captured![12]).toBeUndefined()
     })
 
@@ -713,7 +493,7 @@ describe('machines routes', () => {
 
         expect(response.status).toBe(200)
         // agy is headless-only now: no hub-side forcing, the CLI defaults to remote.
-        expect(captured![15]).toBeUndefined()
+        expect(captured![14]).toBeUndefined()
     })
 
     it('rejects spawn bodies that include message/prompt/text instead of silently stripping', async () => {
@@ -763,7 +543,7 @@ describe('machines routes', () => {
         })
 
         expect(response.status).toBe(200)
-        expect(captured![15]).toBe('remote')
+        expect(captured![14]).toBe('remote')
     })
 
     it('rejects a non-remote headless-agent machine spawn', async () => {
@@ -818,219 +598,6 @@ describe('machines routes', () => {
             error: 'AGY only supports remote mode'
         })
         expect(spawnSession).not.toHaveBeenCalled()
-    })
-
-    it('returns 400 when /opencode-models is called without cwd', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listOpencodeModelsForCwd: async () => ({ success: true, availableModels: [] })
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/opencode-models')
-
-        expect(response.status).toBe(400)
-        expect(await response.json()).toEqual({
-            success: false,
-            error: 'cwd query parameter is required'
-        })
-    })
-
-    it('forwards cwd to listOpencodeModelsForCwd and returns availableModels', async () => {
-        const machine = createMachine()
-        const calls: Array<{ machineId: string; cwd: string }> = []
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listOpencodeModelsForCwd: async (machineId: string, cwd: string) => {
-                calls.push({ machineId, cwd })
-                return {
-                    success: true,
-                    availableModels: [
-                        { modelId: 'ollama/exaone:4.5-33b-q8', name: 'Ollama/EXAONE 4.5 33B Q8' }
-                    ],
-                    currentModelId: 'ollama/exaone:4.5-33b-q8'
-                }
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request(
-            '/api/machines/machine-1/opencode-models?cwd=' + encodeURIComponent('/home/user/proj')
-        )
-
-        expect(response.status).toBe(200)
-        expect(calls).toEqual([{ machineId: 'machine-1', cwd: '/home/user/proj' }])
-        expect(await response.json()).toEqual({
-            success: true,
-            availableModels: [
-                { modelId: 'ollama/exaone:4.5-33b-q8', name: 'Ollama/EXAONE 4.5 33B Q8' }
-            ],
-            currentModelId: 'ollama/exaone:4.5-33b-q8'
-        })
-    })
-
-    it('forwards cwd to listGrokModelsForCwd for Create-session discovery', async () => {
-        const machine = createMachine()
-        const calls: Array<{ machineId: string; cwd: string }> = []
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listGrokModelsForCwd: async (machineId: string, cwd: string) => {
-                calls.push({ machineId, cwd })
-                return {
-                    success: true,
-                    availableModels: [{ modelId: 'grok-4.5' }],
-                    currentModelId: 'grok-4.5'
-                }
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request(
-            '/api/machines/machine-1/grok-models?cwd=' + encodeURIComponent('/home/user/proj')
-        )
-
-        expect(response.status).toBe(200)
-        expect(calls).toEqual([{ machineId: 'machine-1', cwd: '/home/user/proj' }])
-        expect(await response.json()).toEqual({
-            success: true,
-            availableModels: [{ modelId: 'grok-4.5' }],
-            currentModelId: 'grok-4.5'
-        })
-    })
-
-    it('returns 503 when cursor-models is requested without a sync engine', async () => {
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => null))
-
-        const response = await app.request('/api/machines/machine-1/cursor-models')
-
-        expect(response.status).toBe(503)
-        expect(await response.json()).toEqual({
-            success: false,
-            error: 'Not connected'
-        })
-    })
-
-    it('returns 500 when listing Cursor models fails', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listCursorModelsForMachine: async () => {
-                throw new Error('rpc offline')
-            }
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/cursor-models')
-
-        expect(response.status).toBe(500)
-        expect(await response.json()).toEqual({
-            success: false,
-            error: 'rpc offline'
-        })
-    })
-
-    it('returns Cursor models for an online machine', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listCursorModelsForMachine: async () => ({
-                success: true,
-                availableModels: [
-                    { modelId: 'composer-2.5', name: 'Composer 2.5' },
-                    { modelId: 'gpt-5.5-high-fast', name: 'GPT-5.5 High Fast' }
-                ],
-                currentModelId: 'composer-2.5'
-            })
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/cursor-models')
-
-        expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({
-            success: true,
-            availableModels: [
-                { modelId: 'composer-2.5', name: 'Composer 2.5' },
-                { modelId: 'gpt-5.5-high-fast', name: 'GPT-5.5 High Fast' }
-            ],
-            currentModelId: 'composer-2.5'
-        })
-    })
-
-    it('returns ACP wire ids from the machine RPC for New Session model pickers', async () => {
-        const machine = createMachine()
-        const engine = {
-            getMachine: () => machine,
-            getMachineByNamespace: () => machine,
-            listCursorModelsForMachine: async () => ({
-                success: true,
-                availableModels: [
-                    { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
-                    { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }
-                ],
-                currentModelId: 'composer-2.5[fast=true]'
-            })
-        } as Partial<SyncEngine>
-
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', 'default')
-            await next()
-        })
-        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-
-        const response = await app.request('/api/machines/machine-1/cursor-models')
-
-        expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({
-            success: true,
-            availableModels: [
-                { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
-                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }
-            ],
-            currentModelId: 'composer-2.5[fast=true]'
-        })
     })
 
     describe('PATCH /machines/:id', () => {

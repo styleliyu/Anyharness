@@ -33,7 +33,7 @@
 | **Stage 2B** | CLI `hapi host` 事件循环解阻与三连接器稳态（消灭 `spawn.sync`、热重载白名单、F3/F4/F5 + CDP 并发、`AcpSdkBackend`、Codex、`apiSession`） | [PRD#fr-stage2b](PRD.md#fr-stage2b) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2b](DESIGN.md#arch-stage2b) | Done |
 | **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Done |
 | **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Done |
-| **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Pending |
+| **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Done |
 | **Stage 4** | 五端测试套件全面翻绿（`shared` / `hub` 30→0 / `desktop` 52/52 含 D4 / `cli` `test:win` 86→0 / `android` 4→0） | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Pending |
 | **Stage 5** | 零行为变更巨石模块拆解（CDP / Sessions / AgyDriver / ChatScreen / Settings）、Android Release R8 验证与独立 `/no-comments` 治理 | [PRD#fr-stage5](PRD.md#fr-stage5) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage5](DESIGN.md#arch-stage5) | Pending |
 | **Stage 6** | 落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身、`.agents/skills/verify-anyharness` 实跑验活与 `v0.16.0`（`versionCode = 17`）本地发版归档 | [PRD#fr-stage6](PRD.md#fr-stage6) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage6](DESIGN.md#arch-stage6) | Pending |
@@ -199,7 +199,12 @@
 - **Stage Exit Gate**：
   - `bun run verify --fast --fixtures-verified`（三包 `tsc` 0 错）+ `bun test shared/` + `cd android && .\gradlew.bat --no-configuration-cache :core:protocol:test` 全绿（`CatalogTest` 真实加载 `modes.json` 通过）；
   - 本地提交并写 Handoff Snapshot。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**
+  - 接续基线为本地 `8bf7fabb`。收尾前运行 `bun run typecheck:hub`，退出码 2，共 144 条 TypeScript 诊断。主要原因是 Hub 仍在引用已从共享契约移除的 Flavor、OpenCode 清理、Pi、Cursor 和 Copilot 接口。
+  - 清退上述路由、RPC 转发和专属用例。保留受支持 Flavor 的启动、配置和生命周期覆盖。模型配置入参收敛为字符串或 `null`。修复后 Hub 类型检查退出码 0。
+  - `bun run verify --fast --fixtures-verified` 通过 10/10 项，shared、cli、hub TypeScript 均为 0 错。
+  - `bun run test:shared` 通过 284 项，`bun test hub/src/socket/stage3SocketContract.test.ts` 通过 3 项，均为 0 失败。
+  - Android `:core:protocol:test` 通过。使用 `--rerun` 强制执行同一测试任务，XML 报告为 412 项通过、0 失败、0 跳过，含实际载入 `modes.json` 的 `CatalogTest`。
 
 ---
 

@@ -220,10 +220,6 @@ export class SessionLifecycleService {
         }
     }
 
-    canRunCursorDedup(_session: Session): boolean {
-        return true
-    }
-
     isPtySession(sessionId: string, namespace: string): boolean {
         const session = this.host.sessionCache.getSessionByNamespace(sessionId, namespace)
         return (session?.agentState as { startingMode?: string } | null)?.startingMode === 'pty'

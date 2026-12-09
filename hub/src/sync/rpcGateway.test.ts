@@ -66,7 +66,7 @@ describe('RpcGateway RPC timeouts', () => {
     it('allows Codex startup and preflight to finish before the outer RPC expires', async () => {
         const { gateway, timeouts } = createGateway()
         await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')
-        await gateway.spawnSession('machine-1', 'C:\\workspace', 'claude')
+        await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')
         expect(timeouts).toEqual([60_000, 30_000])
     })
 
@@ -105,43 +105,6 @@ describe('RpcGateway RPC timeouts', () => {
 
         expect(calls.map((call) => call.method)).toEqual(['session-1:listCodexModels'])
         expect(timeouts).toEqual([120_000])
-    })
-
-    it('uses an extended RPC timeout when listing Cursor models for a machine', async () => {
-        const { gateway, timeouts } = createGateway()
-
-        await gateway.listCursorModelsForMachine('machine-1')
-
-        expect(timeouts).toEqual([120_000])
-    })
-
-    it('uses an extended RPC timeout when listing Copilot models', async () => {
-        const { gateway, timeouts } = createGateway()
-
-        await gateway.listCopilotModelsForCwd('machine-1', '/workspace')
-        await gateway.listCopilotModelsForSession('session-1')
-
-        expect(timeouts).toEqual([120_000, 120_000])
-    })
-
-    it('forwards the recorded session owner home to the Cursor store probe', async () => {
-        const { gateway, calls } = createGateway()
-
-        await gateway.getCursorChatStoreStatus(
-            'machine-1',
-            '/workspace/project',
-            'cursor-session',
-            '/home/recorded-owner'
-        )
-
-        expect(calls).toEqual([{
-            method: 'machine-1:cursor-chat-store-status',
-            params: JSON.stringify({
-                workspacePath: '/workspace/project',
-                cursorSessionId: 'cursor-session',
-                homeDir: '/home/recorded-owner'
-            })
-        }])
     })
 
     it('uses machine-scoped RPCs for workspace file operations', async () => {

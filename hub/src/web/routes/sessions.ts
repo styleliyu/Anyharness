@@ -4,7 +4,6 @@ import { QueueControlError } from '../../sync/queueControlService'
 import { SessionConfigurationError } from '../../sync/sessionConfigurationError'
 import {
     SessionReadStateRequestSchema,
-    CursorMigrateToAcpRequestSchema,
     DeleteUploadRequestSchema,
     ForkConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
@@ -16,7 +15,6 @@ import {
     ResumeSessionRequestSchema,
     RewindConversationRequestSchema,
     SessionCollaborationModeRequestSchema,
-    SessionCopilotAgentModeRequestSchema,
     SessionEffortRequestSchema,
     SessionModelReasoningEffortRequestSchema,
     SessionServiceTierRequestSchema,
@@ -28,7 +26,7 @@ import {
     toSessionSummary,
     UploadFileRequestSchema
 } from '@hapi/protocol'
-import { RPC_METHODS, RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
+import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -622,33 +620,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         return c.json({ session: sessionResult.session })
     })
 
-    app.get('/sessions/:id/cursor-chat-store', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine)
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const result = await engine.getCursorChatStoreStatus(
-            sessionResult.sessionId,
-            c.get('namespace')
-        )
-        if (result.type === 'error') {
-            const status = result.code === 'session_not_found' ? 404
-                : result.code === 'access_denied' ? 403
-                    : result.code === 'resume_unavailable' ? 409
-                        : result.code === 'no_machine_online' ? 503
-                            : 502
-            return c.json({ error: result.message, code: result.code }, status)
-        }
-
-        return c.json(result.status)
-    })
-
     app.post('/sessions/:id/resume', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -668,7 +639,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
 
         const { permissionMode } = parsed.data
         if (permissionMode !== undefined) {
-            const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+            const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
             if (!isPermissionModeAllowedForFlavor(permissionMode, flavor)) {
                 return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
             }
@@ -723,8 +694,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         return c.json({
             ok: true,
             sessionId: result.sessionId,
-            resumed: result.resumed,
-            ...(result.cursorSessionProtocol ? { cursorSessionProtocol: result.cursorSessionProtocol } : {})
+            resumed: result.resumed
         })
     })
 
@@ -1101,7 +1071,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Invalid body' }, 400)
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         const mode = parsed.data.mode
 
         const allowedModes = getPermissionModesForFlavor(flavor)
@@ -1111,9 +1081,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
 
         if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
-        }
-        if (flavor === 'opencode' && mode === 'plan' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'OpenCode plan mode is only supported for remote sessions' }, 409)
         }
 
         try {
@@ -1136,7 +1103,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         if (flavor !== 'codex') {
             return c.json({ error: 'Collaboration mode is only supported for Codex sessions' }, 400)
         }
@@ -1159,40 +1126,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
     })
 
-    app.post('/sessions/:id/copilot-agent-mode', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'copilot') {
-            return c.json({ error: 'Copilot agent mode is only supported for Copilot sessions' }, 400)
-        }
-        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Copilot agent mode can only be changed for remote Copilot sessions' }, 409)
-        }
-
-        const body = await c.req.json().catch(() => null)
-        const parsed = SessionCopilotAgentModeRequestSchema.safeParse(body)
-        if (!parsed.success) {
-            return c.json({ error: 'Invalid body' }, 400)
-        }
-
-        try {
-            await engine.applySessionConfig(sessionResult.sessionId, { copilotAgentMode: parsed.data.mode })
-            return c.json({ ok: true })
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Failed to apply Copilot agent mode'
-            return c.json({ error: message }, 409)
-        }
-    })
-
     app.post('/sessions/:id/model', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -1210,7 +1143,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Invalid body' }, 400)
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         if (!supportsModelChange(flavor)) {
             return c.json({ error: 'Model selection is not supported for this session' }, 400)
         }
@@ -1218,19 +1151,11 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             if (flavor === 'codex') {
                 return c.json({ error: 'Model selection can only be changed for remote Codex sessions' }, 409)
             }
-            if (flavor === 'cursor') {
-                return c.json({ error: 'Model selection can only be changed for remote Cursor sessions' }, 409)
-            }
-            if (flavor === 'grok') {
-                return c.json({ error: 'Model selection can only be changed for remote Grok sessions' }, 409)
-            }
         }
 
-        // Pi reports the actual combination after both native setters. Partial
-        // application is returned explicitly and its actual state is retained.
         const { model, effort } = parsed.data
-        if (effort !== undefined && flavor !== 'claude' && flavor !== 'agy' && flavor !== 'pi') {
-            return c.json({ error: 'Effort can only be sent with a model change for Claude, Antigravity and Pi sessions' }, 400)
+        if (effort !== undefined && flavor !== 'agy') {
+            return c.json({ error: 'Effort can only be sent with a model change for Antigravity sessions' }, 400)
         }
 
         try {
@@ -1257,9 +1182,9 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'codex' && flavor !== 'opencode') {
-            return c.json({ error: 'Model reasoning effort is only supported for Codex and OpenCode sessions' }, 400)
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
+        if (flavor !== 'codex') {
+            return c.json({ error: 'Model reasoning effort is only supported for Codex sessions' }, 400)
         }
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             return c.json({ error: 'Model reasoning effort can only be changed for remote sessions' }, 409)
@@ -1299,12 +1224,9 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Invalid body' }, 400)
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         if (!supportsEffort(flavor)) {
             return c.json({ error: 'Effort selection is not supported for this session type' }, 400)
-        }
-        if (flavor === 'grok' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
         }
 
         try {
@@ -1328,7 +1250,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         if (flavor !== 'codex') {
             return c.json({ error: 'Fast mode is only supported for Codex sessions' }, 400)
         }
@@ -1393,7 +1315,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Invalid executionMode' }, 400)
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         try {
             if (flavor === 'codex') {
                 const collaborationMode = mode === 'plan' ? 'plan' : 'default'
@@ -1421,7 +1343,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         if (flavor !== 'agy') {
             return c.json({ error: 'Sandbox toggle is only supported for Antigravity sessions' }, 400)
         }
@@ -1610,8 +1532,8 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        // Get agent type from session metadata, default to 'claude'
-        const agent = sessionResult.session.metadata?.flavor ?? 'claude'
+        // Get agent type from session metadata, default to 'codex'
+        const agent = sessionResult.session.metadata?.flavor ?? 'codex'
 
         const metadataCommands = commandsFromMetadataSlashCommands(
             sessionResult.session.metadata?.slashCommands
@@ -1658,7 +1580,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         try {
             const result = await engine.listSkills(
                 sessionResult.sessionId,
-                sessionResult.session.metadata?.flavor ?? 'claude'
+                sessionResult.session.metadata?.flavor ?? 'codex'
             )
             return c.json(result)
         } catch (error) {
@@ -1680,7 +1602,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return sessionResult
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
+        const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         if (flavor !== 'codex') {
             return c.json({
                 success: false,
@@ -1706,84 +1628,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
     })
 
-    app.get('/sessions/:id/opencode-models', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'opencode') {
-            return c.json({
-                success: false,
-                error: 'OpenCode models are only available for OpenCode sessions'
-            }, 400)
-        }
-
-        try {
-            const result = await engine.listOpencodeModelsForSession(sessionResult.sessionId)
-            return c.json(result)
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list OpenCode models'
-            }, 500)
-        }
-    })
-
-    app.get('/sessions/:id/opencode-reasoning-effort-options', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) {
-            return engine
-        }
-
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) {
-            return sessionResult
-        }
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'opencode') {
-            return c.json({
-                success: false,
-                error: 'OpenCode reasoning effort options are only available for OpenCode sessions'
-            }, 400)
-        }
-
-        try {
-            const result = await engine.listOpencodeReasoningEffortOptionsForSession(sessionResult.sessionId)
-            return c.json(result)
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list OpenCode reasoning effort options'
-            }, 500)
-        }
-    })
-
-    app.get('/sessions/:id/grok-models', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) return sessionResult
-        if (sessionResult.session.metadata?.flavor !== 'grok') {
-            return c.json({ success: false, error: 'Grok models are only available for Grok sessions' }, 400)
-        }
-        try {
-            return c.json(await engine.listGrokModelsForSession(sessionResult.sessionId))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Grok models'
-            }, 500)
-        }
-    })
-
     app.get('/sessions/:id/dsh-models', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine
@@ -1801,97 +1645,6 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
             }, 500)
         }
     })
-
-    app.get('/sessions/:id/grok-reasoning-effort-options', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) return sessionResult
-        if (sessionResult.session.metadata?.flavor !== 'grok') {
-            return c.json({ success: false, error: 'Grok effort options are only available for Grok sessions' }, 400)
-        }
-        try {
-            return c.json(await engine.listGrokReasoningEffortOptionsForSession(sessionResult.sessionId))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Grok effort options'
-            }, 500)
-        }
-    })
-
-    app.get('/sessions/:id/copilot-models', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) return sessionResult
-        if (sessionResult.session.metadata?.flavor !== 'copilot') {
-            return c.json({ success: false, error: 'Copilot models are only available for Copilot sessions' }, 400)
-        }
-        try {
-            return c.json(await engine.listCopilotModelsForSession(sessionResult.sessionId))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Copilot models'
-            }, 500)
-        }
-    })
-
-    app.get('/sessions/:id/kimi-models', async (c) => {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) return sessionResult
-        if (sessionResult.session.metadata?.flavor !== 'kimi') {
-            return c.json({ success: false, error: 'Kimi models are only available for Kimi sessions' }, 400)
-        }
-        try {
-            return c.json(await engine.listKimiModelsForSession(sessionResult.sessionId))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Kimi models'
-            }, 500)
-        }
-    })
-
-    app.get('/sessions/:id/cursor-models', (c) => {
-        return c.json({ success: false, error: 'Cursor is no longer supported' }, 404)
-    })
-
-    // Helper: guard + flavor check + error handling for Pi session endpoints
-    async function withPiSession(
-        c: Context<WebAppEnv>,
-        handler: (ctx: { sessionId: string; engine: SyncEngine }) => Promise<Response>
-    ): Promise<Response> {
-        const engine = requireSyncEngine(c, getSyncEngine)
-        if (engine instanceof Response) return engine
-
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
-        if (sessionResult instanceof Response) return sessionResult
-
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'pi') {
-            return c.json({ success: false, error: 'Not a Pi session' }, 400)
-        }
-
-        try {
-            return await handler({ sessionId: sessionResult.sessionId, engine })
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Internal error'
-            }, 500)
-        }
-    }
-
-    // --- Pi models (deprecated) ---
-    app.get('/sessions/:id/pi-models', (c) =>
-        withPiSession(c, async ({ sessionId, engine }) =>
-            c.json(await engine.callPiRpc(sessionId, RPC_METHODS.ListPiModels, {}, 120_000))
-        )
-    )
 
     return app
 }

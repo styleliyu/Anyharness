@@ -13,10 +13,10 @@ import {
     isMachineCapabilitySkewed,
     MACHINE_CAPABILITIES,
 } from '@hapi/protocol/runnerCapabilities'
-import type { CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse } from '@hapi/protocol/apiTypes'
+import type { MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse } from '@hapi/protocol/apiTypes'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { ImplementCodexPlanResult } from '@hapi/protocol/apiTypes'
-import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
+import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, DecryptedMessage, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
 import { hasConversationMessageContent } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
@@ -49,24 +49,9 @@ import {
     type RpcListDirectoryResponse,
     type RpcStatFilesResponse,
     type RpcListAgyModelsResponse,
-    type RpcListPiModelsResponse,
-    type RpcListClaudeModelsResponse,
     type RpcListCodexModelsResponse,
-    type RpcListPiSessionsResponse,
-    type RpcListOpencodeSessionsResponse,
     type RpcArchiveCodexSessionResponse,
-    type RpcListCursorModelsResponse,
-    type RpcListOpencodeModelsResponse,
-    type RpcListOpencodeModelVariantsResponse,
-    type RpcListGrokModelsResponse,
     type RpcListDshModelsResponse,
-    type RpcListCopilotModelsResponse,
-    type RpcListKimiModelsResponse,
-    type RpcListGrokReasoningEffortOptionsResponse,
-    type RpcListOpencodeReasoningEffortOptionsResponse,
-    type RpcCursorModel,
-    type RpcCursorChatStoreStatus,
-    type RpcOpencodeModel,
     type RpcPathExistsResponse,
     type RpcReadFileResponse,
     type RpcUploadFileResponse
@@ -80,7 +65,7 @@ import type { QueueControlRequest } from '@hapi/protocol'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
-import { ConversationHistoryService, type ClearOpencodeSessionResult } from './conversationHistoryService'
+import { ConversationHistoryService } from './conversationHistoryService'
 import {
     SessionLifecycleService,
     hasSameAgentSessionIds,
@@ -102,38 +87,19 @@ export type {
     RpcListDirectoryResponse,
     RpcStatFilesResponse,
     RpcListAgyModelsResponse,
-    RpcListPiModelsResponse,
-    RpcListClaudeModelsResponse,
     RpcListCodexModelsResponse,
-    RpcListPiSessionsResponse,
-    RpcListCursorModelsResponse,
-    RpcListOpencodeModelsResponse,
-    RpcListOpencodeModelVariantsResponse,
-    RpcListGrokModelsResponse,
     RpcListDshModelsResponse,
-    RpcListCopilotModelsResponse,
-    RpcListKimiModelsResponse,
-    RpcListGrokReasoningEffortOptionsResponse,
-    RpcListOpencodeReasoningEffortOptionsResponse,
-    RpcCursorModel,
-    RpcCursorChatStoreStatus,
-    RpcOpencodeModel,
     RpcPathExistsResponse,
     RpcReadFileResponse,
     RpcUploadFileResponse
 } from './rpcGateway'
 
-export type { ClearOpencodeSessionResult } from './conversationHistoryService'
 export type {
     ResumeSessionResult,
     ReopenSessionResult,
     LocalResumeTargetResult,
     LocalHandoffResult
 } from './sessionLifecycleService'
-
-export type CursorChatStoreStatusResult =
-    | { type: 'success'; status: CursorChatStoreStatus }
-    | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'resume_unavailable' | 'no_machine_online' | 'probe_failed' }
 
 export class SyncEngine {
     readonly liveStreamBuffer: LiveStreamBuffer
@@ -157,7 +123,7 @@ export class SyncEngine {
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
     private inactivityTimer: NodeJS.Timeout | null = null
-    /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
+    /** Sessions that emitted `session-ready`. */
     private readonly sessionReadyIds = new Set<string>()
     /**
      * Single-flight + last-good caches for session enumerations. The backing
@@ -273,8 +239,6 @@ export class SyncEngine {
             getSessionByNamespace: (sid, ns) => engine.getSessionByNamespace(sid, ns),
             resolveOnlineMachineForSession: (s, ns, opts) => engine.resolveOnlineMachineForSession(s, ns, opts),
             archivedForkPending: (sid, ns) => engine.conversationHistoryService.archivedForkPending(sid, ns),
-            isOpenCodeClearSource: (s) => engine.conversationHistoryService.isOpenCodeClearSource(s),
-            recoverInactiveReservedClear: (s, ns) => engine.conversationHistoryService.recoverInactiveReservedClear(s, ns),
             hydrateLocalSessionMessagesIfNeeded: (sid, ns) => engine.hydrateLocalSessionMessagesIfNeeded(sid, ns),
             emitCliSessionMetadataUpdate: (sid) => engine.emitCliSessionMetadataUpdate(sid),
             releaseSessionEnumerations: (sid) => engine.releaseSessionEnumerations(sid),
@@ -388,51 +352,6 @@ export class SyncEngine {
                 throw originalError
             }
             throw fallbackError
-        }
-    }
-
-    async getCursorChatStoreStatus(sessionId: string, namespace: string): Promise<CursorChatStoreStatusResult> {
-        const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
-        if (!access.ok) {
-            return {
-                type: 'error',
-                message: access.reason === 'access-denied' ? 'Session access denied' : 'Session not found',
-                code: access.reason === 'access-denied' ? 'access_denied' : 'session_not_found'
-            }
-        }
-
-        const metadata = access.session.metadata
-        if (metadata?.flavor !== 'cursor' || !metadata.path || !metadata.cursorSessionId) {
-            return {
-                type: 'error',
-                message: 'Cursor resume metadata is unavailable',
-                code: 'resume_unavailable'
-            }
-        }
-
-        const targetMachine = this.resolveOnlineMachineForSession(
-            access.session,
-            namespace,
-            { strictMachineId: true }
-        )
-        if (!targetMachine) {
-            return { type: 'error', message: 'No machine online', code: 'no_machine_online' }
-        }
-
-        try {
-            const status = await this.rpcGateway.getCursorChatStoreStatus(
-                targetMachine.id,
-                metadata.path,
-                metadata.cursorSessionId,
-                metadata.homeDir
-            )
-            return { type: 'success', status }
-        } catch (error) {
-            return {
-                type: 'error',
-                message: error instanceof Error ? error.message : 'Failed to inspect Cursor chat store',
-                code: 'probe_failed'
-            }
         }
     }
 
@@ -695,11 +614,7 @@ export class SyncEngine {
             if (patchApplied) {
                 this.eventPublisher.emit(event)
                 const after = this.sessionCache.getSession(event.sessionId)
-                this.reconcileSteerDeliveryOwner(beforeMetadata, after)
                 if (after?.metadata && !hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
-                    if (!this.sessionLifecycleService.canRunCursorDedup(after)) {
-                        return
-                    }
                     void this.sessionCache.deduplicateByAgentSessionId(event.sessionId).catch(() => {})
                 }
                 return
@@ -707,11 +622,7 @@ export class SyncEngine {
 
             this.sessionCache.refreshSession(event.sessionId)
             const after = this.sessionCache.getSession(event.sessionId)
-            this.reconcileSteerDeliveryOwner(beforeMetadata, after)
             if (after?.metadata && !hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
-                if (!this.sessionLifecycleService.canRunCursorDedup(after)) {
-                    return
-                }
                 void this.sessionCache.deduplicateByAgentSessionId(event.sessionId).catch(() => {})
             }
             return
@@ -782,49 +693,12 @@ export class SyncEngine {
         this.sessionCache.clearQueuedThinkingGrace(sessionId)
     }
 
-    private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
-        const current = after?.metadata
-        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
-            || current?.flavor !== before.flavor) return
-        // Steer admission closes before an existing request finishes draining.
-        // Only replacement of the owning worker ends its confirmation lease.
-        if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
-            || before.hostStartMarker !== current.hostStartMarker) {
-            this.markSteerDispatchesUncertain(after)
-        }
-    }
-
-    private markSteerDispatchesUncertain(session: Session | undefined): void {
-        // These launchers own confirmation through a single worker. Shared-client
-        // runtimes have separate delivery ownership and are not fenced here.
-        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
-        const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
-        if (localIds.length > 0) {
-            this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
-        }
-    }
-
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
         const before = this.sessionCache.getSession(payload.sid)
-        if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
-            const operation = before.metadata.opencodeClearOperation
-            if (this.conversationHistoryService.transitionClearOperation(payload.sid, before.namespace, operation, 'abort-needed')) {
-                this.conversationHistoryService.abortOpenCodeClearSession(payload.sid, before.namespace, operation.replacementSessionId, 'abort-needed')
-            }
-        }
-        const ownsPiAttempt = before?.metadata?.piResumeAttempt !== undefined
         const ownsPtyAttempt = before?.metadata?.ptyResumeAttempt !== undefined
-        const isPiAttemptChild = this.sessionCache.getSessions().some(
-            (session) => session.metadata?.piResumeAttempt?.childSessionId === payload.sid
-        )
-        const restorePiArchive = ownsPiAttempt && !this.sessionReadyIds.has(payload.sid)
         const restorePtyArchive = ownsPtyAttempt && !this.sessionReadyIds.has(payload.sid)
-        const isCursorAcp = before?.metadata?.flavor === 'cursor'
-            && before.metadata.cursorSessionProtocol === 'acp'
-        const shouldRetryDedup = !ownsPiAttempt && !isPiAttemptChild && (!isCursorAcp || this.sessionReadyIds.has(payload.sid))
 
         this.sessionCache.handleSessionEnd(payload)
-        this.markSteerDispatchesUncertain(this.sessionCache.getSession(payload.sid))
         if (payload.reason === 'completed') {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
@@ -834,12 +708,10 @@ export class SyncEngine {
             sessionId: payload.sid,
             reason: payload.reason
         })
-        if (shouldRetryDedup) {
-            this.triggerDedupIfNeeded(payload.sid)
-        }
+        this.triggerDedupIfNeeded(payload.sid)
         this.sessionReadyIds.delete(payload.sid)
         this.sessionLifecycleService.onSessionEndedCleanup(
-            payload.sid, before, restorePiArchive, restorePtyArchive, ownsPiAttempt, isPiAttemptChild, ownsPtyAttempt
+            payload.sid, before, restorePtyArchive, ownsPtyAttempt
         )
 
         // Notify agent-terminal subscribers so the web UI shows a clear
@@ -943,7 +815,6 @@ export class SyncEngine {
             .filter((s): s is NonNullable<typeof s> => s != null)
             .sort((a, b) => (b.activeAt - a.activeAt) || (b.updatedAt - a.updatedAt))
         for (const session of sorted) {
-            this.markSteerDispatchesUncertain(session)
             this.triggerDedupIfNeeded(session.id)
         }
         this.machineCache.expireInactive?.()
@@ -954,7 +825,6 @@ export class SyncEngine {
         // Piggybacked on the inactivity tick; not a logical part of expireInactive
         // but shares its 5s cadence (avoids a second timer).
         this.messageService.releaseMatureScheduledMessages(Date.now(), this.conversationHistoryService.historyActionsInFlight)
-        void this.conversationHistoryService.reconcileOpenCodeClears()
     }
 
     private reloadAll(): void {
@@ -1114,13 +984,7 @@ export class SyncEngine {
         return this.messageService.retryIndeterminateMessage(sessionId, messageId)
     }
 
-    /**
-     * Ask the CLI to deliver one waiting-queue message into the active turn
-     * (native steer). Supported for Claude, Pi, Codex, OpenCode, and Cursor
-     * ACP sessions; the CLI's handler is registered per flavor. Legacy
-     * stream-json Cursor sessions and other flavors are rejected by the
-     * capability gate.
-     */
+    /** Ask the CLI to steer one queued message into the active turn. */
     async steerQueuedMessage(
         sessionId: string,
         messageId: string
@@ -1130,7 +994,7 @@ export class SyncEngine {
             return { status: 'failed', error: 'Session not found', localId: null }
         }
         if (!isSteeringSupportedForSession(session.metadata)) {
-            return { status: 'failed', error: 'Steering is only supported for Claude, Pi, Codex, OpenCode, and Cursor ACP sessions', localId: null }
+            return { status: 'failed', error: 'Steering is unavailable for this session', localId: null }
         }
         if (session.agentState?.controlledByUser === true && !session.metadata?.capabilities?.concurrentClients) {
             return { status: 'failed', error: 'Steering is only available for remote sessions', localId: null }
@@ -1282,14 +1146,6 @@ export class SyncEngine {
         this.io.of('/cli').to(`session:${sessionId}`).emit('update', update)
     }
 
-    flipCursorSessionProtocolToAcp(
-        sessionId: string,
-        namespace: string,
-        lastUsedModel: string | null
-    ): { result: 'success' | 'version-mismatch' | 'not-found' | 'session-active' } {
-        return this.sessionLifecycleService.flipCursorSessionProtocolToAcp(sessionId, namespace, lastUsedModel)
-    }
-
     async clearConversation(sessionId: string, namespace: string): Promise<{ sessionId: string }> {
         return await this.conversationHistoryService.clearConversation(sessionId, namespace)
     }
@@ -1333,12 +1189,11 @@ export class SyncEngine {
         sessionId: string,
         config: {
             permissionMode?: PermissionMode
-            model?: { provider: string; modelId: string } | string | null
+            model?: string | null
             modelReasoningEffort?: string | null
             effort?: string | null
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
-            copilotAgentMode?: CopilotAgentMode
             executionMode?: string | null
             sandbox?: boolean
         }
@@ -1394,7 +1249,6 @@ export class SyncEngine {
                 effort?: Session['effort']
                 serviceTier?: Session['serviceTier']
                 collaborationMode?: Session['collaborationMode']
-                copilotAgentMode?: Session['copilotAgentMode']
                 executionMode?: string | null
                 sandbox?: boolean
             }
@@ -1405,8 +1259,7 @@ export class SyncEngine {
             throw new Error(`Missing applied session config, got: ${JSON.stringify(result)}`)
         }
 
-        // Pi can apply a model before thinking fails or is adjusted. Persist
-        // the read-back state before reporting failure to the caller.
+        // Persist partial config changes before reporting failure to the caller.
         if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
             this.sessionCache.applySessionConfig(sessionId, applied)
             throw new SessionConfigurationError(obj.error, applied)
@@ -1425,7 +1278,7 @@ export class SyncEngine {
     async spawnSession(
         machineId: string,
         directory: string,
-        agent: AgentFlavor = 'claude',
+        agent: AgentFlavor = 'codex',
         model?: string,
         modelReasoningEffort?: string,
         yolo?: boolean,
@@ -1437,7 +1290,6 @@ export class SyncEngine {
         serviceTier?: string,
         existingSessionId?: string,
         collaborationMode?: CodexCollaborationMode,
-        copilotAgentMode?: CopilotAgentMode,
         startingMode?: 'remote' | 'pty',
         // Required for fresh machine spawns so the runner stamps the HAPI id on
         // argv before the first webhook (#1911 Major: unreapable window).
@@ -1447,7 +1299,7 @@ export class SyncEngine {
         // buildCliArgs could not stamp --hapi-session-id / --existing-session-id.
         // A runner restart before the first webhook then left no persisted PID
         // map and no argv id — StopSession returned unknown. Preallocate the
-        // hub row (same pattern as fork / OpenCode clear) and pass that id.
+        // hub row (same pattern as fork) and pass that id.
         let allocatedSessionId = existingSessionId
         let preallocated = false
         if (!allocatedSessionId && namespace) {
@@ -1493,7 +1345,6 @@ export class SyncEngine {
                 // Codex would demand a thread binding that does not exist yet (#1911).
                 preallocated ? undefined : allocatedSessionId,
                 collaborationMode,
-                copilotAgentMode,
                 startingMode,
                 undefined,
                 preallocated ? allocatedSessionId : undefined
@@ -1561,34 +1412,6 @@ export class SyncEngine {
         return result
     }
 
-    async clearOpenCodeSession(sessionId: string, namespace: string): Promise<ClearOpencodeSessionResult> {
-        return await this.conversationHistoryService.clearOpenCodeSession(sessionId, namespace)
-    }
-
-    reserveOpenCodeClearSession(sessionId: string, namespace: string): ClearOpencodeSessionResult {
-        return this.conversationHistoryService.reserveOpenCodeClearSession(sessionId, namespace)
-    }
-
-    abortOpenCodeClearSession(
-        sessionId: string,
-        namespace: string,
-        replacementSessionId: string,
-        expectedState: 'reserved' | 'abort-needed' = 'reserved',
-        requireInactive: boolean = false
-    ): ClearOpencodeSessionResult {
-        return this.conversationHistoryService.abortOpenCodeClearSession(
-            sessionId,
-            namespace,
-            replacementSessionId,
-            expectedState,
-            requireInactive
-        )
-    }
-
-    confirmOpenCodeClearCleanup(sessionId: string, namespace: string, replacementSessionId: string): ClearOpencodeSessionResult {
-        return this.conversationHistoryService.confirmOpenCodeClearCleanup(sessionId, namespace, replacementSessionId)
-    }
-
     resolveLocalResumeTarget(sessionId: string, namespace: string): LocalResumeTargetResult {
         return this.sessionLifecycleService.resolveLocalResumeTarget(sessionId, namespace)
     }
@@ -1609,14 +1432,10 @@ export class SyncEngine {
         return await this.sessionLifecycleService.handoffSessionToLocal(sessionId, namespace)
     }
 
-    private get piResumeQuarantinedIds(): Set<string> {
-        return this.sessionLifecycleService.piResumeQuarantinedIds
-    }
-
     private async waitForExactNativeForkBound(
         childId: string,
         expectedNativeSessionId: string,
-        metadataKey: 'grokSessionId' | 'piSessionId' | 'codexSessionId',
+        metadataKey: 'codexSessionId',
         requireSessionReady: boolean,
         timeoutMs?: number
     ): Promise<boolean> {
@@ -1631,35 +1450,6 @@ export class SyncEngine {
 
     private scrubHistoryLocators(sessionId: string, namespace: string): void {
         this.conversationHistoryService.scrubHistoryLocators(sessionId, namespace)
-    }
-
-    private async reconcileOpenCodeClears(): Promise<void> {
-        await this.conversationHistoryService.reconcileOpenCodeClears()
-    }
-
-    private isOpenCodeClearSource(session: Session): boolean {
-        return this.conversationHistoryService.isOpenCodeClearSource(session)
-    }
-
-    private async recoverInactiveReservedClear(session: Session, namespace: string): Promise<boolean> {
-        return await this.conversationHistoryService.recoverInactiveReservedClear(session, namespace)
-    }
-
-    private async maybeAutoMigrateLegacyCursorSession(session: Session, namespace: string): Promise<Session> {
-        return await this.sessionLifecycleService.maybeAutoMigrateLegacyCursorSession(session, namespace)
-    }
-
-    private async terminateInPlacePiResume(machineId: string, sessionId: string, namespace: string): Promise<boolean> {
-        return await this.sessionLifecycleService.terminateInPlacePiResume(machineId, sessionId, namespace)
-    }
-
-    private async terminateUnexpectedPiTemp(
-        machineId: string,
-        sessionId: string,
-        originalSessionId: string,
-        namespace: string
-    ): Promise<boolean> {
-        return await this.sessionLifecycleService.terminateUnexpectedPiTemp(machineId, sessionId, originalSessionId, namespace)
     }
 
     private recordPromptTitle(sessionId: string, content: unknown): void {
@@ -1677,9 +1467,6 @@ export class SyncEngine {
     private triggerDedupIfNeeded(sessionId: string): void {
         const session = this.sessionCache.getSession(sessionId)
         if (session?.metadata) {
-            if (!this.sessionLifecycleService.canRunCursorDedup(session)) {
-                return
-            }
             void this.sessionCache.deduplicateByAgentSessionId(sessionId).catch(() => {
                 // best-effort: web-side safety net hides remaining duplicates
             })
@@ -1739,10 +1526,6 @@ export class SyncEngine {
 
     async resolveProjectDirectory(machineId: string, path: string): Promise<unknown> {
         return await this.rpcGateway.resolveProjectDirectory(machineId, path)
-    }
-
-    async modelConnectionControl(machineId: string, action: string, input: Record<string, unknown>): Promise<unknown> {
-        return await this.rpcGateway.modelConnectionControl(machineId, action, input)
     }
 
     async getGitStatus(sessionId: string, cwd?: string): Promise<RpcCommandResponse> {
@@ -1882,7 +1665,7 @@ export class SyncEngine {
         options?: { refresh?: boolean }
     ): Promise<import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse> {
         const session = this.sessionCache.getSession(sessionId)
-        const flavor = session?.metadata?.flavor ?? 'claude'
+        const flavor = session?.metadata?.flavor ?? 'codex'
         const cacheKey = `${sessionId}|${flavor}`
         const cached = this.capabilitiesCache.get(cacheKey)
         if (!options?.refresh && cached && Date.now() - cached.fetchedAt < 30_000) {
@@ -2074,20 +1857,8 @@ export class SyncEngine {
         return { success: false, error: 'No online machine available to start Codex device auth' }
     }
 
-    async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {
-        return await this.rpcGateway.listPiModelsForMachine(machineId)
-    }
-
-    async listClaudeModelsForMachine(machineId: string): Promise<RpcListClaudeModelsResponse> {
-        return await this.rpcGateway.listClaudeModelsForMachine(machineId)
-    }
-
     async listCodexModelsForMachine(machineId: string): Promise<RpcListCodexModelsResponse> {
         return await this.rpcGateway.listCodexModelsForMachine(machineId)
-    }
-
-    async listOpencodeModelVariantsForMachine(machineId: string, cwd?: string | null): Promise<RpcListOpencodeModelVariantsResponse> {
-        return await this.rpcGateway.listOpencodeModelVariantsForMachine(machineId, cwd)
     }
 
     async listCodexModelsForSession(sessionId: string): Promise<RpcListCodexModelsResponse> {
@@ -2096,14 +1867,6 @@ export class SyncEngine {
 
     async listCodexSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]) {
         return await this.rpcGateway.listCodexSessionsForMachine(machineId, cwd, sessionIds)
-    }
-
-    async listPiSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListPiSessionsResponse> {
-        return await this.rpcGateway.listPiSessionsForMachine(machineId, cwd, sessionIds)
-    }
-
-    async listOpencodeSessionsForMachine(machineId: string, cwd?: string | null, sessionIds?: string[]): Promise<RpcListOpencodeSessionsResponse> {
-        return await this.rpcGateway.listOpencodeSessionsForMachine(machineId, cwd, sessionIds)
     }
 
     async listLocalAgentSessionsForMachine(
@@ -2159,30 +1922,6 @@ export class SyncEngine {
         return await this.rpcGateway.archiveCodexSessionForMachine(machineId, sessionId)
     }
 
-    async listCursorModelsForSession(sessionId: string): Promise<RpcListCursorModelsResponse> {
-        return await this.rpcGateway.listCursorModelsForSession(sessionId)
-    }
-
-    async listCursorModelsForMachine(machineId: string): Promise<RpcListCursorModelsResponse> {
-        return await this.rpcGateway.listCursorModelsForMachine(machineId)
-    }
-
-    async listOpencodeModelsForSession(sessionId: string): Promise<RpcListOpencodeModelsResponse> {
-        return await this.rpcGateway.listOpencodeModelsForSession(sessionId)
-    }
-
-    async listOpencodeModelsForCwd(machineId: string, cwd: string): Promise<RpcListOpencodeModelsResponse> {
-        return await this.rpcGateway.listOpencodeModelsForCwd(machineId, cwd)
-    }
-
-    async listGrokModelsForCwd(machineId: string, cwd: string): Promise<RpcListGrokModelsResponse> {
-        return await this.rpcGateway.listGrokModelsForCwd(machineId, cwd)
-    }
-
-    async listGrokModelsForSession(sessionId: string): Promise<RpcListGrokModelsResponse> {
-        return await this.rpcGateway.listGrokModelsForSession(sessionId)
-    }
-
     async listDshModelsForMachine(machineId: string): Promise<RpcListDshModelsResponse> {
         return await this.rpcGateway.listDshModelsForMachine(machineId)
     }
@@ -2191,32 +1930,4 @@ export class SyncEngine {
         return await this.rpcGateway.listDshModelsForSession(sessionId)
     }
 
-    async listGrokReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListGrokReasoningEffortOptionsResponse> {
-        return await this.rpcGateway.listGrokReasoningEffortOptionsForSession(sessionId)
-    }
-
-    async listCopilotModelsForCwd(machineId: string, cwd: string): Promise<RpcListCopilotModelsResponse> {
-        return await this.rpcGateway.listCopilotModelsForCwd(machineId, cwd)
-    }
-
-    async listCopilotModelsForSession(sessionId: string): Promise<RpcListCopilotModelsResponse> {
-        return await this.rpcGateway.listCopilotModelsForSession(sessionId)
-    }
-
-    async listKimiModelsForCwd(machineId: string, cwd: string): Promise<RpcListKimiModelsResponse> {
-        return await this.rpcGateway.listKimiModelsForCwd(machineId, cwd)
-    }
-
-    async listKimiModelsForSession(sessionId: string): Promise<RpcListKimiModelsResponse> {
-        return await this.rpcGateway.listKimiModelsForSession(sessionId)
-    }
-
-    /** Generic Pi RPC — delegates to rpcGateway.callPiRpc. */
-    async callPiRpc<T = unknown>(sessionId: string, method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> {
-        return await this.rpcGateway.callPiRpc<T>(sessionId, method, params, timeoutMs)
-    }
-
-    async listOpencodeReasoningEffortOptionsForSession(sessionId: string): Promise<RpcListOpencodeReasoningEffortOptionsResponse> {
-        return await this.rpcGateway.listOpencodeReasoningEffortOptionsForSession(sessionId)
-    }
 }

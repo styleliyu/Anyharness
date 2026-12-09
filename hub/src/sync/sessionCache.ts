@@ -915,7 +915,7 @@ export class SessionCache {
         sessionId: string,
         config: {
             permissionMode?: PermissionMode
-            model?: { provider: string; modelId: string } | string | null
+            model?: string | null
             modelReasoningEffort?: string | null
             effort?: string | null
             serviceTier?: string | null
@@ -936,27 +936,15 @@ export class SessionCache {
             this.markRuntimeConfigUpdated(sessionId, 'permissionMode', appliedAt)
         }
         if (config.model !== undefined) {
-            const modelValue = config.model
-            // Normalize object form { provider, modelId } to plain string for DB storage
-            const piModelObject = modelValue !== null && typeof modelValue === 'object'
-                ? modelValue
-                : null
-            const normalizedModel: string | null = piModelObject ? piModelObject.modelId : modelValue as string | null
-            if (normalizedModel !== session.model) {
-                const updated = this.store.sessions.setSessionModel(sessionId, normalizedModel, session.namespace, {
+            if (config.model !== session.model) {
+                const updated = this.store.sessions.setSessionModel(sessionId, config.model, session.namespace, {
                     touchUpdatedAt: false
                 })
                 if (!updated) {
                     throw new Error('Failed to update session model')
                 }
             }
-            session.model = normalizedModel
-            // Pi requires provider + modelId to uniquely identify a model.
-            // Persist the provider-qualified form in metadata so web can
-            // resolve the exact model even when two providers share a modelId.
-            if (session.metadata?.flavor === 'pi') {
-                this.persistPiSelectedModel(session, piModelObject)
-            }
+            session.model = config.model
             this.markRuntimeConfigUpdated(sessionId, 'model', appliedAt)
         }
         if (config.modelReasoningEffort !== undefined) {
@@ -1367,15 +1355,9 @@ export class SessionCache {
      * Clear archive-related metadata on an archived session so it can be resumed.
      * - Removes `lifecycleState`, `archivedBy`, `archiveReason`, and stamps
      *   `lifecycleStateSince` so subsequent CLI lifecycle writes still win on time.
-     * - For Cursor sessions that pre-date #799 (no `cursorSessionProtocol` set, but a
-     *   `cursorSessionId` exists) defaults the protocol to `stream-json` so routing
-     *   reaches the legacy launcher instead of the new ACP path.
-     *
-     * Returns the protocol that was applied (or already present) for cursor sessions,
-     * or `undefined` for other flavors. Throws on version mismatch / store error.
      * No-op when metadata is null (callers should pre-check).
      */
-    async clearSessionArchiveMetadata(sessionId: string): Promise<{ cursorSessionProtocol?: 'acp' | 'stream-json' }> {
+    async clearSessionArchiveMetadata(sessionId: string): Promise<void> {
         // tiann/hapi#919: retry-with-refresh on version-mismatch. The reopen
         // flow runs this on every archived-session resume — a stale snapshot
         // here used to forever-409 the only reopen affordance.
@@ -1411,7 +1393,7 @@ export class SessionCache {
 
             if (result.result === 'success') {
                 this.refreshSession(sessionId)
-                return {}
+                return
             }
 
             this.refreshSession(sessionId)
@@ -1782,10 +1764,6 @@ export class SessionCache {
         }
         if (typeof oldObj.preferredPermissionMode === 'string' && typeof newObj.preferredPermissionMode !== 'string') {
             merged.preferredPermissionMode = oldObj.preferredPermissionMode
-            changed = true
-        }
-        if (typeof oldObj.preferredCopilotAgentMode === 'string' && typeof newObj.preferredCopilotAgentMode !== 'string') {
-            merged.preferredCopilotAgentMode = oldObj.preferredCopilotAgentMode
             changed = true
         }
 

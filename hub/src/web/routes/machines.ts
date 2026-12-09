@@ -195,7 +195,7 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // Flavors with an empty launch catalog (pi/dsh) must omit permissionMode.
+        // Flavors with an empty launch catalog (DSH) must omit permissionMode.
         const permissionModeForSpawn =
             parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
                 ? undefined
@@ -364,66 +364,6 @@ export function createMachinesRoutes(
         }
     })
 
-    app.get('/machines/:id/pi-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) {
-            return machine
-        }
-
-        try {
-            const result = await engine.listPiModelsForMachine(machineId)
-            return c.json(result)
-        } catch (error) {
-            if (error instanceof RpcTargetMissingError) {
-                return c.json({
-                    success: false,
-                    error: error.message,
-                    code: RPC_TARGET_MISSING_ERROR_CODE
-                }, 503)
-            }
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Pi models'
-            }, 500)
-        }
-    })
-
-    app.get('/machines/:id/claude-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) {
-            return machine
-        }
-
-        try {
-            const result = await engine.listClaudeModelsForMachine(machineId)
-            return c.json(result)
-        } catch (error) {
-            if (error instanceof RpcTargetMissingError) {
-                return c.json({
-                    success: false,
-                    error: error.message,
-                    code: RPC_TARGET_MISSING_ERROR_CODE
-                }, 503)
-            }
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Claude models'
-            }, 500)
-        }
-    })
-
     app.get('/machines/:id/codex-models', async (c) => {
         const engine = getSyncEngine()
         if (!engine) {
@@ -452,143 +392,6 @@ export function createMachinesRoutes(
                 error: error instanceof Error ? error.message : 'Failed to list Codex models'
             }, 500)
         }
-    })
-
-    app.get('/machines/:id/opencode-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) {
-            return machine
-        }
-
-        const cwd = (c.req.query('cwd') ?? '').trim()
-        if (!cwd) {
-            return c.json({ success: false, error: 'cwd query parameter is required' }, 400)
-        }
-
-        try {
-            const result = await engine.listOpencodeModelsForCwd(machineId, cwd)
-            return c.json(result)
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list OpenCode models'
-            }, 500)
-        }
-    })
-
-    app.get('/machines/:id/opencode-model-variants', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) {
-            return machine
-        }
-
-        try {
-            const result = await engine.listOpencodeModelVariantsForMachine(machineId, c.req.query('cwd') || null)
-            return c.json(result)
-        } catch (error) {
-            if (error instanceof RpcTargetMissingError) {
-                return c.json({
-                    success: false,
-                    error: error.message,
-                    code: RPC_TARGET_MISSING_ERROR_CODE
-                }, 503)
-            }
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list OpenCode model variants'
-            }, 500)
-        }
-    })
-
-    app.get('/machines/:id/grok-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) return machine
-
-        const cwd = (c.req.query('cwd') ?? '').trim()
-        if (!cwd) {
-            return c.json({ success: false, error: 'cwd query parameter is required' }, 400)
-        }
-
-        try {
-            return c.json(await engine.listGrokModelsForCwd(machineId, cwd))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Grok models'
-            }, 500)
-        }
-    })
-
-    app.get('/machines/:id/kimi-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) return machine
-
-        const cwd = (c.req.query('cwd') ?? '').trim()
-        if (!cwd) {
-            return c.json({ success: false, error: 'cwd query parameter is required' }, 400)
-        }
-
-        try {
-            return c.json(await engine.listKimiModelsForCwd(machineId, cwd))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Kimi models'
-            }, 500)
-        }
-    })
-
-    app.get('/machines/:id/copilot-models', async (c) => {
-        const engine = getSyncEngine()
-        if (!engine) {
-            return c.json({ success: false, error: 'Not connected' }, 503)
-        }
-
-        const machineId = c.req.param('id')
-        const machine = requireMachine(c, engine, machineId)
-        if (machine instanceof Response) return machine
-
-        const cwd = (c.req.query('cwd') ?? '').trim()
-        if (!cwd) {
-            return c.json({ success: false, error: 'cwd query parameter is required' }, 400)
-        }
-
-        try {
-            return c.json(await engine.listCopilotModelsForCwd(machineId, cwd))
-        } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Copilot models'
-            }, 500)
-        }
-    })
-
-    app.get('/machines/:id/cursor-models', (c) => {
-        return c.json({ success: false, error: 'Cursor is no longer supported' }, 404)
     })
 
     app.post('/machines/:id/restart-runner', async (c) => {

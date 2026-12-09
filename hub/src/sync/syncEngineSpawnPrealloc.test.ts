@@ -43,7 +43,6 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
                     _serviceTier?: string,
                     existingSessionId?: string,
                     _collaborationMode?: string,
-                    _copilotAgentMode?: string,
                     _startingMode?: string,
                     _forkSession?: boolean,
                     reservedSessionId?: string
@@ -55,8 +54,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-prealloc',
                 '/tmp/project',
-                'claude',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -81,7 +79,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const row = store.sessions.getSession(forwardedExistingId!)
             expect(row?.id).toBe(forwardedExistingId)
             const meta = row?.metadata as { flavor?: string; machineId?: string } | null
-            expect(meta?.flavor).toBe('claude')
+            expect(meta?.flavor).toBe('codex')
             expect(meta?.machineId).toBe('machine-prealloc')
         } finally {
             engine.stop()
@@ -121,10 +119,9 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-id-mismatch',
                 '/tmp/project',
-                'claude',
+                'codex',
                 undefined, undefined, undefined, undefined, undefined, undefined,
-                undefined, undefined, undefined, undefined, undefined, undefined,
-                undefined, 'default'
+                undefined, undefined, undefined, undefined, undefined, undefined, 'default'
             )
 
             expect(result.type).toBe('error')
@@ -172,7 +169,6 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
                     _serviceTier?: string,
                     existingSessionId?: string,
                     _collaborationMode?: string,
-                    _copilotAgentMode?: string,
                     _startingMode?: string,
                     _forkSession?: boolean,
                     reservedSessionId?: string
@@ -186,7 +182,6 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
                 'machine-codex-prealloc',
                 '/tmp/project',
                 'codex',
-                undefined,
                 undefined,
                 undefined,
                 undefined,
@@ -232,7 +227,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             )
             const existing = engine.getOrCreateSession(
                 'already-reserved',
-                { path: '/tmp/project', host: 'localhost', flavor: 'opencode', machineId: 'machine-reuse' },
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex', machineId: 'machine-reuse' },
                 null,
                 'default',
                 undefined,
@@ -255,7 +250,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-reuse',
                 '/tmp/project',
-                'opencode',
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -266,7 +261,6 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
                 undefined,
                 undefined,
                 existing.id,
-                undefined,
                 undefined,
                 undefined,
                 'default'
@@ -317,8 +311,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-fail',
                 '/tmp/project',
-                'claude',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -378,8 +371,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-fail-alive',
                 '/tmp/project',
-                'claude',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -445,8 +437,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-preexec',
                 '/tmp/project',
-                'claude',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -503,8 +494,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-dir-approve',
                 '/tmp/new-project',
-                'claude',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -558,7 +548,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
                         {
                             path: '/tmp/project',
                             host: 'localhost',
-                            flavor: 'claude',
+                            flavor: 'codex',
                             machineId: 'machine-adopt',
                             startedBy: 'runner',
                             startedFromRunner: true,
@@ -578,8 +568,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-adopt',
                 '/tmp/project',
-                'claude',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -644,8 +633,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-ambiguous',
                 '/tmp/project',
-                'cursor',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,
@@ -700,7 +688,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
                         {
                             ...(row!.metadata as object),
                             hostPid: 4242,
-                            flavor: 'cursor',
+                            flavor: 'codex',
                         },
                         row!.metadataVersion,
                         'default'
@@ -719,8 +707,7 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const result = await engine.spawnSession(
                 'machine-live-protect',
                 '/tmp/project',
-                'cursor',
-                undefined,
+                'codex',
                 undefined,
                 undefined,
                 undefined,

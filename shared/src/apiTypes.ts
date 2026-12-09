@@ -362,13 +362,7 @@ export const SessionCollaborationModeRequestSchema = z.object({
 export type SessionCollaborationModeRequest = z.infer<typeof SessionCollaborationModeRequestSchema>
 
 export const SessionModelRequestSchema = z.object({
-    model: z.union([
-        z.string().trim().min(1),
-        z.object({
-            provider: z.string().trim().min(1),
-            modelId: z.string().trim().min(1),
-        }),
-    ]).nullable(),
+    model: z.string().trim().min(1).nullable(),
     /** Effort to apply together with the model, e.g. cleared when the new model does not offer it. */
     effort: z.string().trim().min(1).nullable().optional()
 })

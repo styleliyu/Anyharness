@@ -25,7 +25,7 @@ import { SyncEngine } from './syncEngine'
  * (#884 second half) — the fast-path replaced the refresh-then-broadcast
  * path for the four CLI emit-sites including the `update-metadata` RPC
  * handler, which is exactly where a Cursor session id change would land
- * (CLI resume re-stamps `metadata.cursorSessionId`).
+ * (CLI resume re-stamps `metadata.codexSessionId`).
  */
 describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
     function makeEngine(): { engine: SyncEngine; cache: SessionCache; dedupCalls: string[] } {
@@ -54,7 +54,7 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
 
         const created = cache.getOrCreateSession(
             'cursor-session-fast-path',
-            { path: '/tmp', host: 'h', flavor: 'cursor', cursorSessionId: 'cursor-old' },
+            { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'cursor-old' },
             null,
             'default'
         )
@@ -65,8 +65,8 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
                 value: {
                     path: '/tmp',
                     host: 'h',
-                    flavor: 'cursor',
-                    cursorSessionId: 'cursor-new'
+                    flavor: 'codex',
+                    codexSessionId: 'cursor-new'
                 }
             }
         }
@@ -79,7 +79,7 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
         engine.handleRealtimeEvent(event)
 
         expect(dedupCalls).toEqual([created.id])
-        expect(cache.getSession(created.id)?.metadata?.cursorSessionId).toBe('cursor-new')
+        expect(cache.getSession(created.id)?.metadata?.codexSessionId).toBe('cursor-new')
     })
 
     it('does not trigger dedup when the patch leaves agent session ids unchanged', () => {
@@ -87,7 +87,7 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
 
         const created = cache.getOrCreateSession(
             'cursor-session-fast-path-noop',
-            { path: '/tmp', host: 'h', flavor: 'cursor', cursorSessionId: 'cursor-stable' },
+            { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'cursor-stable' },
             null,
             'default'
         )
@@ -113,7 +113,7 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
 
         const created = cache.getOrCreateSession(
             'cursor-session-legacy-path',
-            { path: '/tmp', host: 'h', flavor: 'cursor', cursorSessionId: 'cursor-legacy-old' },
+            { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'cursor-legacy-old' },
             null,
             'default'
         )
@@ -123,7 +123,7 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
         // new value when handleRealtimeEvent fires.
         const updateResult = (engine as unknown as { store: Store }).store.sessions.updateSessionMetadata(
             created.id,
-            { path: '/tmp', host: 'h', flavor: 'cursor', cursorSessionId: 'cursor-legacy-new' },
+            { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'cursor-legacy-new' },
             created.metadataVersion,
             'default',
             { touchUpdatedAt: false }
