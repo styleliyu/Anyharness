@@ -1,0 +1,205 @@
+# AnyHarness v0.16.0 分阶段执行手册（EXECUTION · 全项目架构根治、安全封口、大清仓与工程底座升级）
+
+- **文档角色**：`v0.16.0` 第一实现权威、阶段门禁与跨窗口交接总控表（**前置：`v0.15.1` 已发布归档 @ `b5e24c98`**）
+- **触发口令**：**「开始 v0.16.0」** 或 **「按 v0.16.0 EXECUTION.md 执行 Stage X」**
+- **状态**：In Progress（Stage 0 Done · 推进 Stage 1）
+- **最近更新**：2026-12-09
+- **渐进式披露铁律**：进入任一 Stage 前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（**始终必读 `DESIGN.md#rl-all`**）。禁止一次性预载全部 Stage 详情。
+
+---
+
+## 已锁定全局产品决策（D1–D4 · 无需重复询问） {#locked-decisions}
+
+- **D1（4 个零调用 v0.12–v0.14 连接器抽象 · 1,366L）**：执行**删除清理**（`codexDaemonBridge.ts`、`localPluginBridgeTransport.ts`、`acpGeneric.ts`、未用 `ConnectorRegistry`，保留被 `agyCdpBridge.ts` 实际使用的 `ConnectorAntiEchoCache`）。
+- **D2（12 个上游非核心 CLI 命令 + `pingPeer`/`spawnPeer` · 4,458L）**：执行**全量清退**，仅保留 AnyHarness 主力命令。
+- **D3（Android 半成品多语言切换）**：执行**彻底移除**（`LanguagePrefs`/`LocaleContexts` 及多余 `appcompat` 依赖），统一高质量中文界面。
+- **D4（Desktop DSH `explicitWorkspace: true` 与 `config.test.cjs:486`）**：遵循 `v0.14.0` Stage 2 既有产品设计（DSH `workspace.json` 显式注册放行 `~/.codex`，隐式扫描仍排除点目录），更新 `config.test.cjs` 同时断言两条路径。
+
+> **跨窗口推进建议**：为防止单窗口上下文膨胀，推荐按 **4 个干净新窗口** 接力执行（每个新窗口首条消息敲一次 `/poteto-mode`）：
+> - 窗口 1：`Stage 0` + `Stage 1`（基建门禁 + 全栈 P0 安全封口）
+> - 窗口 2：`Stage 2A` + `Stage 2B` + `Stage 2C` + `Stage 2D`（四端稳定性/并发/内存/性能根治，可按需拆两窗）
+> - 窗口 3：`Stage 3` + `Stage 4`（1.5 万行死代码清仓 + 契约统一 + 五端单测全面翻绿）
+> - 窗口 4：`Stage 5` + `Stage 6`（巨石拆解 / R8 / 注释治理 + 一键交付脚本 / `no-prose` / `verify-anyharness` + `v0.16.0` 本地发版归档）
+
+---
+
+## 阶段总览与进度矩阵
+
+| Stage | 阶段目标 | 必读切片 | 状态 |
+|---|---|---|---|
+| **Stage 0** | 基建止血（`shared` tsc、`bun.lock`、8 文件桌面测试）与确定性校验脚本 `scripts/verify-repo.ts` | [PRD#fr-stage0](PRD.md#fr-stage0) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage0](DESIGN.md#arch-stage0) | Done |
+| **Stage 1** | 全栈 P0 安全边界与协议不变量封堵（Hub RPC 命名空间隔离、鉴权/限流/SVG XSS、版本单调性、Desktop 秘密/RL-1、Android SSE RL-7） | [PRD#fr-stage1](PRD.md#fr-stage1) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage1](DESIGN.md#arch-stage1) | Pending |
+| **Stage 2A** | Android 稳定性、FGS 解耦与性能（F1 死锁 / F2 闪烁、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴、缓存与 1440px 预览器） | [PRD#fr-stage2a](PRD.md#fr-stage2a) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2a](DESIGN.md#arch-stage2a) | Pending |
+| **Stage 2B** | CLI `hapi host` 事件循环解阻与三连接器稳态（消灭 `spawn.sync`、热重载白名单、F3/F4/F5 + CDP 并发、`AcpSdkBackend`、Codex、`apiSession`） | [PRD#fr-stage2b](PRD.md#fr-stage2b) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2b](DESIGN.md#arch-stage2b) | Pending |
+| **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Pending |
+| **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Pending |
+| **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Pending |
+| **Stage 4** | 五端测试套件全面翻绿（`shared` / `hub` 30→0 / `desktop` 52/52 含 D4 / `cli` `test:win` 86→0 / `android` 4→0） | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Pending |
+| **Stage 5** | 零行为变更巨石模块拆解（CDP / Sessions / AgyDriver / ChatScreen / Settings）、Android Release R8 验证与独立 `/no-comments` 治理 | [PRD#fr-stage5](PRD.md#fr-stage5) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage5](DESIGN.md#arch-stage5) | Pending |
+| **Stage 6** | 落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身、`.agents/skills/verify-anyharness` 实跑验活与 `v0.16.0`（`versionCode = 17`）本地发版归档 | [PRD#fr-stage6](PRD.md#fr-stage6) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage6](DESIGN.md#arch-stage6) | Pending |
+
+---
+
+## Stage 0 · 基建止血与统一校验门禁
+
+- **必读切片**：`PRD.md#fr-stage0`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage0`
+- **实施清单**：
+  1. 在 `shared/package.json` `devDependencies` 补齐 `@types/node`（`26.3.0`）与 `bun-types`（`1.4.0`），确保 `shared` `tsc --noEmit` 0 错。
+  2. 清理 `package.json` 未使用的 `react-devtools-core`；更新 `typecheck` 纳入 `shared`；更新 `desktop:test` 与 `desktop/package.json` 覆盖全部 8 个桌面测试文件；删除死文件 `cli/.cursorrules`；同步更新 `bun.lock` 消除 4 个幽灵 workspace 漂移。
+  3. 编写 `scripts/verify-repo.ts` 并在根 `package.json` 挂载 `"verify": "bun run scripts/verify-repo.ts"`，覆盖全部结构检查、动态 `tsc`、跨包测试与隔离 `ANYHARNESS_DESKTOP_HOME` 的 Electron `--hidden-test`。
+- **Stage Exit Gate**：
+  - `bun run verify --fast` 退出码 `0`（`shared`/`cli`/`hub` 三包 `tsc --noEmit` 0 错 + 结构门禁全绿）；
+  - `bun install --frozen-lockfile --dry-run`（或隔离安装）无漂移报错；
+  - 隔离 `ANYHARNESS_DESKTOP_HOME` 运行 `node desktop/scripts/dev.cjs --hidden-test` 退出码 `0` 且无临时目录残留；
+  - 本地提交 Stage 0 并更新下方 Handoff Snapshot。
+- **Handoff Snapshot**：
+  - **完成时间**：2026-12-09
+  - **关键变更**：`shared/package.json` 补齐 `@types/node@26.3.0` / `bun-types@1.4.0` / `typescript@^5` 与 `typecheck` 脚本，迁移 8 个 `shared` 测试文件消除 `vitest` 导入及严格类型缺口；根 `package.json` 移除 `react-devtools-core`、纳入 `typecheck:shared`、挂载 `verify` 与全量 `desktop:test`；`desktop/package.json` 扫描 `src` 全部 8 个测试文件；删除 `cli/.cursorrules`；同步 `bun.lock` 清除 `@playwright/test` 与 4 个幽灵 workspace；落地 `scripts/verify-repo.ts`；三包 `typecheck` 改用 `bun ./node_modules/typescript/bin/tsc --noEmit` 规避 Windows Bun `.exe` shim exit 66。
+  - **Exit Gate 实测证据**：
+    - `bun run verify --fast` → `10/10 checks passed`（exit 0，动态解析 `typescript@5.9.3`，`shared`/`cli`/`hub` `tsc --noEmit` 0 错，17 条 `AGENTS.md` 链接有效）；
+    - `bun install --frozen-lockfile --dry-run` → exit 0（零漂移）；
+    - `bun run typecheck` → exit 0；
+    - `bun run test:shared` → `378 pass / 0 fail`；
+    - `bun run desktop:test` → 覆盖全部 8 文件（`51 pass / 1 fail`，唯一失败为 Stage 4 D4 既有 `config.test.cjs:486`）；
+    - 隔离 `ANYHARNESS_DESKTOP_HOME` `node desktop/scripts/dev.cjs --hidden-test` → exit 0，临时目录已清理（`temp-exists:False`）。
+  - **下一阶段入口**：读取 Stage 1 切片（`PRD#fr-stage1`、`DESIGN#arch-stage1`），先写失败回归测试再修复全栈 P0 安全边界与协议不变量。
+
+---
+
+## Stage 1 · 全栈 P0 安全边界与协议不变量封堵
+
+- **必读切片**：`PRD.md#fr-stage1`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage1`
+- **实施清单**：
+  1. **Hub RPC 命名空间隔离**：改造 `hub/src/socket/rpcRegistry.ts`、`handlers/cli/rpcHandlers.ts`、`sync/rpcGateway.ts`，按 `(namespace, method)` 隔离并在注册与调用双端校验归属；补跨命名空间劫持回归测试。
+  2. **Hub 鉴权与媒体封口**：`web/server.ts` `/api/host/reload-config` 校验 `manager === true` + `envOverrides` 白名单；`routes/auth.ts` 限流器默认取对端 IP + 全局兜底桶；`routes/agentDefaults.ts` 强制 `namespace === 'default'` + 原子 `0o600` 写入；`routes/git.ts` `/generated-images/:imageId` 对 `image/svg+xml` 强加 `attachment` + `CSP: sandbox` + ≤10 MiB 上限；`routes/sessions.ts` 净化上传 `filename`；`startHub.ts` 脱敏 `CLI_API_TOKEN` 日志。
+  3. **Hub 内存版本单调性**：`sessionCache.ts:applySessionPatch` 校验版本号严格递增；`sessionHandlers.ts`/`machineHandlers.ts` 广播持久化后的 `result.value`。
+  4. **Desktop 秘密与沙箱**：`controller.cjs` `snapshot()` 掩码 `cloudflaredToken`、`setTheme` 原子 `0o600` 写入、`/internal/agy-bridge/relaunch` 与 `/internal/hot-swap-backend` 补 RL-1 与 `staging/` 限制；收紧 `index.html` CSP 与 `store.js` `escapeHtml`。
+  5. **Android SSE RL-7**：`HubGraph.kt` & `SseConnection.kt` 复用 `session.baseClient` 并在 `HubGraph.close()` 释放 SSE 连接池与 Dispatcher。
+- **Stage Exit Gate**：
+  - 所有安全与版本回归单测先红后绿（跨命名空间 RPC 拒绝、`reload-config` 403、伪造 `X-Forwarded-For` 仍 429、`agent-defaults` 403、SVG `sandbox`+`attachment`、`sessionCache` 拒旧版本、Desktop `snapshot` 0 明文 token + 越界 `/internal/*` 拒绝、Android SSE 非私网 HTTP 抛 RL-7 `IOException`）；
+  - `bun run verify --fast` + 受影响包单测全绿，本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 2A · Android 稳定性、FGS 解耦与 Compose 性能
+
+- **必读切片**：`PRD.md#fr-stage2a`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage2a`
+- **实施清单**：
+  1. 修复 `ChatViewModel.kt` F1（`thinking` 监听移出 `initJob`）与构造期主线程竞态；修复 `ChatQueueController.kt` F2（SSE 回显早于 `messages-consumed` 不闪烁）、`sendInFlight` CAS、`CancellationException` 透传、`idleOptimisticLocalIds` 上限。
+  2. `SseEngine.kt` + `TaskCapsule.kt` 实现引用计数订阅与闲置游标回收。
+  3. `TaskWatchService.kt` + `AppGraph.kt` + `UnifiedSettingsTab.kt` 拆分 `ACTION_RELEASE_OVERLAY`（关灵动岛不杀保活）、`ACTION_STOP` 不强升 FGS、后台拉 FGS 异常不锁 `lastKeepAliveEdge`、`swapActiveHub` 先 `flushPersistence()` 再 `close()`、`AndroidNetworkMonitor` 加 `runCatching`、后台停 `startLanUpgradeLoop`。
+  4. `ChatScreen.kt` 隔离 `composerState` 消除 `staticCompositionLocalOf` 重组风暴 + `:core:protocol` stability 配置；`ChatComposerController`/`DataStoreChatDrafts` 合并双去抖去 `GlobalScope`；`AppCacheInventory` 调 `imageCache.evictAll()` + TTL 清理；`AttachmentThumbnails`/`InlineImagePreviewPanel` 精准 1440px 解码 + `LruCache` + `scale > 1.02f` 手势门控；`WorkbenchTab` 补 `releaseDetail()`；`SessionDiffPanel` 限并发 `Semaphore(4)`；`AppUpdatePanel` 主线程写状态并清理旧安装包。
+- **Stage Exit Gate**：
+  - `cd android && .\gradlew.bat --no-configuration-cache :core:protocol:test :core:data:test :app:testDebugUnitTest`（新增 F1/F2、`SseEngine` 引用计数、关灵动岛保留保活、DataStore ≤1 次写、Compose 重组计数器 `0` 回归测试全绿；`ChatViewModelTest` 秒级通过）；
+  - 本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 2B · CLI `hapi host` 事件循环解阻与三连接器稳态
+
+- **必读切片**：`PRD.md#fr-stage2b`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage2b`
+- **实施清单**：
+  1. `utils/process.ts` 热路径全改异步消灭 `spawn.sync`；`isRunnerCommand()` 识别 `hapi host`；`commands/host.ts` 热重载白名单补 `HAPI_DSH_ACP_ARGS_JSON`/`DSH_HOME`/`HAPI_CODEX_APP_SERVER_BIN`、修 `~\` 展开与 shutdown 超时；`worktree.ts`/`isLinkedGitWorktree.ts` 补 `windowsHide: true`；`validateWorkspaceDirectory.ts` 去尾斜杠 `lstat`。
+  2. `runAgy.ts` + `agyHeadlessDriver.ts` 修复 F3 权限双向同步闭包覆写与桌面主动回合防闲置误杀；`electronCdpTransport.ts` 修复 F4 清稿吞错、F5 `<textarea>` `.value` 与 `vis.length !== 1` 假阳性、串行化 `connect/disconnect`、重连不吞 `startStreamObserver` 失败。
+  3. `AcpSdkBackend.ts` + `AcpStdioTransport.ts` 修复 `initialize` 死通道锁死与晚注册 `onClose` 回放；`codexAppServerClient.ts` + `codex/shared/root.ts` 修超时/WS close/有界退避/接入 `reconcileIndeterminateUserTurn()` 与 Codex 闲置休眠；`apiSession.ts` 修 Win32 优雅退出与重连 `refreshMetadata()` 顺序。
+- **Stage Exit Gate**：
+  - 针对 F3/F4/F5、ACP 重试重建、CDP connect/disconnect、Codex 退避、`isRunnerCommand`、热重载白名单、`apiSession` 重连的回归测试全部先红后绿；
+  - `cli` `tsc --noEmit` 通过且 `hapi host` 热路径 0 处 `spawn.sync`；本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 2C · Hub 存储 v41、内存泄漏封堵与并发稳态
+
+- **必读切片**：`PRD.md#fr-stage2c`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage2c`
+- **实施清单**：
+  1. SQLite 升级 `v40 → v41`：删死表 `events`/`event_links`/`users`（删 `userStore.ts`/`users.ts`），把 `queue_operations` 纳入 `REQUIRED_TABLES`（13 张逻辑表 ≤15）；每步迁移包事务并递增 `user_version`；修 `v26` 双跑与迁移后清 FTS5；`addMessage()` `MAX(seq)` 入事务且对原生优先跳过 FTS5；`purgeLegacyNonQueuedMessages` 改 SQL/流式防 OOM；`deleted_local_sessions` 加 TTL；原生会话导出走 `NativeTranscriptReader`。
+  2. 删除 `isOpenCodeClearDeliveryGated()` 热路径全表扫描；接入 `LiveStreamBuffer.clearSession()` + LRU/TTL；给 `fileUsageCache`/`capabilitiesCache` 加有界 LRU；`sessionCache` 清理残留 Map；`syncEngine.stop()` 清缓存与定时器。
+  3. 修复 SSE 首次连接 `connection-changed` 排序竞态与单次序列化；`getSessionCapabilities` SWR 刷新加单飞锁；`LocalSessionSynchronizer.syncLocks` 键纳入同步选项并记录错误；关键静默 `catch {}` 改限频告警 + 诊断计数。
+- **Stage Exit Gate**：
+  - `migration-v41` & `stage1NativeFirst`（逻辑表 `<=13`、原生发信 0 FTS 写入）、200 会话生命周期后 `liveStreamBuffer.activeSessions === 0`、5 并发 SWR 仅 1 RPC、SSE 首连顺序、原生导出单测全绿；
+  - `hub` `tsc --noEmit` 通过，本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 2D · Desktop 热更回滚、Tailscale VPN 与插件修复
+
+- **必读切片**：`PRD.md#fr-stage2d`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage2d`
+- **实施清单**：
+  1. 修复 `hotSwapBackend.cjs` & `hot-sync.ts` `.bak` 回滚漏洞；守护 `controller.hotSwapBackend` 防清空 `publicUrl`；修 `hot-sync --ui` 仅打 `qrcode` 生产依赖不拷 `electron`/测试文件；`desktop/package.json` 补 `!src/**/*.test.*`；统一 `ipc.cjs:103` 开发态 APK 路径。
+  2. 修复 `allowOverlayVpn`（`100.64/10`）在 `controller.cjs` 与 `endpoint-probe.cjs` 的 3 处断链。
+  3. 将 `anyharness-dsh-plugin` 纳入 `extraResources`，更新 `dshBridgeInstaller.cjs` 资源定位、`existsSync`、非托管 `- id:` 去重与坏 `package.json` fail-closed。
+  4. `projects.cjs` SQLite 抛错不缓存 `[]` + 限制 Map 上限；`workspace-service.cjs` 统一 `fs.realpathSync.native`；清理危险空 `catch`。
+- **Stage Exit Gate**：
+  - 回滚注入测试、Tailscale `100.100.1.2` 探活与唤醒测试、`dshBridgeInstaller` 去重/缺失/损坏测试、`projects.cjs` 防缓存投毒测试全部通过；
+  - 隔离 `--hidden-test` 冒烟退出码 `0`，本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 3 · 历史大清仓与跨端契约单一事实源
+
+- **必读切片**：`PRD.md#fr-stage3`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage3`
+- **实施清单**：
+  1. 删除 `cli/src/` 42 个不可达死文件（−6,314L）+ 72MB 非 Windows `ripgrep`/`.node` + 废弃 `ios/`/npm/Homebrew 脚本。
+  2. 执行 **D1**（删 4 个零调用连接器抽象，保留 `ConnectorAntiEchoCache`）、**D2**（清退 12 个上游非核心 CLI 命令及 `pingPeer`/`spawnPeer`）、**D3**（移除 Android 半成品 `LanguagePrefs`/`LocaleContexts` 与多余 `appcompat`）。
+  3. 全栈清除 8 个已退场 Flavor 死文件与死分支（`shared → hub/cli → android`）、删 `shared/src/index.ts:29` 重复导出、删 Android 死 FCM `core/data/push/*`、核查并清退无调用的 v0.3.0-pi `HarnessTask`/`/api/harness/*`。
+  4. 收敛能力单源至 `connectorContract.ts`（修 `dsh` 声明、`SpawnSessionRequestSchema.agent`、删 `cursor-chat-store-status`）；重生成 `shared/fixtures/catalogs/modes.json` 并关闭 Android `CatalogTest.kt` `TODO(K6)`；对齐 Android `Flavors.kt`/`ConnectorContract.kt`/`SyncEvent.kt`；统一 `bridge_ui_mismatch` 小写；补 Socket `/cli` 入口 Zod 与 `PROTOCOL_VERSION` 握手检查。
+- **Stage Exit Gate**：
+  - `bun run verify --fast --fixtures-verified`（三包 `tsc` 0 错）+ `bun test shared/` + `cd android && .\gradlew.bat --no-configuration-cache :core:protocol:test` 全绿（`CatalogTest` 真实加载 `modes.json` 通过）；
+  - 本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 4 · 五端测试套件全面翻绿
+
+- **必读切片**：`PRD.md#fr-stage4`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage4`
+- **实施清单**：
+  1. 清零 `hub/` 剩余过期失败测试（`v41` 迁移、Win SQLite `EBUSY`、`stage1NativeFirst`、`messageService`/`sessions`/`fileTransfer`/`storage`）。
+  2. 清零 `cli/` `test:win` 剩余失败测试（Windows `/tmp`、软链权限、`ripgrep` 显式门控等）。
+  3. 按 **D4** 更新 `desktop/src/config.test.cjs:486` 双路径断言，实现全部 8 个桌面测试文件 0 失败。
+  4. 清零 Android `OkHttpSseTransportTest` 与 `Stage3UxAndUpdateTest` 剩余失败。
+- **Stage Exit Gate**：
+  - `bun test shared/` **0 失败**；
+  - `bun test hub/` **0 失败**；
+  - `bun run desktop:test`（全部 8 文件）**0 失败**；
+  - `bun run --cwd cli test:win` **0 失败**；
+  - `cd android && .\gradlew.bat --no-configuration-cache :core:protocol:test :core:data:test :app:testDebugUnitTest` **0 失败**；
+  - 本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 5 · 核心巨石拆解重构、R8 验证与注释治理
+
+- **必读切片**：`PRD.md#fr-stage5`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage5`
+- **实施清单**：
+  1. 拆离 `cli/src/transports/cdp/cdpDomScripts.ts` + 新增纯函数单测 `cdpDomScripts.test.ts`。
+  2. 拆离 `hub/src/web/routes/sessionCatalogs.ts` 并收敛重复路由样板。
+  3. 拆离 `cli/src/agy/headless/agyDesktopBridgeController.ts`。
+  4. 拆解 Android `ChatScreen.kt` 与 `UnifiedSettingsTab.kt`，收口 `WorkbenchTab`/`DirectoriesTab` 重复 API 调用；删重复 `commonmark` 依赖；补齐 `proguard-rules.pro` 并验证 `:app:assembleRelease`。
+  5. 删除 Desktop 废弃 `HubSupervisor`/`RunnerSupervisor` 类；对本轮重构文件执行独立 `/no-comments`（`comment-sicko`）与 `/blast-radius` 复核。
+- **Stage Exit Gate**：
+  - Stage 4 全套五端测试保持 **0 失败** + `cd android && .\gradlew.bat --no-configuration-cache :app:assembleRelease` 通过；
+  - `bun run verify --full --android` 退出码 `0`，本地提交并写 Handoff Snapshot。
+- **Handoff Snapshot**：*(Pending)*
+
+---
+
+## Stage 6 · 工程杠杆、`no-prose`、真端到端验活与 `v0.16.0` 本地发版交付
+
+- **必读切片**：`PRD.md#fr-stage6`、`PRD.md#nfr-all`、`DESIGN.md#rl-all`、`DESIGN.md#arch-stage6`
+- **实施清单**：
+  1. 编写 `scripts/deliver-local.ts`（挂 `"deliver"` / `"deliver:hot"`），自动化 Post-Round Delivery 全步骤。
+  2. 按 `no-prose` 瘦身 `AGENTS.md`（删已代码化规则与重复版本履历，保持链接有效）。
+  3. 落地 `.agents/skills/verify-anyharness/SKILL.md` + `features/README.md` + 4 份真端到端验活手册，并实跑一遍留证且确认零残留。
+  4. 升级双端版本至 `v0.16.0`（`desktop/package.json#version = "0.16.0"`、`android/app/build.gradle.kts` `versionName = "0.16.0"`, `versionCode = 17`），运行 `bun run deliver` 完成本地双端构建、同步 `D:\Tools\AnyHarnessDesktop`、刷新 `Desktop\AnyHarness.lnk`、清理全部中间产物；将 `docs/anyharness/versions/v0.16.0/` 标记为 Read-Only 归档并更新 `README.md`/`ROADMAP.md`/`AGENTS.md`，最终做干净的纯本地提交（严禁 `git push`）。
+- **Stage Exit Gate**：
+  - `verify-anyharness` 4 项真端到端验活全部 PASS 且退出后无残留进程/临时目录；
+  - `bun run verify --full --android` 退出码 `0`；
+  - `D:\Tools\AnyHarnessDesktop\AnyHarness.exe`、`D:\Tools\AnyHarnessDesktop\resources\updates\android.apk`、`android/app/build/outputs/apk/debug/app-debug.apk` 与 `Desktop\AnyHarness.lnk` 全部就绪，工作区无冗余产物，本地提交干净。
+- **Handoff Snapshot**：*(Pending)*

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'bun:test'
 import {
     ClearOpencodeSessionCallbackRequestSchema,
     ClearOpencodeSessionResponseSchema,
@@ -32,7 +32,8 @@ describe('ListCodexSessionsRpcResponseSchema', () => {
 
         expect(parsed.success).toBe(true)
         if (parsed.success) {
-            expect(parsed.sessions[0]?.messages).toHaveLength(1)
+            const first = parsed.sessions[0]
+            expect(first && 'messages' in first ? first.messages : undefined).toHaveLength(1)
         }
     })
 })
@@ -63,7 +64,10 @@ describe('ListPiSessionsRpcResponseSchema', () => {
         })
 
         expect(parsed.success).toBe(true)
-        if (parsed.success) expect(parsed.sessions[0]?.messages?.[0]?.entryId).toBe('entry-1')
+        if (parsed.success) {
+            const first = parsed.sessions[0]
+            expect(first && 'messages' in first ? first.messages[0]?.entryId : undefined).toBe('entry-1')
+        }
     })
 })
 

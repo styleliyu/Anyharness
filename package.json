@@ -10,7 +10,7 @@
     "packageManager": "bun@1.4.4",
     "scripts": {
         "desktop:dev": "bun run --cwd desktop dev",
-        "desktop:test": "bun test desktop/src/config.test.cjs desktop/src/network.test.cjs",
+        "desktop:test": "bun run --cwd desktop test",
         "desktop:package": "bun run --cwd desktop package:win",
         "dev": "bun run dev:hub",
         "build": "bun run build:cli && bun run build:hub",
@@ -19,7 +19,8 @@
         "download:tunwg": "bun run hub/scripts/download-tunwg.ts",
         "build:hub": "cd hub && bun run build",
         "dev:hub": "cd hub && bun run dev",
-        "typecheck": "bun run --parallel typecheck:cli typecheck:hub",
+        "typecheck": "bun run --parallel typecheck:shared typecheck:cli typecheck:hub",
+        "typecheck:shared": "cd shared && bun run typecheck",
         "typecheck:cli": "cd cli && bun run typecheck",
         "typecheck:hub": "cd hub && bun run typecheck",
         "test": "bun run test:cli && bun run test:hub && bun run test:shared && bun run desktop:test",
@@ -27,9 +28,7 @@
         "test:cli:integration": "cd cli && bun run test:integration",
         "test:hub": "cd hub && bun run test",
         "test:shared": "cd shared && bun run test",
-        "clean-session": "bun run hub/scripts/cleanup-sessions.ts"
-    },
-    "devDependencies": {
-        "react-devtools-core": "^7.0.1"
+        "clean-session": "bun run hub/scripts/cleanup-sessions.ts",
+        "verify": "bun run scripts/verify-repo.ts"
     }
 }

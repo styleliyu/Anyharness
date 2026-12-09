@@ -16,7 +16,7 @@
         "start": "bun run src/index.ts",
         "dev": "bun --watch run src/index.ts",
         "test": "bun test",
-        "typecheck": "tsc --noEmit",
+        "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit",
         "build": "bun build src/index.ts --outdir dist --target bun"
     },
     "dependencies": {

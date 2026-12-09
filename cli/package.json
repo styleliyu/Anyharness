@@ -27,7 +27,7 @@
   },
   "scripts": {
     "postinstall": "node -e \"try{require('fs').chmodSync(require('path').join(__dirname,'bin','hapi.cjs'),0o755)}catch(e){}\"",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit",
     "build:exe": "bun run scripts/build-executable.ts",
     "build:exe:all": "bun run scripts/build-executable.ts --all",
     "prepare-npm-packages": "bun run scripts/prepare-npm-packages.ts",

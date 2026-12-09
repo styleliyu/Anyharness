@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { SessionPatchSchema } from './schemas';
 
 // Guard the contract for the second-half-of-#884 fix. The web client routes

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'bun:test'
 import { SessionSchema } from './schemas'
 
 function baseSession(overrides: Record<string, unknown> = {}) {
