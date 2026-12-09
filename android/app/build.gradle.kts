@@ -152,11 +152,6 @@ dependencies {
     // Local notification quick-action workers (WorkManager).
     implementation(libs.androidx.work.runtime.ktx)
 
-    // Markdown rendering (B-M2d1). commonmark comes through :core:protocol's
-    // `api` too; declared here because ui/markdown walks the AST types directly.
-    implementation(libs.commonmark)
-    implementation(libs.commonmark.ext.gfm.tables)
-    implementation(libs.commonmark.ext.gfm.strikethrough)
     implementation(libs.highlights)
 
     implementation(platform(libs.androidx.compose.bom))

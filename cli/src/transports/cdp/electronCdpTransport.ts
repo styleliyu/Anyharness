@@ -1599,7 +1599,6 @@ export class ElectronCdpTransport {
         const hasInitialPayload = Boolean(promptText || filePaths.length > 0)
 
         if (hasInitialPayload) {
-            // Wait briefly for the fresh composer to become visible after navigation.
             const composerDeadline = Date.now() + Math.min(waitTimeoutMs, 2_500)
             while (true) {
                 try {
@@ -1803,7 +1802,6 @@ export class ElectronCdpTransport {
         }
         this.lastAssistantMessages = [...snapshot.assistantMessages]
 
-        // 3. Thinking / streaming indicator transitions
         if (snapshot.thinking !== this.lastThinkingState) {
             this.lastThinkingState = snapshot.thinking
             const ev: ElectronCdpStreamEvent = {
@@ -1815,7 +1813,6 @@ export class ElectronCdpTransport {
             this.emit(ev)
         }
 
-        // 4. Approval button visibility transitions
         if (snapshot.approvalVisible !== this.lastApprovalVisible) {
             this.lastApprovalVisible = snapshot.approvalVisible
             const ev: ElectronCdpStreamEvent = {

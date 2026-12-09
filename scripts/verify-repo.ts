@@ -295,16 +295,18 @@ function main(): void {
     }
 
     if (runAndroid) {
-        const gradlew = process.platform === 'win32'
-            ? path.join(REPO_ROOT, 'android', 'gradlew.bat')
-            : path.join(REPO_ROOT, 'android', 'gradlew')
+        const androidDir = path.join(REPO_ROOT, 'android')
+        const gradleArgs = ['--no-configuration-cache', ':core:protocol:test']
+        const onWindows = process.platform === 'win32'
+        const gradlew = onWindows ? (process.env.ComSpec ?? 'cmd.exe') : path.join(androidDir, 'gradlew')
+        const args = onWindows ? ['/d', '/c', '.\\gradlew.bat', ...gradleArgs] : gradleArgs
         results.push(
             runCheck('android:core:protocol:test', () =>
                 checkSubprocessCommand(
                     'android:core:protocol:test',
                     gradlew,
-                    ['--no-configuration-cache', ':core:protocol:test'],
-                    path.join(REPO_ROOT, 'android')
+                    args,
+                    androidDir
                 )
             )
         )

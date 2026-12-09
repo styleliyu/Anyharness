@@ -2,7 +2,7 @@
 
 - **文档角色**：`v0.16.0` 第一实现权威、阶段门禁与跨窗口交接总控表（**前置：`v0.15.1` 已发布归档 @ `b5e24c98`**）
 - **触发口令**：**「开始 v0.16.0」** 或 **「按 v0.16.0 EXECUTION.md 执行 Stage X」**
-- **状态**：In Progress（Stage 0–2D Done · 下一窗口推进 Stage 3–4）
+- **状态**：In Progress（Stage 0–5 Done · Stage 6 待交付）
 - **最近更新**：2026-12-09
 - **渐进式披露铁律**：进入任一 Stage 前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（**始终必读 `DESIGN.md#rl-all`**）。禁止一次性预载全部 Stage 详情。
 
@@ -35,7 +35,7 @@
 | **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Done |
 | **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Done |
 | **Stage 4** | 五端自动化测试 0 失败，含桌面 D4 双路径检查 | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Done |
-| **Stage 5** | 零行为变更巨石模块拆解（CDP / Sessions / AgyDriver / ChatScreen / Settings）、Android Release R8 验证与独立 `/no-comments` 治理 | [PRD#fr-stage5](PRD.md#fr-stage5) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage5](DESIGN.md#arch-stage5) | Pending |
+| **Stage 5** | 零行为变更巨石模块拆解（CDP / Sessions / AgyDriver / ChatScreen / Settings）、Android Release R8 验证与独立 `/no-comments` 治理 | [PRD#fr-stage5](PRD.md#fr-stage5) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage5](DESIGN.md#arch-stage5) | Done |
 | **Stage 6** | 落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身、`.agents/skills/verify-anyharness` 实跑验活与 `v0.16.0`（`versionCode = 17`）本地发版归档 | [PRD#fr-stage6](PRD.md#fr-stage6) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage6](DESIGN.md#arch-stage6) | Pending |
 
 ---
@@ -248,7 +248,13 @@
 - **Stage Exit Gate**：
   - Stage 4 全套五端测试保持 **0 失败** + `cd android && .\gradlew.bat --no-configuration-cache :app:assembleRelease` 通过；
   - `bun run verify --full --android` 退出码 `0`，本地提交并写 Handoff Snapshot。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**
+  - 起点为 Stage 4 提交 `cfc8374e`。CDP 新增 4 个脚本行为用例，拆分前解析不到独立模块，Vitest 退出 1。拆分后执行生成的脚本，连同受影响 CLI 套件共 87 通过、0 失败。AGY 通过驱动公开入口核对桌面会话创建、预览增长与去重、原生转写替换同一行、关闭解绑。5 个 DOM 脚本构造器与基线逐体比对一致。
+  - Hub HTTP 基线：目录抽离前 3 个已有行为用例通过，独立路由用例因模块缺失退出 1。拆分后 4 个用例通过，响应检查覆盖 JWT、命名空间、休眠、Flavor 与原 RPC 错误。Hub 全量 1,057 通过、0 失败。Desktop 将共用工具收进现役 `HostSupervisor`，生产退避与取消测试通过，全量 60 通过、0 失败。
+  - Android 公共会话操作红测在抽离前因缺少新入口退出 1，抽离后三项全通过。拆出聊天 composer、对话内容、浮层，设置偏好、网络诊断与行组件，工作台与目录共用归档及置顶操作。独立注释审查覆盖 Android、CLI、Hub、Desktop，保留 Compose 重组、协议身份、原生历史和观察范围约束。
+  - Android 基线 `:app:assembleRelease` 在 `:app:minifyReleaseWithR8` 因 Tink 引用的 4 个静态分析注解退出 1。按缺失类型补精确规则并移除重复 CommonMark 声明。运行 `.\gradlew.bat --no-configuration-cache :core:protocol:test :core:data:test :app:testDebugUnitTest :app:assembleRelease` 退出 0。协议 412、数据 debug 215、数据 release 215、App debug 605，均 0 失败、0 错误、0 跳过。实际生成 Release APK 和 R8 mapping，Math 与 Mermaid 的 JS 回调保留原方法名。
+  - Windows 门禁基线 `bun run verify --fast --android` 退出 1，直接启动 `gradlew.bat` 返回 EINVAL。通过 `cmd.exe` 调用后，在隔离 home 实跑 `bun run verify --full --android`，16/16 通过、退出 0，覆盖五端单测、三端类型检查和 Electron 隐藏启动。
+  - CLI/Hub/Desktop 整合提交为 `5f08c3d9`、`dc43e980`、`038a88b5`。本阶段日志在 `D:/Tools/AnyHarnessDesktop-Delivery/v0.16.0/evidence`。
 
 ---
 

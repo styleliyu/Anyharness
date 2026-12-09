@@ -118,9 +118,8 @@ internal fun DirectoriesTab(
 
     fun archiveWithUndo(row: SessionSummary) {
         scope.launch {
-            runCatching { hub.sessionStore.archiveSession(row.id) }
+            runCatching { hub.sessionStore.archiveHomeSession(row.id) }
                 .onSuccess {
-                    runCatching { hub.sessionStore.refresh() }
                     onShowSnackbar("已归档「${sessionShortTitle(row)}」", "撤销") {
                         scope.launch { runCatching { hub.sessionStore.unarchiveSession(row.id) } }
                     }
@@ -552,7 +551,7 @@ internal fun DirectoriesTab(
                             onWatch = { onWatchSession(row.id) },
                             onTogglePin = {
                                 scope.launch {
-                                    runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                    runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, row.pinned == true) }
                                         .onFailure { actionError = it.message }
                                 }
                             },
@@ -606,7 +605,7 @@ internal fun DirectoriesTab(
                                 onWatch = { onWatchSession(row.id) },
                                 onTogglePin = {
                                     scope.launch {
-                                        runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                        runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, row.pinned == true) }
                                             .onFailure { actionError = it.message }
                                     }
                                 },

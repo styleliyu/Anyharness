@@ -223,8 +223,7 @@ internal fun WorkbenchTab(
     fun executeArchive(row: SessionSummary) {
         scope.launch {
             try {
-                hub.sessionStore.archiveSession(row.id)
-                runCatching { hub.sessionStore.refresh() }
+                hub.sessionStore.archiveHomeSession(row.id)
                 onShowSnackbar("已归档「${sessionShortTitle(row)}」", "撤销") {
                     scope.launch {
                         runCatching { hub.sessionStore.unarchiveSession(row.id) }
@@ -432,7 +431,7 @@ internal fun WorkbenchTab(
                             onWatch = { onWatchSession(row.id) },
                             onTogglePin = {
                                 scope.launch {
-                                    runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                    runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, row.pinned == true) }
                                         .onFailure { actionError = it.message }
                                 }
                             },
@@ -570,7 +569,7 @@ internal fun WorkbenchTab(
                             onWatch = { onWatchSession(row.id) },
                             onTogglePin = {
                                 scope.launch {
-                                    runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                    runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, row.pinned == true) }
                                         .onFailure { actionError = it.message }
                                 }
                             },
@@ -641,7 +640,7 @@ internal fun WorkbenchTab(
                             onWatch = { onWatchSession(row.id) },
                             onTogglePin = {
                                 scope.launch {
-                                    runCatching { hub.sessionStore.setPinMode(row.id, if (row.pinned == true) "none" else "project") }
+                                    runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, row.pinned == true) }
                                         .onFailure { actionError = it.message }
                                 }
                             },

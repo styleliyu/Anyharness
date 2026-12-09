@@ -8,7 +8,7 @@ AnyHarness Windows 电脑底座基于 Electron 构建，常驻系统托盘负责
 |---|---|
 | `config.cjs` | 配置校验与安全子进程环境构造（含 `lanEnabled`、`ingressMode`、`cloudflaredBin`、`cloudflaredToken`） |
 | `controller.cjs` | 轻量协调入口：聚合各层生命周期、Runner 热重载与统一状态快照 |
-| `runtime/` | 子进程托管层：`process-runner`（脱敏日志/优雅退出）、`hub-supervisor`、`runner-supervisor`、`hub-client` |
+| `runtime/` | 子进程托管层：`process-runner`（脱敏日志/优雅退出）、`host-supervisor`、`hub-client` |
 | `network/` | 可插拔网络接入层：`lan-ingress`（物理网卡 RFC1918 IPv4 识别）、`relay-ingress`（内置 `tunwg`）、`tunnel-ingress`（`cloudflared` Quick/Token 托管自愈）、`custom-origin-ingress`、`ingress-manager`（双地址配对二维码） |
 | `health/` | 整体健康与延迟监测层：`endpoint-probe`（RTT 毫秒采集与四级评级）、`dsh-env-check`（RL-2 零读凭据）、`health-monitor` |
 | `services/` | 本机发现与工作区层：`discovery`（异步非阻塞 CLI 探测 + TTL 缓存）、`projects`、`workspace-service`（RL-1 路径沙箱） |

@@ -430,7 +430,6 @@ export class AgyDesktopBridgeController {
                 if (turn.settled || this.desktopTurnState !== turn) return;
                 if (busy.thinking || busy.approvalVisible) {
                     if (busy.thinking) turn.sawThinking = true;
-                    // Still actively streaming or awaiting approval — extend instead of settling early.
                     this.scheduleDesktopTurnSettle(Math.max(this.desktopTurnSettleMs, 2_000));
                     return;
                 }
@@ -495,7 +494,6 @@ export class AgyDesktopBridgeController {
                     this.scheduleDesktopTurnSettle(this.desktopTurnSettleMs);
                 }
             } else {
-                // Unsolicited desktop-initiated turn streaming back to mobile (live preview only)
                 this.host.touchIdleMonitor();
                 const localId = `agy-cdp:desktop:${streamId}`;
                 this.activeDesktopPreviewLocalId = localId;
@@ -694,7 +692,6 @@ export class AgyDesktopBridgeController {
             }
             this.host.markDeliveryCompleted();
 
-            // Bound waiting time so a quiet desktop turn can never hang indefinitely.
             turnState.maxTimer = setTimeout(() => {
                 this.finishTurn();
             }, DESKTOP_TURN_MAX_WAIT_MS);

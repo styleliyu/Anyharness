@@ -113,11 +113,6 @@ class HostSupervisor {
         return { process: this.process, machine };
     }
 
-    /**
-     * In-process hot-reload of workspaceRoots & Agent CLI paths via the loopback
-     * manager endpoint (`/api/host/reload-config`). Zero child process restarts
-     * and zero mobile SSE disconnects.
-     */
     async hotReloadConfig({ workspaceRoots = [], envOverrides = {} }) {
         const res = await this.api('/api/host/reload-config', {
             workspaceRoots,
