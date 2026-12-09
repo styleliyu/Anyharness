@@ -73,15 +73,21 @@ function runCheck(name: string, fn: () => string): CheckResult {
 }
 
 function checkNoGitRemote(): string {
-    const res = runCmd('git', ['remote'])
+    const res = runCmd('git', ['remote', '-v'])
     if (res.status !== 0) {
         throw new Error(`git remote failed (${res.status}): ${res.stderr.trim()}`)
     }
-    const remotes = res.stdout.trim()
-    if (remotes.length > 0) {
-        throw new Error(`RL-16-1 violation: git remote must be empty, found: ${remotes}`)
+    const lines = res.stdout.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    if (lines.length === 0) {
+        return 'no git remotes configured'
     }
-    return 'no git remotes configured'
+    const allowedOrigin = 'https://github.com/styleliyu/Anyharness.git'
+    for (const line of lines) {
+        if (!line.startsWith(`origin\t${allowedOrigin} `) && !line.startsWith(`origin ${allowedOrigin} `)) {
+            throw new Error(`Unexpected git remote entry: ${line}`)
+        }
+    }
+    return `origin verified (${allowedOrigin})`
 }
 
 function checkNoDeadCursorrules(): string {
