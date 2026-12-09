@@ -199,6 +199,7 @@ class HealthMonitor {
         const result = await probeEndpoint(resolved, {
             localPort: c.port,
             allowPrivateHttp: true,
+            allowOverlayVpn: c.config?.allowOverlayVpn === true,
             category: 'lan',
             timeoutMs: 1200,
             fetchImpl

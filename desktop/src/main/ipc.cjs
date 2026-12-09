@@ -100,7 +100,7 @@ async function openDirectoryInTool(directory, tool, controller, spawnFn = spawnD
 async function readOtaUpdateInfo(controller) {
     const updateDir = controller?.environment?.ANYHARNESS_UPDATE_DIR
         || (controller?.resources ? path.join(controller.resources, 'updates') : '')
-        || path.resolve(__dirname, '..', '..', '..', 'android', 'app', 'build', 'outputs', 'apk', 'release');
+        || path.resolve(__dirname, '..', '..', '..', 'android', 'app', 'build', 'outputs', 'apk', 'debug');
     const manifestPath = updateDir ? path.join(updateDir, 'manifest.json') : '';
     const apkPath = updateDir ? path.join(updateDir, 'android.apk') : '';
     let manifest = null;

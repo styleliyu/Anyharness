@@ -174,7 +174,11 @@ class Controller {
 
     async handleSystemResume() {
         if (this.phase !== 'running') return;
-        this.ingress.lan.refresh({ port: this.port, enabled: this.config.lanEnabled !== false });
+        this.ingress.lan.refresh({
+            port: this.port,
+            enabled: this.config.lanEnabled !== false,
+            allowOverlayVpn: this.config.allowOverlayVpn === true
+        });
         const hostOk = await this.hubClient.checkHealth(1500);
         if (!hostOk && !this.hostSupervisor.isAlive()) {
             this.triggerHostCrashRecovery(-1);
@@ -531,26 +535,32 @@ class Controller {
 
     async hotSwapBackend(options = {}) {
         const stagedExePath = this.resolveAllowedStagedExePath(options.stagedExePath);
-        const result = await hotSwapBackendExecutable({
-            targetExePath: this.backend,
-            stagedExePath,
-            expectedSha256: options.expectedSha256 || null,
-            stopHost: () => this.hostSupervisor.stop(),
-            startHost: () => this.hostSupervisor.start({
-                useRelay: this.ingress.shouldUseHubRelay(this.config),
-                workspaceRoots: this.workspaceService.runnerWorkspaceRoots(this.config)
-            }),
-            checkHealth: () => this.hubClient.checkHealth(1500),
-            healthTimeoutMs: options.healthTimeoutMs
-        });
-        this.log({
-            source: 'desktop',
-            level: result.ok ? 'info' : 'error',
-            text: result.ok
-                ? `后端热替换成功并验活（sha256=${String(result.sha256 || '').slice(0, 12)}）`
-                : `后端热替换失败${result.rolledBack ? '，已自动回滚至 .bak' : ''}：${result.error}`
-        });
-        return result;
+        const prevBusy = this.busy;
+        this.busy = true;
+        try {
+            const result = await hotSwapBackendExecutable({
+                targetExePath: this.backend,
+                stagedExePath,
+                expectedSha256: options.expectedSha256 || null,
+                stopHost: () => this.hostSupervisor.stop(),
+                startHost: () => this.hostSupervisor.start({
+                    useRelay: this.ingress.shouldUseHubRelay(this.config),
+                    workspaceRoots: this.workspaceService.runnerWorkspaceRoots(this.config)
+                }),
+                checkHealth: () => this.hubClient.checkHealth(1500),
+                healthTimeoutMs: options.healthTimeoutMs
+            });
+            this.log({
+                source: 'desktop',
+                level: result.ok ? 'info' : 'error',
+                text: result.ok
+                    ? `后端热替换成功并验活（sha256=${String(result.sha256 || '').slice(0, 12)}）`
+                    : `后端热替换失败${result.rolledBack ? '，已自动回滚至 .bak' : ''}：${result.error}`
+            });
+            return result;
+        } finally {
+            this.busy = prevBusy;
+        }
     }
 
     async stop() {
@@ -722,6 +732,7 @@ class Controller {
             || previous.relayForceTcp !== next.relayForceTcp
             || (previous.publicUrl || '') !== (next.publicUrl || '')
             || (previous.lanEnabled !== false) !== (next.lanEnabled !== false)
+            || (previous.allowOverlayVpn === true) !== (next.allowOverlayVpn === true)
             || (previous.ingressMode || 'auto') !== (next.ingressMode || 'auto')
             || (previous.cloudflaredBin || '') !== (next.cloudflaredBin || '')
             || (previous.cloudflaredToken || '') !== (next.cloudflaredToken || '');

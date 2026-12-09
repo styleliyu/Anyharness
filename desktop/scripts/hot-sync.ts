@@ -67,17 +67,22 @@ async function syncBackend(targetDir: string, skipBuild: boolean) {
     const tmpExe = `${targetExe}.tmp`
     const meta = sha256File(builtExe)
 
+    let backedUp = false
     try {
         mkdirSync(join(targetDir, 'resources', 'backend'), { recursive: true })
         atomicCopyFile(builtExe, tmpExe)
         if (existsSync(targetExe)) {
             if (existsSync(bakExe)) unlinkSync(bakExe)
             renameSync(targetExe, bakExe)
+            backedUp = true
         }
         renameSync(tmpExe, targetExe)
         console.log(`[hot-sync] Backend updated in ${((Date.now() - started) / 1000).toFixed(1)}s -> ${targetExe} (sha256=${meta.sha256.slice(0, 12)})`)
     } catch (error) {
         try { if (existsSync(tmpExe)) unlinkSync(tmpExe) } catch { /* ignore */ }
+        if (backedUp && !existsSync(targetExe) && existsSync(bakExe)) {
+            try { renameSync(bakExe, targetExe) } catch { /* ignore */ }
+        }
         // If target hapi.exe is locked by a running AnyHarness Desktop instance, stage it cleanly
         const stagingDir = join(targetDir, 'resources', 'backend', 'staging')
         mkdirSync(stagingDir, { recursive: true })
@@ -94,15 +99,25 @@ async function syncUi(targetDir: string) {
     const stageRoot = join(root, 'desktop', '.runtime', 'hot-ui-stage')
     rmSync(stageRoot, { recursive: true, force: true })
     mkdirSync(stageRoot, { recursive: true })
-    cpSync(join(root, 'desktop', 'src'), join(stageRoot, 'src'), { recursive: true })
+    cpSync(join(root, 'desktop', 'src'), join(stageRoot, 'src'), {
+        recursive: true,
+        filter: (src) => !/\.test\.[cm]?[jt]s$/i.test(src),
+    })
     cpSync(join(root, 'desktop', 'package.json'), join(stageRoot, 'package.json'))
-    const desktopNodeModules = join(root, 'desktop', 'node_modules')
-    if (existsSync(desktopNodeModules)) {
-        cpSync(desktopNodeModules, join(stageRoot, 'node_modules'), { recursive: true })
+    // Only bundle production dependency `qrcode` (never copy 250MB electron devDependencies).
+    const qrcodeCandidates = [
+        join(root, 'desktop', 'node_modules', 'qrcode'),
+        join(root, 'node_modules', 'qrcode'),
+    ]
+    const qrcodeSrc = qrcodeCandidates.find((p) => existsSync(p))
+    if (qrcodeSrc) {
+        mkdirSync(join(stageRoot, 'node_modules'), { recursive: true })
+        cpSync(qrcodeSrc, join(stageRoot, 'node_modules', 'qrcode'), { recursive: true, dereference: true })
     }
 
     const tmpAsar = `${targetAsar}.tmp`
     const bakAsar = `${targetAsar}.bak`
+    let backedUp = false
     try {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const asar = require('@electron/asar') as { createPackage: (src: string, dest: string) => Promise<void> }
@@ -110,9 +125,15 @@ async function syncUi(targetDir: string) {
         if (existsSync(targetAsar)) {
             if (existsSync(bakAsar)) unlinkSync(bakAsar)
             renameSync(targetAsar, bakAsar)
+            backedUp = true
         }
         renameSync(tmpAsar, targetAsar)
         console.log(`[hot-sync] Desktop UI app.asar updated in ${((Date.now() - started) / 1000).toFixed(1)}s -> ${targetAsar}`)
+    } catch (error) {
+        if (backedUp && !existsSync(targetAsar) && existsSync(bakAsar)) {
+            try { renameSync(bakAsar, targetAsar) } catch { /* ignore */ }
+        }
+        throw error
     } finally {
         rmSync(stageRoot, { recursive: true, force: true })
         try { if (existsSync(tmpAsar)) unlinkSync(tmpAsar) } catch { /* ignore */ }

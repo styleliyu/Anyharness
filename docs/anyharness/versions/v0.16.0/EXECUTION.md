@@ -2,7 +2,7 @@
 
 - **文档角色**：`v0.16.0` 第一实现权威、阶段门禁与跨窗口交接总控表（**前置：`v0.15.1` 已发布归档 @ `b5e24c98`**）
 - **触发口令**：**「开始 v0.16.0」** 或 **「按 v0.16.0 EXECUTION.md 执行 Stage X」**
-- **状态**：In Progress（Stage 0–2C Done · 推进 Stage 2D）
+- **状态**：In Progress（Stage 0–2D Done · 下一窗口推进 Stage 3–4）
 - **最近更新**：2026-12-09
 - **渐进式披露铁律**：进入任一 Stage 前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（**始终必读 `DESIGN.md#rl-all`**）。禁止一次性预载全部 Stage 详情。
 
@@ -32,7 +32,7 @@
 | **Stage 2A** | Android 稳定性、FGS 解耦与性能（F1 死锁 / F2 闪烁、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴、缓存与 1440px 预览器） | [PRD#fr-stage2a](PRD.md#fr-stage2a) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2a](DESIGN.md#arch-stage2a) | Done |
 | **Stage 2B** | CLI `hapi host` 事件循环解阻与三连接器稳态（消灭 `spawn.sync`、热重载白名单、F3/F4/F5 + CDP 并发、`AcpSdkBackend`、Codex、`apiSession`） | [PRD#fr-stage2b](PRD.md#fr-stage2b) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2b](DESIGN.md#arch-stage2b) | Done |
 | **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Done |
-| **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Pending |
+| **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Done |
 | **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Pending |
 | **Stage 4** | 五端测试套件全面翻绿（`shared` / `hub` 30→0 / `desktop` 52/52 含 D4 / `cli` `test:win` 86→0 / `android` 4→0） | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Pending |
 | **Stage 5** | 零行为变更巨石模块拆解（CDP / Sessions / AgyDriver / ChatScreen / Settings）、Android Release R8 验证与独立 `/no-comments` 治理 | [PRD#fr-stage5](PRD.md#fr-stage5) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage5](DESIGN.md#arch-stage5) | Pending |
@@ -175,7 +175,16 @@
 - **Stage Exit Gate**：
   - 回滚注入测试、Tailscale `100.100.1.2` 探活与唤醒测试、`dshBridgeInstaller` 去重/缺失/损坏测试、`projects.cjs` 防缓存投毒测试全部通过；
   - 隔离 `--hidden-test` 冒烟退出码 `0`，本地提交并写 Handoff Snapshot。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**：
+  - **完成时间**：2026-12-09
+  - **关键变更**：
+    - **FR-2D.1（热更回滚与打包修复）**：`hotSwapBackend.cjs` 与 `hot-sync.ts` 独立维护 `backedUp` 标志，一旦 `renameSync(target, bak)` 成功即置 `true`，任一后续步骤（含 `renameSync(tmp, target)`）失败均自动从 `.bak` 还原并上报 `rollbackError`；`controller.cjs:hotSwapBackend` 加 `this.busy = true` 保护防止期间 `onExit` 清空 `publicUrl`；`hot-sync.ts:syncUi` 过滤 `*.test.*` 且仅打包生产依赖 `qrcode`（不再复制 250MB `electron`）；`desktop/package.json` `build.files` 排除 `!src/**/*.test.*`；`ipc.cjs:103` 开发态 APK 默认路径统一为 `apk/debug`。
+    - **FR-2D.2（Tailscale VPN 与 DSH 插件）**：`controller.cjs`（`handleSystemResume` + `hubConfigChanged`）、`health-monitor.cjs` 与 `endpoint-probe.cjs` 全链路透传 `allowOverlayVpn`；`desktop/package.json` `extraResources` 纳入 `plugins/anyharness-dsh-plugin`；`dshBridgeInstaller.cjs` 优先定位打包态 `process.resourcesPath/plugins/anyharness-dsh-plugin`、校验 `existsSync(pluginDir)`、损坏 `package.json` fail-closed（`packageJsonMalformed`）、`stripManagedOrIdEntry` 同步清理非托管 `- id: anyharness-dsh-bridge` 条目防重复注册。
+    - **FR-2D.3（工作区缓存与路径规范）**：`projects.cjs` SQLite 查询失败时不缓存 `[]` 并为 `agyDbCache` 设 64 上限 LRU；`workspace-service.cjs` 统一使用 `fs.realpathSync.native`。
+  - **Exit Gate 实测证据（先红后绿）**：
+    - 红测复现：`desktop/src/stage2d-stability.test.cjs` 4/4 失败；
+    - 绿测通过：`bun test desktop/src/stage2d-stability.test.cjs desktop/src/services/dshBridgeInstaller.test.cjs desktop/src/network.test.cjs desktop/src/stage1-security.test.cjs` 20/20 pass；隔离 `ANYHARNESS_DESKTOP_HOME` `node desktop/scripts/dev.cjs --hidden-test` exit 0（`temp-exists:False`）；`bun run verify --fast` 10/10 pass。
+  - **下一阶段入口**：新窗口开启 `/poteto-mode`，按 `EXECUTION.md` 切片读取并执行 Stage 3–4（1.5 万行死代码清仓 + 契约统一 + 五端单测全面翻绿）。
 
 ---
 

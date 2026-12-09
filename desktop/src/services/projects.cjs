@@ -267,11 +267,13 @@ function extractAgyWorkspaces(agyHomes) {
         }
         const rowsOut = [];
         const db = openReadonlySqlite(dbPath);
+        let querySucceeded = false;
         if (db) {
             try {
                 const rows = db.all(
                     "SELECT workspace_uris, last_modified_time FROM conversation_summaries WHERE (parent_conversation_id IS NULL OR parent_conversation_id = '') AND (killed IS NULL OR killed = 0) AND step_count > 0 ORDER BY last_modified_time DESC LIMIT 200"
                 );
+                querySucceeded = true;
                 for (const row of rows) {
                     if (typeof row?.workspace_uris !== 'string' || !row.workspace_uris.trim()) continue;
                     const ts = Date.parse(String(row.last_modified_time || '')) || 0;
@@ -286,12 +288,20 @@ function extractAgyWorkspaces(agyHomes) {
                         }
                     } catch { /* ignore */ }
                 }
-            } catch { /* ignore */ }
+            } catch { /* do not poison cache with [] on SQLITE_BUSY/read error */ }
             finally {
                 try { db.close(); } catch { /* ignore */ }
             }
         }
-        agyDbCache.set(dbPath, { fingerprint, rows: rowsOut });
+        if (querySucceeded) {
+            if (agyDbCache.has(dbPath)) agyDbCache.delete(dbPath);
+            agyDbCache.set(dbPath, { fingerprint, rows: rowsOut });
+            while (agyDbCache.size > 64) {
+                const oldest = agyDbCache.keys().next().value;
+                if (oldest === undefined) break;
+                agyDbCache.delete(oldest);
+            }
+        }
         results.push(...rowsOut);
     }
     return results;

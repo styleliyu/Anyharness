@@ -114,7 +114,7 @@ class WorkspaceService {
         let canonical;
         try {
             if (!fs.statSync(targetPath).isDirectory()) throw new Error('目标不是目录');
-            canonical = fs.realpathSync(targetPath);
+            canonical = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(targetPath) : fs.realpathSync(targetPath);
         } catch {
             throw new Error('目标目录不存在或无法访问');
         }
@@ -127,7 +127,8 @@ class WorkspaceService {
         } catch { /* ignore */ }
         const allowed = allowedRoots.some(root => {
             try {
-                return isSubpath(fs.realpathSync(root), canonical);
+                const canonicalRoot = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(root) : fs.realpathSync(root);
+                return isSubpath(canonicalRoot, canonical);
             } catch {
                 return false;
             }
@@ -142,7 +143,7 @@ class WorkspaceService {
         return [...new Map(paths.filter(value => typeof value === 'string').map(input => {
             try {
                 if (!path.isAbsolute(input) || !fs.statSync(input).isDirectory()) throw new Error();
-                const directory = fs.realpathSync(input);
+                const directory = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(input) : fs.realpathSync(input);
                 const shared = (config.workspaceRoots ?? []).some(root => {
                     try { return isSubpath(fs.realpathSync(root), directory); } catch { return false; }
                 });

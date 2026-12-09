@@ -71,6 +71,7 @@ async function hotSwapBackendExecutable({
     const bakPath = `${targetExePath}.bak`;
     const tmpPath = `${targetExePath}.tmp`;
     const hadOriginal = fs.existsSync(targetExePath);
+    let backedUp = false;
     let swapped = false;
 
     const waitHealthy = async () => {
@@ -98,6 +99,7 @@ async function hotSwapBackendExecutable({
         if (hadOriginal) {
             if (fs.existsSync(bakPath)) fs.unlinkSync(bakPath);
             fs.renameSync(targetExePath, bakPath);
+            backedUp = true;
         }
         fs.renameSync(tmpPath, targetExePath);
         swapped = true;
@@ -120,19 +122,25 @@ async function hotSwapBackendExecutable({
     } catch (error) {
         try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
         let rolledBack = false;
-        if (swapped && hadOriginal && fs.existsSync(bakPath)) {
-            try { await stopHost(); } catch { /* ignore */ }
+        let rollbackError = null;
+        if ((backedUp || swapped) && hadOriginal && fs.existsSync(bakPath)) {
+            if (swapped) {
+                try { await stopHost(); } catch { /* ignore */ }
+            }
             try {
                 if (fs.existsSync(targetExePath)) fs.unlinkSync(targetExePath);
                 fs.renameSync(bakPath, targetExePath);
                 rolledBack = true;
-                await startHost();
-            } catch { /* best-effort rollback */ }
+                try { await startHost(); } catch { /* best-effort restart after rollback */ }
+            } catch (rbErr) {
+                rollbackError = rbErr instanceof Error ? rbErr.message : String(rbErr);
+            }
         }
         return {
             ok: false,
             swapped,
             rolledBack,
+            ...(rollbackError ? { rollbackError } : {}),
             error: error instanceof Error ? error.message : String(error)
         };
     }

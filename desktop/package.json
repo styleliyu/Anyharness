@@ -29,6 +29,7 @@
         },
         "files": [
             "src/**",
+            "!src/**/*.test.*",
             "package.json"
         ],
         "extraResources": [
@@ -47,6 +48,10 @@
             {
                 "from": ".runtime/distribution/licenses",
                 "to": "licenses"
+            },
+            {
+                "from": "../cli/src/connectors/dsh/anyharness-dsh-plugin",
+                "to": "plugins/anyharness-dsh-plugin"
             }
         ],
         "win": {

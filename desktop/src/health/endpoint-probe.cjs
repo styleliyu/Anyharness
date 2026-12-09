@@ -14,8 +14,8 @@ function isLoopbackHost(hostname) {
     return host === '127.0.0.1' || host === 'localhost' || host === '::1';
 }
 
-function isLoopbackOrPrivateHost(hostname) {
-    return isLoopbackHost(hostname) || isPrivateIpv4(hostname);
+function isLoopbackOrPrivateHost(hostname, { allowOverlayVpn = false } = {}) {
+    return isLoopbackHost(hostname) || isPrivateIpv4(hostname, { allowOverlayVpn });
 }
 
 /**
@@ -96,11 +96,11 @@ function directHttpFetch(url, options = {}) {
     });
 }
 
-function resolveFetchForUrl(url, fetchImpl) {
+function resolveFetchForUrl(url, fetchImpl, { allowOverlayVpn = false } = {}) {
     if (fetchImpl !== fetch) return fetchImpl;
     try {
         const parsed = new URL(url);
-        if (parsed.protocol === 'http:' && isLoopbackOrPrivateHost(parsed.hostname)) {
+        if (parsed.protocol === 'http:' && isLoopbackOrPrivateHost(parsed.hostname, { allowOverlayVpn })) {
             return directHttpFetch;
         }
     } catch { /* fall through */ }
@@ -114,18 +114,19 @@ function classifyLatency(ok, latencyMs) {
     return 'degraded';
 }
 
-function isAllowedProbeUrl(parsed, allowPrivateHttp) {
+function isAllowedProbeUrl(parsed, allowPrivateHttp, allowOverlayVpn = false) {
     if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== '/') {
         return false;
     }
     if (parsed.protocol === 'https:') return true;
-    if (allowPrivateHttp && parsed.protocol === 'http:' && isPrivateIpv4(parsed.hostname)) return true;
+    if (allowPrivateHttp && parsed.protocol === 'http:' && isPrivateIpv4(parsed.hostname, { allowOverlayVpn })) return true;
     return false;
 }
 
 async function probeEndpoint(targetUrl, {
     localPort = null,
     allowPrivateHttp = false,
+    allowOverlayVpn = false,
     category = 'remote',
     timeoutMs = 5000,
     fetchImpl = fetch
@@ -153,7 +154,7 @@ async function probeEndpoint(targetUrl, {
     let parsed;
     try {
         parsed = new URL(raw);
-        if (!isAllowedProbeUrl(parsed, allowPrivateHttp)) throw new Error('invalid');
+        if (!isAllowedProbeUrl(parsed, allowPrivateHttp, allowOverlayVpn)) throw new Error('invalid');
     } catch {
         return {
             ok: false,
@@ -175,7 +176,7 @@ async function probeEndpoint(targetUrl, {
     const origin = parsed.origin;
     const started = Date.now();
     const healthUrl = `${origin}/health`;
-    const activeFetch = resolveFetchForUrl(healthUrl, fetchImpl);
+    const activeFetch = resolveFetchForUrl(healthUrl, fetchImpl, { allowOverlayVpn });
     try {
         const response = await activeFetch(healthUrl, {
             method: 'GET',

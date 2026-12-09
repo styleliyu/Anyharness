@@ -15,6 +15,10 @@ function getDefaultStateFile(homeDir = os.homedir()) {
 }
 
 function getDefaultPluginSourceDir() {
+    if (typeof process.resourcesPath === 'string' && process.resourcesPath) {
+        const packaged = path.join(process.resourcesPath, 'plugins', 'anyharness-dsh-plugin');
+        if (fs.existsSync(packaged)) return packaged;
+    }
     return path.resolve(__dirname, '..', '..', '..', 'cli', 'src', 'connectors', 'dsh', 'anyharness-dsh-plugin');
 }
 
@@ -70,13 +74,16 @@ function scanDshProfileEntries(profileDir) {
 
     let inPackageDeps = false;
     let inPackageBundles = false;
+    let packageJsonMalformed = false;
     if (fs.existsSync(pkgPath)) {
         try {
             const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
             inPackageDeps = Boolean(pkg?.dependencies?.[PLUGIN_ID]);
             const bundles = Array.isArray(pkg?.dsh?.profile?.bundles) ? pkg.dsh.profile.bundles : [];
             inPackageBundles = bundles.some(item => String(item).trim() === PLUGIN_ID);
-        } catch { /* ignore unreadable package.json */ }
+        } catch {
+            packageJsonMalformed = true;
+        }
     }
 
     let patchRaw = '';
@@ -101,6 +108,7 @@ function scanDshProfileEntries(profileDir) {
         inPackageDeps,
         inPackageBundles,
         inPackageJson,
+        packageJsonMalformed,
         inCordisPatch,
         patchIdCount,
         hasManagedBlock,
@@ -123,7 +131,30 @@ function stripManagedOrIdEntry(patchRaw) {
         'g'
     );
     text = text.replace(blockRegex, '\n');
-    return text.replace(/\n{3,}/g, '\n\n').trimEnd() + (text.trim() ? '\n' : '');
+    // Also strip unmanaged YAML list items matching `- id: anyharness-dsh-bridge` and their indented child lines.
+    const lines = text.split(/\r?\n/);
+    const kept = [];
+    let skipping = false;
+    let skipIndent = 0;
+    for (const line of lines) {
+        const idMatch = /^(\s*)-\s+id:\s*["']?anyharness-dsh-bridge["']?\s*$/.exec(line);
+        if (idMatch) {
+            skipping = true;
+            skipIndent = idMatch[1].length;
+            continue;
+        }
+        if (skipping) {
+            if (line.trim() === '') continue;
+            const indent = (/^(\s*)/.exec(line)?.[1] ?? '').length;
+            if (indent > skipIndent && !/^\s*-\s+/.test(line)) {
+                continue;
+            }
+            skipping = false;
+        }
+        kept.push(line);
+    }
+    const joined = kept.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+    return joined ? `${joined}\n` : '';
 }
 
 function inspectDshBridgeStatus(options = {}) {
@@ -176,6 +207,12 @@ function installDshBridge(options = {}) {
     const scan = scanDshProfileEntries(profileDir);
     if (!scan.profileExists) {
         throw new Error(`未找到 DSH Desktop 配置目录：${profileDir}`);
+    }
+    if (!fs.existsSync(pluginDir)) {
+        throw new Error(`未找到 DSH Bridge 插件目录：${pluginDir}`);
+    }
+    if (scan.packageJsonMalformed) {
+        throw new Error(`DSH Desktop package.json 解析失败（fail-closed）：${scan.pkgPath}`);
     }
     if (scan.hasDuplicateConflict) {
         throw new Error('检测到重复插件 ID 冲突（duplicate loader entry id），已阻止写入；请先执行紧急恢复备份。');
