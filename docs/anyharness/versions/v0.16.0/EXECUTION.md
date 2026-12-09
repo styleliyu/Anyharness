@@ -2,7 +2,7 @@
 
 - **文档角色**：`v0.16.0` 第一实现权威、阶段门禁与跨窗口交接总控表（**前置：`v0.15.1` 已发布归档 @ `b5e24c98`**）
 - **触发口令**：**「开始 v0.16.0」** 或 **「按 v0.16.0 EXECUTION.md 执行 Stage X」**
-- **状态**：In Progress（Stage 0–1 Done · 下一窗口推进 Stage 2A–2D）
+- **状态**：In Progress（Stage 0–2A Done · 推进 Stage 2B–2D）
 - **最近更新**：2026-12-09
 - **渐进式披露铁律**：进入任一 Stage 前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（**始终必读 `DESIGN.md#rl-all`**）。禁止一次性预载全部 Stage 详情。
 
@@ -29,7 +29,7 @@
 |---|---|---|---|
 | **Stage 0** | 基建止血（`shared` tsc、`bun.lock`、8 文件桌面测试）与确定性校验脚本 `scripts/verify-repo.ts` | [PRD#fr-stage0](PRD.md#fr-stage0) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage0](DESIGN.md#arch-stage0) | Done |
 | **Stage 1** | 全栈 P0 安全边界与协议不变量封堵（Hub RPC 命名空间隔离、鉴权/限流/SVG XSS、版本单调性、Desktop 秘密/RL-1、Android SSE RL-7） | [PRD#fr-stage1](PRD.md#fr-stage1) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage1](DESIGN.md#arch-stage1) | Done |
-| **Stage 2A** | Android 稳定性、FGS 解耦与性能（F1 死锁 / F2 闪烁、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴、缓存与 1440px 预览器） | [PRD#fr-stage2a](PRD.md#fr-stage2a) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2a](DESIGN.md#arch-stage2a) | Pending |
+| **Stage 2A** | Android 稳定性、FGS 解耦与性能（F1 死锁 / F2 闪烁、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴、缓存与 1440px 预览器） | [PRD#fr-stage2a](PRD.md#fr-stage2a) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2a](DESIGN.md#arch-stage2a) | Done |
 | **Stage 2B** | CLI `hapi host` 事件循环解阻与三连接器稳态（消灭 `spawn.sync`、热重载白名单、F3/F4/F5 + CDP 并发、`AcpSdkBackend`、Codex、`apiSession`） | [PRD#fr-stage2b](PRD.md#fr-stage2b) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2b](DESIGN.md#arch-stage2b) | Pending |
 | **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Pending |
 | **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Pending |
@@ -104,7 +104,17 @@
 - **Stage Exit Gate**：
   - `cd android && .\gradlew.bat --no-configuration-cache :core:protocol:test :core:data:test :app:testDebugUnitTest`（新增 F1/F2、`SseEngine` 引用计数、关灵动岛保留保活、DataStore ≤1 次写、Compose 重组计数器 `0` 回归测试全绿；`ChatViewModelTest` 秒级通过）；
   - 本地提交并写 Handoff Snapshot。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**：
+  - **完成时间**：2026-12-09
+  - **关键变更**：
+    - **FR-2A.1（F1/F2 & 管线并发）**：`ChatViewModel.kt` 将 `thinking` 监听拆至独立 `thinkingReconcileJob`（在 `stop()` 取消）解除 `markEntered()` `initJob?.join()` 死锁，并用 `pipelineLock` 保护 `buildUiState` 缓存消除构造期与 `pipelineDispatcher` 竞态；`ChatQueueController.kt` 改造 `shouldRenderInMainStream()` 与有界 TTL `idleOptimisticLocalIds`（64 条/5 分钟）修复 SSE 回显早于 `messages-consumed` 的消息闪烁，统一 `sendInFlight.compareAndSet` CAS 并透传 `CancellationException`。
+    - **FR-2A.2（SSE 订阅引用计数）**：`SseEngine.kt` 引入按 `owner` 幂等引用计数（`owners` 集合）与闲置订阅/游标裁剪（上限 64）；`ChatViewModel` 与 `TaskWatchService` 传入各自 `owner`，关闭/切走灵动岛不再掐断 `ChatScreen` 活跃流。
+    - **FR-2A.3（FGS 解耦与生命周期）**：`TaskWatchService.kt` 新增 `ACTION_RELEASE_OVERLAY` 与 `releaseOverlay()`，`onStartCommand()` 仅在 `startedAsForeground == true` 时升格 FGS；`UnifiedSettingsTab.kt` 关闭灵动岛改调 `releaseOverlay` 保留保活；`AppGraph.kt` 调整 `swapActiveHub` 先 `flushPersistence()` 再 `close()`、`graceTimerJob` 改 `AtomicReference`、后台拉 FGS 失败不锁死 `lastKeepAliveEdge`；`AndroidNetworkMonitor.kt` 全链路 `runCatching` 并延后 `start()`；`EndpointRouter.kt` 后台态暂停 `startLanUpgradeLoop`。
+    - **FR-2A.4（Compose 重组、缓存与 1440px 预览器）**：`ChatScreen.kt` 拆分 `ChatComposerHost` 独立收集 `composer`/`pendingSchedule`/`quotes`/建议/附件并 `remember` `QuestionDraftStorage` 与 `LocalInlineImagePreview` 回调，新增 `android/app/compose_compiler_config.conf` 稳定 `:core:protocol`；`ChatComposerController.kt` 合并双去抖并移除 `GlobalScope`；`DataStoreChatDrafts.kt` `clear()` 同步清理 `:composer`/`:task-control`/`:queue-control` 与 `liveDrafts`；`HubSession.evictImageCache()` + `AppCacheInventory.clearAll/pruneExpired()` 与 `HapiApp` 启动期 TTL 清理；`AttachmentThumbnails.kt` 精准二次缩放至 `<=1440px` + `LruCache` + 离主线程缩略图；`InlineImagePreviewPanel.kt` 仅 `scale > 1.02f` 或双指缩放拦截手势；`WorkbenchTab.kt` 补 `releaseDetail()`；`SessionDiffPanel.kt` `Semaphore(4)` 限并发且空列表保留 `DiffReviewDraftBar`；`AppUpdatePanel.kt` 进度切回 `Dispatchers.Main` 并在确认安装后删除旧 APK。
+  - **Exit Gate 实测证据（先红后绿）**：
+    - 红测复现：`Stage2aSseAndRouterRegressionTest` 1/1 失败，`Stage2aAndroidStabilityTest` 4/4 失败；
+    - 绿测通过：`:core:protocol:test`、`:core:data:testDebugUnitTest`（`Stage2aSseAndRouterRegressionTest` + `SseEngineTest` + `EndpointRouterTest` 36/36 pass）、`:app:testDebugUnitTest`（`Stage2aAndroidStabilityTest` 6/6 + `ChatViewModelTest` + `ChatViewModelInteractionTest` + `DataStoreChatDraftsTest` + `AppCacheInventoryTest` 全绿），`bun run verify --fast` 10/10 pass。
+  - **下一阶段入口**：读取 Stage 2B 切片（`PRD#fr-stage2b`、`DESIGN#arch-stage2b`）。
 
 ---
 

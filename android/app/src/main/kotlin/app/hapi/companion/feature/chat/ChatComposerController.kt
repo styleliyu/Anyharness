@@ -26,12 +26,10 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -92,7 +90,7 @@ internal class ChatComposerController(
     private var parkedNormal: SavedInput? = null
     private var parkedEdit: SavedInput? = null
     private var publishedDraft: SavedComposer? = null
-    private var draftJob: Job? = null
+    private var persistCollectorJob: Job? = null
 
     private val importedShares = mutableSetOf<String>()
     private val importedShareTexts = mutableSetOf<String>()
@@ -167,6 +165,7 @@ internal class ChatComposerController(
                 }
             }
             combine(composerDraft, attachments.items, quotes, editingQueue) { _, _, _, _ -> savedComposer() }
+                .distinctUntilChanged()
                 .collectLatest { saved ->
                     shareDraft()
                     delay(draftSaveDebounceMs)
@@ -253,7 +252,6 @@ internal class ChatComposerController(
         }
         shareDraft()
         if (enteredSlashMode) loadSlashCommands()
-        scheduleDraftSave(text)
     }
 
     fun onComposerChange(text: String, selectionStart: Int, selectionEnd: Int) {
@@ -263,16 +261,6 @@ internal class ChatComposerController(
         composerDraft.value = ComposerDraftState(text, selectionStart, selectionEnd)
         shareDraft()
         if (enteredSlashMode) loadSlashCommands()
-        scheduleDraftSave(text)
-    }
-
-    private fun scheduleDraftSave(text: String) {
-        draftJob?.cancel()
-        val store = drafts ?: return
-        draftJob = scope.launch {
-            delay(draftSaveDebounceMs)
-            runCatching { store.save(sessionId, text) }
-        }
     }
 
     fun replaceComposerTextRaw(text: String) {
@@ -282,7 +270,7 @@ internal class ChatComposerController(
     }
 
     fun cancelDraftJob() {
-        draftJob?.cancel()
+        persistCollectorJob?.cancel()
     }
 
     fun bumpFocusRequest() {
@@ -291,20 +279,17 @@ internal class ChatComposerController(
 
     suspend fun persistComposerDraft() {
         draftReady.await()
-        draftJob?.cancelAndJoin()
         drafts?.save(sessionId, composerDraft.value.text)
         saveComposerState()
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
     fun flushPendingDraft() {
-        draftJob?.cancel()
         val store = drafts ?: return
         if (!draftReady.isCompleted && drafts.live(sessionId)?.value == null &&
             composerDraft.value.text.isEmpty() && attachments.snapshot().isEmpty() && quotes.value.isEmpty()
         ) return
         val saved = drafts.live(sessionId)?.value ?: savedComposer()
-        GlobalScope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO + NonCancellable) {
             runCatching {
                 store.save(sessionId, saved.current.text)
                 store.saveState(sessionId, "composer", HapiJson.encodeToString(SavedComposer.serializer(), saved))
@@ -339,7 +324,6 @@ internal class ChatComposerController(
                 return@withLock null
             }
             draftReady.await()
-            draftJob?.cancelAndJoin()
             if (share.text.isNotBlank() && share.id !in importedShareTexts) {
                 val appended = drafts?.appendSharedText(sessionId, share.id, composerDraft.value.text, share.text)
                     ?: appendSharedText(composerDraft.value.text, share.text)

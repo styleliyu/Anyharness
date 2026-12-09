@@ -208,18 +208,23 @@ internal class ChatQueueController(
     fun scheduleCooldownResume(delayMs: Long, prompt: String = "继续"): Boolean {
         if (delayMs < 60_000L) return false
         if (capability.configOpPending.value || capability.configurationBlocked(capability.currentDetail())) return false
+        if (!sendInFlight.compareAndSet(expect = false, update = true)) return false
         val cleanPrompt = prompt.trim().ifEmpty { "继续" }
         val targetAt = now() + delayMs
         scope.launch {
-            performSend(
-                text = cleanPrompt,
-                localId = localIdGenerator(),
-                createdAt = now(),
-                deliveryMode = "queue",
-                attachments = null,
-                scheduledAt = targetAt,
-                isRetry = false,
-            )
+            try {
+                performSend(
+                    text = cleanPrompt,
+                    localId = localIdGenerator(),
+                    createdAt = now(),
+                    deliveryMode = "queue",
+                    attachments = null,
+                    scheduledAt = targetAt,
+                    isRetry = false,
+                )
+            } finally {
+                sendInFlight.value = false
+            }
         }
         return true
     }
@@ -249,8 +254,12 @@ internal class ChatQueueController(
             emitEvent(ChatEvent.Notice(ChatNotice.ScheduleAttachmentConflict))
             return
         }
+        if (!sendInFlight.compareAndSet(expect = false, update = true)) return
         val attachmentMetadata = composer.attachments.consume()
-        if (text.isEmpty() && attachmentMetadata == null) return
+        if (text.isEmpty() && attachmentMetadata == null) {
+            sendInFlight.value = false
+            return
+        }
         val deliveryMode = if (steer && scheduledAt == null) "steer" else "queue"
 
         composer.replaceComposerTextRaw("")
@@ -258,7 +267,6 @@ internal class ChatQueueController(
         composer.shareDraft()
         composer.setPendingSchedule(null)
         composer.cancelDraftJob()
-        sendInFlight.value = true
         scope.launch {
             try {
                 runCatching { composer.persistComposerDraft() }
@@ -298,7 +306,7 @@ internal class ChatQueueController(
         concreteApi: HapiApi,
         steer: Boolean,
     ) {
-        sendInFlight.value = true
+        if (!sendInFlight.compareAndSet(expect = false, update = true)) return
         uiScope.launch {
             var valid = false
             try {
@@ -329,22 +337,26 @@ internal class ChatQueueController(
     }
 
     fun retryFailedMessage(localId: String) {
-        if (sendInFlight.value) return
+        if (!sendInFlight.compareAndSet(expect = false, update = true)) return
         scope.launch {
-            val store = awaitWindowStore()
-            val row = store.state.value.messages
-                .firstOrNull { it.localId == localId && it.status == MessageStatus.Failed }
-                ?: return@launch
-            val payload = sendPayloadOf(row) ?: return@launch
-            performSend(
-                text = payload.text,
-                localId = localId,
-                createdAt = row.createdAt,
-                deliveryMode = "queue",
-                attachments = payload.attachments,
-                scheduledAt = row.wire.scheduledAt,
-                isRetry = true,
-            )
+            try {
+                val store = awaitWindowStore()
+                val row = store.state.value.messages
+                    .firstOrNull { it.localId == localId && it.status == MessageStatus.Failed }
+                    ?: return@launch
+                val payload = sendPayloadOf(row) ?: return@launch
+                performSend(
+                    text = payload.text,
+                    localId = localId,
+                    createdAt = row.createdAt,
+                    deliveryMode = "queue",
+                    attachments = payload.attachments,
+                    scheduledAt = row.wire.scheduledAt,
+                    isRetry = true,
+                )
+            } finally {
+                sendInFlight.value = false
+            }
         }
     }
 
@@ -361,16 +373,53 @@ internal class ChatQueueController(
         return SendPayload(text, attachments)
     }
 
-    /** Optimistic localIds sent while session was idle; rendered directly in main transcript to prevent vanish flicker (B06). */
-    private val idleOptimisticLocalIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    /**
+     * Bounded TTL registry of localIds sent while idle so both the optimistic row and the
+     * subsequent server-echoed queued row stay rendered in the main transcript until consumed (F2).
+     */
+    private val idleOptimisticLocalIds = LinkedHashMap<String, Long>()
+
+    private fun recordIdleOptimistic(localId: String) {
+        val currentMs = now()
+        synchronized(idleOptimisticLocalIds) {
+            val iter = idleOptimisticLocalIds.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (currentMs - entry.value > IDLE_OPTIMISTIC_TTL_MS) iter.remove()
+            }
+            idleOptimisticLocalIds[localId] = currentMs
+            while (idleOptimisticLocalIds.size > MAX_IDLE_OPTIMISTIC_IDS) {
+                val oldestKey = idleOptimisticLocalIds.keys.firstOrNull() ?: break
+                idleOptimisticLocalIds.remove(oldestKey)
+            }
+        }
+    }
+
+    private fun removeIdleOptimistic(localId: String) {
+        synchronized(idleOptimisticLocalIds) {
+            idleOptimisticLocalIds.remove(localId)
+        }
+    }
 
     fun isSendInFlight(): Boolean = sendInFlight.value
 
     fun shouldRenderInMainStream(row: WindowMessage): Boolean {
-        if (!row.isOptimistic || row.wire.scheduledAt != null) return false
+        if (row.wire.scheduledAt != null) return false
         val localId = row.localId ?: return false
-        if (row.status != MessageStatus.Sending && row.status != MessageStatus.Sent) return false
-        return localId in idleOptimisticLocalIds
+        if (row.status == MessageStatus.Failed) return false
+        if (row.status != null && row.status != MessageStatus.Sending && row.status != MessageStatus.Sent) {
+            return false
+        }
+        val currentMs = now()
+        return synchronized(idleOptimisticLocalIds) {
+            val recordedAt = idleOptimisticLocalIds[localId] ?: return@synchronized false
+            if (currentMs - recordedAt > IDLE_OPTIMISTIC_TTL_MS) {
+                idleOptimisticLocalIds.remove(localId)
+                false
+            } else {
+                true
+            }
+        }
     }
 
     private suspend fun performSend(
@@ -388,9 +437,9 @@ internal class ChatQueueController(
         // Snapshot thinking state BEFORE POST so SSE turn-start never causes a Sent -> Queued regression (B05/B06).
         val wasThinkingBeforeSend = isSessionThinking()
         if (!wasThinkingBeforeSend && scheduledAt == null) {
-            idleOptimisticLocalIds.add(localId)
+            recordIdleOptimistic(localId)
         } else {
-            idleOptimisticLocalIds.remove(localId)
+            removeIdleOptimistic(localId)
         }
         sendInFlight.value = true
         try {
@@ -449,27 +498,27 @@ internal class ChatQueueController(
                 val mismatch = error.parseBridgeMismatch()
                 when {
                     agyOffline != null -> {
-                        idleOptimisticLocalIds.remove(localId)
+                        removeIdleOptimistic(localId)
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
                         _agyBridgeOffline.value = agyOffline
                     }
                     mismatch != null -> {
-                        idleOptimisticLocalIds.remove(localId)
+                        removeIdleOptimistic(localId)
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
                         _bridgeMismatch.value = mismatch
                         emitEvent(ChatEvent.Notice(ChatNotice.BridgeUiMismatch(mismatch.message)))
                     }
                     error is ApiError && error.code == "control_unsettled" -> {
-                        idleOptimisticLocalIds.remove(localId)
+                        removeIdleOptimistic(localId)
                         store.removeMessage(localId)
                         composer.restoreUnsettledInput(text, attachments)
                         emitEvent(ChatEvent.Notice(ChatNotice.AbortFailed("Queue control is not yet confirmed; input retained.")))
                     }
                     error.isSessionInactive() -> resumeAndRetry(store, request, localId)
                     else -> {
-                        idleOptimisticLocalIds.remove(localId)
+                        removeIdleOptimistic(localId)
                         store.updateStatus(localId, MessageStatus.Failed)
                         emitEvent(ChatEvent.Notice(ChatNotice.SendFailed(error.userReadableSendError())))
                     }
@@ -519,7 +568,7 @@ internal class ChatQueueController(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
-            idleOptimisticLocalIds.remove(localId)
+            removeIdleOptimistic(localId)
             targetStore.updateStatus(localId, MessageStatus.Failed)
             emitEvent(ChatEvent.Notice(ChatNotice.SendFailed(error.userReadableSendError())))
         }
@@ -583,6 +632,8 @@ internal class ChatQueueController(
                         emitEvent(ChatEvent.Notice(ChatNotice.CancelQueuedFailed("Delivery is still being resolved")))
                     }
                 }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
             } catch (error: Exception) {
                 emitEvent(ChatEvent.Notice(ChatNotice.CancelQueuedFailed(error.message)))
             } finally {
@@ -743,6 +794,9 @@ internal class ChatQueueController(
                 isConversationMismatch = isConvMismatch,
             )
         }
+
+        const val IDLE_OPTIMISTIC_TTL_MS: Long = 5 * 60 * 1000L
+        const val MAX_IDLE_OPTIMISTIC_IDS: Int = 64
 
         fun Exception.parseAgyBridgeOffline(fallbackMachineId: String? = null): AgyBridgeOfflineState? {
             val apiError = this as? ApiError ?: return null

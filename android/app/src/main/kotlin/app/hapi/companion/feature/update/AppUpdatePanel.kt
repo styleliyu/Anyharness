@@ -285,6 +285,23 @@ private suspend fun download(
     }
 }
 
+private fun cleanupInstalledApkIfConfirmed(
+    context: Context,
+    preferences: SharedPreferences,
+    current: PackageInfo,
+    currentSha: String?,
+) {
+    val expectedCode = preferences.getLong("expectedVersion", 0L)
+    if (expectedCode == 0L) return
+    val expectedSha = preferences.getString("expectedSha256", null)
+    val shaMatched = !expectedSha.isNullOrBlank() && currentSha.equals(expectedSha, ignoreCase = true)
+    val confirmed = code(current) > expectedCode ||
+        (code(current) == expectedCode && (expectedSha.isNullOrBlank() || shaMatched))
+    if (confirmed) {
+        runCatching { File(File(context.cacheDir, "updates"), "android.apk").delete() }
+    }
+}
+
 /**
  * Self-contained companion APK OTA panel (v0.14.0 · FR-3.2 / RL-5).
  * No task API/JWT dependency: works before pairing, prefers active LAN endpoint
@@ -330,6 +347,7 @@ fun AppUpdatePanel(
         val current = installed(context)
         localSha = runCatching { installedApkSha256(context, preferences, current) }.getOrNull()
         status = installationStatus(localSha)
+        cleanupInstalledApkIfConfirmed(context, preferences, current, localSha)
     }
 
     val installer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -337,6 +355,7 @@ fun AppUpdatePanel(
             val current = installed(context)
             localSha = runCatching { installedApkSha256(context, preferences, current) }.getOrNull()
             status = installationStatus(localSha)
+            cleanupInstalledApkIfConfirmed(context, preferences, current, localSha)
         }
     }
 
@@ -512,8 +531,10 @@ fun AppUpdatePanel(
                             status = if (viaLan) "正在经局域网高速下载并校验安装包…" else "正在下载并校验安装包…"
                             downloaded = withContext(Dispatchers.IO) {
                                 download(context, originUrl, candidate) { dl, total ->
-                                    downloadedBytes = dl
-                                    totalBytes = total
+                                    scope.launch(Dispatchers.Main) {
+                                        downloadedBytes = dl
+                                        totalBytes = total
+                                    }
                                 }
                             }
                             status = "下载、SHA-256 指纹与签名核对完成，尚未安装"

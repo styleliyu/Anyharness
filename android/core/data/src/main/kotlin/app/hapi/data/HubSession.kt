@@ -128,6 +128,11 @@ class HubSession internal constructor(
      */
     suspend fun ensureFreshToken(): String? = authenticator.ensureFreshToken()
 
+    /** Safely evicts the OkHttp disk image cache without corrupting its open journal. */
+    fun evictImageCache() {
+        runCatching { imageCache?.evictAll() }
+    }
+
     /** Cancels in-flight calls and releases pooled resources. */
     override fun close() {
         baseClient.dispatcher.cancelAll()

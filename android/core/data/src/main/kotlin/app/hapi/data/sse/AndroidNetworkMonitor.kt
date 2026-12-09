@@ -9,16 +9,23 @@ import java.io.Closeable
 
 /** One monitor per active hub; no internet-validation or metering gate. */
 class AndroidNetworkMonitor(context: Context, private val onRoute: (NetworkRoute) -> Unit) : Closeable {
-    private val manager = context.getSystemService(ConnectivityManager::class.java)
-    private var current: Network? = manager.activeNetwork
+    private val manager: ConnectivityManager? = runCatching {
+        context.getSystemService(ConnectivityManager::class.java)
+    }.getOrNull()
+    @Volatile private var current: Network? = null
+    @Volatile private var registered = false
 
     private fun isWifiNetwork(network: Network?): Boolean {
-        val caps = network?.let { runCatching { manager.getNetworkCapabilities(it) }.getOrNull() }
+        val cm = manager ?: return false
+        val caps = network?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
         return caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
     }
 
-    private fun publish(network: Network?, properties: LinkProperties? = network?.let(manager::getLinkProperties)) {
+    private fun publish(
+        network: Network?,
+        properties: LinkProperties? = network?.let { n -> manager?.let { cm -> runCatching { cm.getLinkProperties(n) }.getOrNull() } },
+    ) {
         onRoute(NetworkRoute(
             networkId = network?.networkHandle,
             interfaceName = properties?.interfaceName,
@@ -31,9 +38,6 @@ class AndroidNetworkMonitor(context: Context, private val onRoute: (NetworkRoute
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             current = network
-            // API 26+ delivers link properties immediately after availability.
-            // Wait for that snapshot: querying here can race, publishing a
-            // partial route and reconnecting twice for a single network change.
         }
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
@@ -48,10 +52,20 @@ class AndroidNetworkMonitor(context: Context, private val onRoute: (NetworkRoute
         }
     }
 
-    init {
-        publish(current)
-        manager.registerDefaultNetworkCallback(callback)
+    fun start() {
+        val cm = manager ?: return
+        if (registered) return
+        current = runCatching { cm.activeNetwork }.getOrNull()
+        runCatching { publish(current) }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            registered = true
+        }
     }
 
-    override fun close() = manager.unregisterNetworkCallback(callback)
+    override fun close() {
+        if (!registered) return
+        registered = false
+        runCatching { manager?.unregisterNetworkCallback(callback) }
+    }
 }

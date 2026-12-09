@@ -48,7 +48,14 @@ class DataStoreChatDrafts(
     }
 
     override suspend fun clear(sessionId: String) {
-        dataStore.edit { prefs -> prefs.remove(key(sessionId)) }
+        dataStore.edit { prefs ->
+            prefs.remove(key(sessionId))
+            prefs.remove(key("$sessionId:composer"))
+            prefs.remove(key("$sessionId:task-control"))
+            prefs.remove(key("$sessionId:queue-control"))
+        }
+        val liveKey = "$hubKey:$sessionId"
+        liveDrafts.remove(liveKey)?.value = null
     }
 
     override suspend fun move(fromSessionId: String, toSessionId: String) {

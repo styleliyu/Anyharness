@@ -1,10 +1,12 @@
 package app.hapi.companion.feature.chat.attachments
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -21,34 +23,67 @@ sealed interface PreviewImage {
     data object Unavailable : PreviewImage
 }
 
+private val decodedBitmapCache = object : LruCache<String, ImageBitmap>(24) {}
+
+private fun cacheKeyForBytes(bytes: ByteArray, maxDimension: Int): String {
+    val head = if (bytes.size >= 16) bytes.copyOfRange(0, 16).contentHashCode() else bytes.contentHashCode()
+    val tail = if (bytes.size >= 16) bytes.copyOfRange(bytes.size - 16, bytes.size).contentHashCode() else 0
+    return "b:${bytes.size}:$head:$tail:$maxDimension"
+}
+
+private fun cacheKeyForUrl(previewUrl: String, maxDimension: Int): String =
+    "u:${previewUrl.length}:${previewUrl.hashCode()}:$maxDimension"
+
 /**
  * Decode an `AttachmentMetadata.previewUrl` data URL into a bubble thumbnail.
- *
- * Android-authored previews are ≤ 512 px JPEGs, but web-authored ones embed
- * the full original (up to 5 MB), so the decode downsamples to [maxDimension]
- * and runs off the main thread.
+ * Offloaded to [Dispatchers.Default] with an in-memory [LruCache].
  */
 @Composable
 fun rememberPreviewImage(previewUrl: String?, maxDimension: Int = 512): State<PreviewImage> =
-    produceState<PreviewImage>(initialValue = PreviewImage.Loading, previewUrl) {
+    produceState<PreviewImage>(initialValue = PreviewImage.Loading, previewUrl, maxDimension) {
         if (previewUrl == null) {
             value = PreviewImage.Unavailable
+            return@produceState
+        }
+        val key = cacheKeyForUrl(previewUrl, maxDimension)
+        decodedBitmapCache.get(key)?.let { cached ->
+            value = PreviewImage.Ready(cached)
             return@produceState
         }
         value = withContext(Dispatchers.Default) {
             val bytes = AttachmentPolicy.bytesFromDataUrl(previewUrl)
             val bitmap = bytes?.let { decodeDownsampled(it, maxDimension) }
-            if (bitmap != null) PreviewImage.Ready(bitmap) else PreviewImage.Unavailable
+            if (bitmap != null) {
+                decodedBitmapCache.put(key, bitmap)
+                PreviewImage.Ready(bitmap)
+            } else {
+                PreviewImage.Unavailable
+            }
         }
     }
 
 /**
- * Synchronous decode for composer chip thumbs — [ComposerAttachmentUi.previewBytes]
- * are preparer-made ≤ 512 px JPEGs, cheap enough to decode inline.
+ * Off-main-thread decode for composer chip thumbs with [LruCache] reuse.
  */
 @Composable
-fun rememberChipThumbnail(previewBytes: ByteArray?): ImageBitmap? = remember(previewBytes) {
-    previewBytes?.let { decodeDownsampled(it, AttachmentPolicy.PREVIEW_MAX_DIMENSION) }
+fun rememberChipThumbnail(previewBytes: ByteArray?): ImageBitmap? {
+    val state by produceState<ImageBitmap?>(initialValue = null, previewBytes) {
+        if (previewBytes == null) {
+            value = null
+            return@produceState
+        }
+        val key = cacheKeyForBytes(previewBytes, AttachmentPolicy.PREVIEW_MAX_DIMENSION)
+        decodedBitmapCache.get(key)?.let { cached ->
+            value = cached
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            decodeDownsampled(previewBytes, AttachmentPolicy.PREVIEW_MAX_DIMENSION)?.also {
+                decodedBitmapCache.put(key, it)
+            }
+        }
+    }
+    return state
 }
 
 /**
@@ -64,19 +99,36 @@ fun rememberHighResPreviewImage(
     initialValue = PreviewImage.Loading,
     highResBytes,
     previewUrl,
+    maxDimension,
 ) {
     if (highResBytes == null && previewUrl == null) {
         value = PreviewImage.Unavailable
         return@produceState
     }
+    val key = when {
+        highResBytes != null -> cacheKeyForBytes(highResBytes, maxDimension)
+        previewUrl != null -> cacheKeyForUrl(previewUrl, maxDimension)
+        else -> null
+    }
+    if (key != null) {
+        decodedBitmapCache.get(key)?.let { cached ->
+            value = PreviewImage.Ready(cached)
+            return@produceState
+        }
+    }
     value = withContext(Dispatchers.Default) {
         val bytes = highResBytes ?: previewUrl?.let(AttachmentPolicy::bytesFromDataUrl)
         val bitmap = bytes?.let { decodeDownsampled(it, maxDimension) }
-        if (bitmap != null) PreviewImage.Ready(bitmap) else PreviewImage.Unavailable
+        if (bitmap != null) {
+            if (key != null) decodedBitmapCache.put(key, bitmap)
+            PreviewImage.Ready(bitmap)
+        } else {
+            PreviewImage.Unavailable
+        }
     }
 }
 
-private fun decodeDownsampled(bytes: ByteArray, maxDimension: Int): ImageBitmap? {
+internal fun decodeDownsampled(bytes: ByteArray, maxDimension: Int): ImageBitmap? {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -84,7 +136,19 @@ private fun decodeDownsampled(bytes: ByteArray, maxDimension: Int): ImageBitmap?
         val options = BitmapFactory.Options().apply {
             inSampleSize = AttachmentPolicy.sampleSizeFor(bounds.outWidth, bounds.outHeight, maxDimension)
         }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        val longest = maxOf(decoded.width, decoded.height)
+        val finalBitmap = if (maxDimension > 0 && longest > maxDimension) {
+            val scale = maxDimension.toFloat() / longest.toFloat()
+            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled !== decoded) decoded.recycle()
+            scaled
+        } else {
+            decoded
+        }
+        finalBitmap.asImageBitmap()
     } catch (_: Exception) {
         null
     } catch (_: OutOfMemoryError) {

@@ -134,6 +134,7 @@ class ChatViewModel(
 
     private var sseJob: Job? = null
     private var initJob: Job? = null
+    private var thinkingReconcileJob: Job? = null
     private var olderJob: Job? = null
     private var jumpJob: Job? = null
     private val mutableHistoryPaging = MutableStateFlow(ChatHistoryPagingState())
@@ -230,7 +231,9 @@ class ChatViewModel(
     val agyBridgeOffline: StateFlow<AgyBridgeOfflineState?> get() = queueController.agyBridgeOffline
     val config: StateFlow<SessionConfigUi> get() = capabilityController.config
 
-    // Pipeline memo state — touched only inside the single uiState map stage.
+    // Pipeline memo state — guarded by pipelineLock so construction-time warm initialState()
+    // and pipelineDispatcher never race on HashMap/previousGroups/markdownCache.
+    private val pipelineLock = Any()
     private val normalizeCache = HashMap<String, NormalizeCacheEntry>()
     private var previousGroups: List<ToolGroupBlock> = emptyList()
     internal val markdownCache = MarkdownRenderCache()
@@ -393,7 +396,7 @@ class ChatViewModel(
 
             sseJob = scope.launch {
                 sseEngine.events(subscriptionKey)
-                    .onSubscription { sseEngine.subscribe(subscriptionKey) }
+                    .onSubscription { sseEngine.subscribe(subscriptionKey, owner = this@ChatViewModel) }
                     .collect {
                         router.route(subscriptionKey, it)
                         if (it is app.hapi.data.sse.EngineEvent.Handshake &&
@@ -413,7 +416,9 @@ class ChatViewModel(
             }
 
             // Self-heal ghost queued rows whenever a turn finishes (thinking: true -> false) (B05).
-            launch(workerContext) {
+            // Kept outside initJob so markEntered()'s initJob?.join() never deadlocks (F1).
+            thinkingReconcileJob?.cancel()
+            thinkingReconcileJob = scope.launch(workerContext) {
                 var wasThinking = false
                 sessionStateFlow()
                     .map { it.thinking }
@@ -448,13 +453,15 @@ class ChatViewModel(
         historyObserver = null
         sseJob?.cancel()
         sseJob = null
+        thinkingReconcileJob?.cancel()
+        thinkingReconcileJob = null
         initJob?.cancel()
         cancelHistory()
         jumpJob?.cancel()
         jumpJob = null
         mutableJumpingLatest.value = false
         composerController.flushPendingDraft()
-        sseEngine.unsubscribe(subscriptionKey)
+        sseEngine.unsubscribe(subscriptionKey, owner = this)
         sessionStore.releaseDetail(sessionId)
     }
 
@@ -1011,17 +1018,17 @@ class ChatViewModel(
             basePath = detail?.metadata?.path ?: summary?.metadata?.path,
             blocks = emptyList(),
             permissionOverrides = emptyMap(),
-            hasMore = false,
+            hasMore = cachedWindow?.hasMore ?: false,
             isLoadingOlder = false,
-            isSyncingTail = true,
+            isSyncingTail = cachedWindow?.isSyncingTail ?: true,
             isInitialLoading = true,
             loadFailed = false,
-            warning = null,
-            tailRevision = 0,
+            warning = cachedWindow?.warning,
+            tailRevision = cachedWindow?.tailRevision ?: 0,
         )
     }
 
-    private fun buildUiState(inputs: PipelineInputs): ChatUiState {
+    private fun buildUiState(inputs: PipelineInputs): ChatUiState = synchronized(pipelineLock) {
         val window = inputs.window
         val visibleMessages = window.messages.filter {
             !it.isQueuedForInvocation || queueController.shouldRenderInMainStream(it)
@@ -1077,7 +1084,7 @@ class ChatViewModel(
             sessionModel = inputs.detail?.model,
             flavor = flavor,
         )
-        return ChatUiState(
+        ChatUiState(
             managedIdentity = inputs.detail?.metadata?.harnessTask,
             sessionId = sessionId,
             header = buildHeader(inputs),

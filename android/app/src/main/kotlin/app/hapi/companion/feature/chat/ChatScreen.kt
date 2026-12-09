@@ -169,8 +169,6 @@ internal fun ChatScreen(
     val historyPaging by viewModel.historyPaging.collectAsState()
     val jumpToken by viewModel.jumpToken.collectAsState()
     val jumpingLatest by viewModel.jumpingLatest.collectAsState()
-    val composerState by viewModel.composer.collectAsState()
-    val pendingSchedule by viewModel.pendingSchedule.collectAsState()
     val codexPlanActions by viewModel.codexPlanActions.collectAsState()
     val queuedRows by viewModel.queuedRows.collectAsState()
     val configState by viewModel.config.collectAsState()
@@ -190,6 +188,11 @@ internal fun ChatScreen(
     var projectFilePickerOpen by remember { mutableStateOf(false) }
     var inlineImagePreview by remember(viewModel.sessionId) {
         mutableStateOf<app.hapi.companion.feature.chat.attachments.InlineImagePreviewState?>(null)
+    }
+    val onOpenInlinePreview = remember(viewModel.sessionId) {
+        { preview: app.hapi.companion.feature.chat.attachments.InlineImagePreviewState ->
+            inlineImagePreview = preview
+        }
     }
     var showChangesTab by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
     // Intercept system back inside Changes/Diff or in-chat search so it returns to conversation first (B14).
@@ -259,7 +262,6 @@ internal fun ChatScreen(
     if (watchDialogOpen) activeHubGraph?.let { active ->
         TaskWatchDialog(active.hubUrl, viewModel.sessionId, task?.taskId) { watchDialogOpen = false }
     }
-    val quotes by viewModel.quotes.collectAsState()
 
     DisposableEffect(viewModel) {
         viewModel.setTranscriptVisible(true)
@@ -275,11 +277,8 @@ internal fun ChatScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val slashSuggestions by viewModel.slashSuggestions.collectAsState()
-    val mentionSuggestions by viewModel.mentionSuggestions.collectAsState()
 
     // --------------------------------------------------------- attachments --
-    val attachmentItems by viewModel.attachments.items.collectAsState()
     val preparer = remember { AttachmentPreparer(context) }
 
     /** Read + policy-apply one pick, then hand it to the upload tray. */
@@ -615,77 +614,61 @@ internal fun ChatScreen(
                     }
                     app.hapi.companion.feature.chat.composer.QuoteDraftBar(viewModel)
                     CompositionLocalProvider(
-                        app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview provides { inlineImagePreview = it },
+                        app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview provides onOpenInlinePreview,
                     ) {
-                        ChatComposer(
-                        supportsSteer = configState.supportsSteer,
-                        referencesPresent = quotes.isNotEmpty(),
-                        state = composerState,
-                        onTextChange = viewModel::onComposerChange,
-                        onSend = { viewModel.sendMessage() },
-                        onSendSteer = { viewModel.sendMessage(steer = true) },
-                        onAbort = viewModel::abortSession,
-                        attachments = attachmentItems,
-                        onAttachmentRetry = viewModel.attachments::retry,
-                        onAttachmentRemove = viewModel.attachments::remove,
-                        slashSuggestions = slashSuggestions,
-                        onSlashCommandSelected = viewModel::selectSlashCommand,
-                        mentionSuggestions = mentionSuggestions,
-                        onMentionSelected = viewModel::selectMentionSuggestion,
-                        pendingSchedule = pendingSchedule,
-                        onScheduleSelected = viewModel::setPendingSchedule,
-                        onClearSchedule = { viewModel.setPendingSchedule(null) },
-                        modelPillLabel = modelPillLabel,
-                        onOpenModelPicker = if (modelPillLabel != null) {
-                            { configSheetSection = ConfigSheetSection.MODEL }
-                        } else {
-                            null
-                        },
-                        permissionPillLabel = permissionPillLabel,
-                        permissionPillTone = activePermissionMode?.tone,
-                        onOpenPermissionPicker = if (permissionPillLabel != null) {
-                            { configSheetSection = ConfigSheetSection.PERMISSION }
-                        } else {
-                            null
-                        },
-                        onPickPhotos = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                            )
-                        },
-                        onTakePhoto = onTakePhoto,
-                        onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
-                        onInsertMention = if (effectiveHub != null) {
-                            { projectFilePickerOpen = true }
-                        } else {
-                            {
-                                val current = composerState.text
-                                val prefix = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
-                                val next = "$current$prefix@"
-                                viewModel.onComposerChange(next, next.length, next.length)
-                            }
-                        },
-                        onOpenCooldownResume = { cooldownDialogOpen = true },
-                        quickPrompts = quickPrompts,
-                        onSendQuickPrompt = { phrase ->
-                            viewModel.setComposerText(phrase)
-                            viewModel.sendMessage()
-                        },
-                    )
+                        ChatComposerHost(
+                            viewModel = viewModel,
+                            supportsSteer = configState.supportsSteer,
+                            modelPillLabel = modelPillLabel,
+                            onOpenModelPicker = if (modelPillLabel != null) {
+                                { configSheetSection = ConfigSheetSection.MODEL }
+                            } else {
+                                null
+                            },
+                            permissionPillLabel = permissionPillLabel,
+                            permissionPillTone = activePermissionMode?.tone,
+                            onOpenPermissionPicker = if (permissionPillLabel != null) {
+                                { configSheetSection = ConfigSheetSection.PERMISSION }
+                            } else {
+                                null
+                            },
+                            onPickPhotos = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                                )
+                            },
+                            onTakePhoto = onTakePhoto,
+                            onPickFiles = { documentPickerLauncher.launch(arrayOf("*/*")) },
+                            onInsertMention = if (effectiveHub != null) {
+                                { projectFilePickerOpen = true }
+                            } else {
+                                {
+                                    val current = viewModel.composer.value.text
+                                    val prefix = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
+                                    val next = "$current$prefix@"
+                                    viewModel.onComposerChange(next, next.length, next.length)
+                                }
+                            },
+                            onOpenCooldownResume = { cooldownDialogOpen = true },
+                            quickPrompts = quickPrompts,
+                        )
                     }
                 }
             }
         },
     ) { padding ->
-        CompositionLocalProvider(
-            app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage provides activeHubGraph?.let {
+        val questionDraftStorage = remember(activeHubGraph, viewModel.sessionId) {
+            activeHubGraph?.let {
                 app.hapi.companion.feature.chat.composer.QuestionDraftStorage(it.chatDrafts, viewModel.sessionId)
-            },
+            }
+        }
+        CompositionLocalProvider(
+            app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage provides questionDraftStorage,
             LocalMarkdownRenderCache provides viewModel.markdownCache,
             LocalChatMedia provides media,
             LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
             LocalChatInteractions provides interactions,
-            app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview provides { inlineImagePreview = it },
+            app.hapi.companion.feature.chat.attachments.LocalInlineImagePreview provides onOpenInlinePreview,
         ) {
             Column(
                 modifier = Modifier
@@ -773,7 +756,7 @@ internal fun ChatScreen(
                             blocks = state.blocks,
                             basePath = state.basePath,
                             onFillComposer = { text ->
-                                val current = composerState.text
+                                val current = viewModel.composer.value.text
                                 val merged = if (current.isBlank()) text else "$current\n\n$text"
                                 viewModel.setComposerText(merged)
                                 showChangesTab = false
@@ -996,13 +979,76 @@ internal fun ChatScreen(
             onDismiss = { projectFilePickerOpen = false },
             onSelectFile = { relativePath ->
                 projectFilePickerOpen = false
-                val current = composerState.text
+                val current = viewModel.composer.value.text
                 val prefix = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
                 val next = "$current$prefix@$relativePath "
                 viewModel.onComposerChange(next, next.length, next.length)
             },
         )
     }
+}
+
+/**
+ * Isolated composer host so per-keystroke [ChatViewModel.composer] updates only recompose
+ * the input bar and never invalidate [ChatScreen] or [ChatTranscript] (Stage 2A).
+ */
+@Composable
+private fun ChatComposerHost(
+    viewModel: ChatViewModel,
+    supportsSteer: Boolean,
+    modelPillLabel: String?,
+    onOpenModelPicker: (() -> Unit)?,
+    permissionPillLabel: String?,
+    permissionPillTone: app.hapi.protocol.catalog.PermissionModeTone?,
+    onOpenPermissionPicker: (() -> Unit)?,
+    onPickPhotos: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onPickFiles: () -> Unit,
+    onInsertMention: () -> Unit,
+    onOpenCooldownResume: () -> Unit,
+    quickPrompts: List<String>,
+) {
+    val composerState by viewModel.composer.collectAsState()
+    val pendingSchedule by viewModel.pendingSchedule.collectAsState()
+    val quotes by viewModel.quotes.collectAsState()
+    val slashSuggestions by viewModel.slashSuggestions.collectAsState()
+    val mentionSuggestions by viewModel.mentionSuggestions.collectAsState()
+    val attachmentItems by viewModel.attachments.items.collectAsState()
+
+    ChatComposer(
+        supportsSteer = supportsSteer,
+        referencesPresent = quotes.isNotEmpty(),
+        state = composerState,
+        onTextChange = viewModel::onComposerChange,
+        onSend = { viewModel.sendMessage() },
+        onSendSteer = { viewModel.sendMessage(steer = true) },
+        onAbort = viewModel::abortSession,
+        attachments = attachmentItems,
+        onAttachmentRetry = viewModel.attachments::retry,
+        onAttachmentRemove = viewModel.attachments::remove,
+        slashSuggestions = slashSuggestions,
+        onSlashCommandSelected = viewModel::selectSlashCommand,
+        mentionSuggestions = mentionSuggestions,
+        onMentionSelected = viewModel::selectMentionSuggestion,
+        pendingSchedule = pendingSchedule,
+        onScheduleSelected = viewModel::setPendingSchedule,
+        onClearSchedule = { viewModel.setPendingSchedule(null) },
+        modelPillLabel = modelPillLabel,
+        onOpenModelPicker = onOpenModelPicker,
+        permissionPillLabel = permissionPillLabel,
+        permissionPillTone = permissionPillTone,
+        onOpenPermissionPicker = onOpenPermissionPicker,
+        onPickPhotos = onPickPhotos,
+        onTakePhoto = onTakePhoto,
+        onPickFiles = onPickFiles,
+        onInsertMention = onInsertMention,
+        onOpenCooldownResume = onOpenCooldownResume,
+        quickPrompts = quickPrompts,
+        onSendQuickPrompt = { phrase ->
+            viewModel.setComposerText(phrase)
+            viewModel.sendMessage()
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -131,6 +131,7 @@ class HubGraph(
 
     init {
         configureReadState()
+        networkMonitor.start()
         endpointRouter.startLanUpgradeLoop(scope = scope, isWifiProvider = { lastRouteIsWifi })
     }
 
@@ -205,6 +206,7 @@ class HubGraph(
     }
 
     fun setLifecycleForeground(foreground: Boolean) {
+        endpointRouter.setForeground(foreground)
         sseEngine.setLifecycleForeground(foreground)
         visibilityReporter.setForeground(foreground)
         lastSeenStore.setForeground(foreground)

@@ -91,6 +91,7 @@ internal fun SessionDiffPanel(
     val loadingDiffs = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
     val diffErrors = remember(sessionId) { mutableStateMapOf<String, String>() }
     val forceNextDiff = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
+    val diffLoadSemaphore = remember(sessionId) { kotlinx.coroutines.sync.Semaphore(4) }
 
     val allUncommittedFiles = remember(status) {
         status?.let { it.unstagedFiles + it.stagedFiles }.orEmpty()
@@ -112,19 +113,24 @@ internal fun SessionDiffPanel(
         val force = forceNextDiff.remove(key) == true
         scope.launch {
             try {
-                val (parsed, err) = fetchSessionFileDiff(
-                    gateway = filesGateway,
-                    hubUrl = hub.hubUrl,
-                    sessionId = sessionId,
-                    path = file.fullPath,
-                    staged = file.isStaged,
-                    cacheContext = context,
-                    forceRefresh = force,
-                )
-                if (err != null) {
-                    diffErrors[key] = err
-                } else {
-                    loadedDiffs[key] = parsed.orEmpty()
+                diffLoadSemaphore.acquire()
+                try {
+                    val (parsed, err) = fetchSessionFileDiff(
+                        gateway = filesGateway,
+                        hubUrl = hub.hubUrl,
+                        sessionId = sessionId,
+                        path = file.fullPath,
+                        staged = file.isStaged,
+                        cacheContext = context,
+                        forceRefresh = force,
+                    )
+                    if (err != null) {
+                        diffErrors[key] = err
+                    } else {
+                        loadedDiffs[key] = parsed.orEmpty()
+                    }
+                } finally {
+                    diffLoadSemaphore.release()
                 }
             } finally {
                 loadingDiffs.remove(key)
@@ -214,7 +220,7 @@ internal fun SessionDiffPanel(
 
         if (visibleFiles.isEmpty() && !loading) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -224,9 +230,7 @@ internal fun SessionDiffPanel(
                     Text("浏览全部工作区文件（支持 ≤10 MiB 预览与另存）")
                 }
             }
-            return
-        }
-
+        } else {
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
@@ -366,6 +370,7 @@ internal fun SessionDiffPanel(
                     }
                 }
             }
+        }
         }
 
         DiffReviewDraftBar(

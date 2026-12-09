@@ -478,7 +478,10 @@ internal fun UnifiedSettingsTab(
                     onClick = {
                         scope.launch {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                AppCacheInventory.clearAll(context)
+                                AppCacheInventory.clearAll(
+                                    context = context,
+                                    onEvictImageCache = { hubGraph?.session?.evictImageCache() },
+                                )
                             }
                             cacheSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                 AppCacheInventory.scan(context)
@@ -685,7 +688,7 @@ internal fun UnifiedSettingsTab(
                             onCheckedChange = { enabled ->
                                 prefs.setIslandEnabled(enabled)
                                 if (!enabled) {
-                                    TaskWatchService.stop(context)
+                                    TaskWatchService.releaseOverlay(context)
                                 }
                                 AppDiagnosticsLog.record("INFO", "Settings", "islandEnabled=$enabled")
                             },

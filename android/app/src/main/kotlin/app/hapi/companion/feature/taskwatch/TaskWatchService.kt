@@ -157,9 +157,8 @@ class TaskWatchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val startedAsForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
-        // Satisfy Android's startForegroundService() contract FIRST on every entry before ANY branch,
-        // even if this startId will immediately stop or reject — eliminates ForegroundServiceDidNotStartInTimeException (B01).
-        if (startedAsForeground || !isForegroundStarted) {
+        // Only promote immediately when started via startForegroundService(); never promote ACTION_STOP or release intents.
+        if (startedAsForeground) {
             if (!promoteToForegroundImmediate()) {
                 stopSafely(startId)
                 return START_NOT_STICKY
@@ -178,6 +177,19 @@ class TaskWatchService : Service() {
                 TaskWatchRuntime.mutableTarget.value = null
                 HarnessPrefs(this).clearTarget()
                 stopSafely(startId)
+                return START_NOT_STICKY
+            }
+            ACTION_RELEASE_OVERLAY -> {
+                HarnessPrefs(this).clearTarget()
+                TaskWatchRuntime.mutableTarget.value = null
+                overlayTargetFlow.value = null
+                capsule?.close()
+                capsule = null
+                if (!keepAliveRequested) {
+                    stopSafely(startId)
+                } else if (isForegroundStarted) {
+                    ensureForeground(null, current)
+                }
                 return START_NOT_STICKY
             }
             ACTION_RELEASE_KEEP_ALIVE -> {
@@ -422,7 +434,7 @@ class TaskWatchService : Service() {
                 }
             }
             launch {
-                engine.events(key).onSubscription { engine.subscribe(key) }.collect { event ->
+                engine.events(key).onSubscription { engine.subscribe(key, owner = this@TaskWatchService) }.collect { event ->
                     when (event) {
                         is EngineEvent.Handshake -> {
                             if (event.resume == EngineEvent.Resume.Gap || store.currentDetail(target.sessionId) == null) {
@@ -504,7 +516,7 @@ class TaskWatchService : Service() {
             }
         } finally {
             refreshJob?.cancel()
-            engine.unsubscribe(key)
+            engine.unsubscribe(key, owner = this@TaskWatchService)
             ownedCapsule?.close()
             if (capsule === ownedCapsule) capsule = null
         }
@@ -687,18 +699,30 @@ class TaskWatchService : Service() {
         private const val ACTION_SHOW = "app.hapi.companion.watch.SHOW"
         private const val ACTION_KEEP_ALIVE = "app.hapi.companion.watch.KEEP_ALIVE"
         private const val ACTION_RELEASE_KEEP_ALIVE = "app.hapi.companion.watch.RELEASE_KEEP_ALIVE"
+        internal const val ACTION_RELEASE_OVERLAY = "app.hapi.companion.watch.RELEASE_OVERLAY"
         private const val CHANNEL = "task_watch"
         private const val ID = 0x5741
 
-        fun ensureKeepAlive(context: Context, hubUrl: String) {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-            runCatching {
+        fun ensureKeepAlive(context: Context, hubUrl: String): Boolean {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+            return runCatching {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, TaskWatchService::class.java)
                         .setAction(ACTION_KEEP_ALIVE)
                         .putExtra(EXTRA_HUB, hubUrl)
                         .putExtra(EXTRA_FOREGROUND_START, true),
+                )
+            }.isSuccess
+        }
+
+        fun releaseOverlay(context: Context) {
+            HarnessPrefs(context).clearTarget()
+            TaskWatchRuntime.mutableTarget.value = null
+            if (!isRunning) return
+            runCatching {
+                context.startService(
+                    Intent(context, TaskWatchService::class.java).setAction(ACTION_RELEASE_OVERLAY),
                 )
             }
         }

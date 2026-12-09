@@ -320,12 +320,11 @@ class AppGraph(context: Context) {
                 )
             },
         ) {
-            var graceTimerJob: Job? = null
+            val graceTimerJob = java.util.concurrent.atomic.AtomicReference<Job?>(null)
             var hadHub = false
             var lastKeepAliveEdge: Pair<String, Boolean>? = null
             activeHubGraph.collectLatest { hub ->
-                graceTimerJob?.cancel()
-                graceTimerJob = null
+                graceTimerJob.getAndSet(null)?.cancel()
                 localAlertEngine.reset()
                 if (hub == null) {
                     keepAliveController.reset()
@@ -414,8 +413,7 @@ class AppGraph(context: Context) {
                             )
                             mutableKeepAliveDecision.value = decision
                             hub.setBackgroundKeepAlive(decision.shouldRunForegroundService)
-                            graceTimerJob?.cancel()
-                            graceTimerJob = null
+                            graceTimerJob.getAndSet(null)?.cancel()
                             val edge = hub.hubUrl to decision.shouldRunForegroundService
                             val edgeChanged = lastKeepAliveEdge != edge
                             if (decision.shouldRunForegroundService) {
@@ -423,8 +421,12 @@ class AppGraph(context: Context) {
                                     if (foreground || TaskWatchService.isRunning) {
                                         pendingKeepAliveHubUrl = null
                                         if (edgeChanged || !TaskWatchService.isRunning) {
-                                            lastKeepAliveEdge = edge
-                                            TaskWatchService.ensureKeepAlive(appContext, hub.hubUrl)
+                                            if (TaskWatchService.ensureKeepAlive(appContext, hub.hubUrl)) {
+                                                lastKeepAliveEdge = edge
+                                            } else {
+                                                pendingKeepAliveHubUrl = hub.hubUrl
+                                                lastKeepAliveEdge = null
+                                            }
                                         }
                                     } else {
                                         // Avoid blind background FGS launch on Android 12+/15; flush when returning foreground.
@@ -433,10 +435,11 @@ class AppGraph(context: Context) {
                                     }
                                 }
                                 decision.remainingGraceMs?.takeIf { it > 0L }?.let { waitMs ->
-                                    graceTimerJob = launch {
+                                    val nextTimer = launch {
                                         delay(waitMs)
                                         applyDecision(System.currentTimeMillis())
                                     }
+                                    graceTimerJob.getAndSet(nextTimer)?.cancel()
                                 }
                             } else if (overlayTarget == null) {
                                 pendingKeepAliveHubUrl = null
@@ -469,8 +472,8 @@ class AppGraph(context: Context) {
     /** Sequential by construction: only the [start] collector calls this. */
     private suspend fun swapActiveHub(activeHubUrl: String?) {
         val previous = mutableActiveHubGraph.value
-        previous?.close()
         previous?.lastSeenStore?.flushPersistence()
+        previous?.close()
         mutableActiveHubGraph.value = activeHubUrl?.let { hubUrl ->
             HubGraph(
                 hubUrl = hubUrl,

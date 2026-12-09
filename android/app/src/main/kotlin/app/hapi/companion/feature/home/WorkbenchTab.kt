@@ -194,11 +194,18 @@ internal fun WorkbenchTab(
             val req = row.pendingRequests.firstOrNull() ?: continue
             val key = "${row.id}:${req.id}"
             if (approvalPreviews.containsKey(key)) continue
-            val detail = hub.sessionStore.currentDetail(row.id)
+            val existingDetail = hub.sessionStore.currentDetail(row.id)
+            val detail = existingDetail
                 ?: runCatching { hub.sessionStore.loadSessionDetail(row.id) }.getOrNull()
-            val fullReq = detail?.agentState?.requests?.get(req.id)
-            if (fullReq != null) {
-                approvalPreviews[key] = formatCommandPreview(fullReq.tool, fullReq.arguments)
+            try {
+                val fullReq = detail?.agentState?.requests?.get(req.id)
+                if (fullReq != null) {
+                    approvalPreviews[key] = formatCommandPreview(fullReq.tool, fullReq.arguments)
+                }
+            } finally {
+                if (existingDetail == null && detail != null) {
+                    hub.sessionStore.releaseDetail(row.id)
+                }
             }
         }
     }

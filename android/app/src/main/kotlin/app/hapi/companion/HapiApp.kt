@@ -50,6 +50,7 @@ class HapiApp : Application(), Configuration.Provider {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             HarnessPrefsRuntime.syncFrom(this@HapiApp)
             NotificationChannels.ensureCreated(this@HapiApp)
+            app.hapi.companion.feature.settings.AppCacheInventory.pruneExpired(this@HapiApp)
         }
         var startedActivities = 0
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

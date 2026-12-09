@@ -89,6 +89,11 @@ class EndpointRouter(
     private val activeHttpUrl = AtomicReference(primaryHttpUrl)
     private val lastRouteChangeAtMs = AtomicLong(nowMs())
     private val lanUpgradeJob = AtomicReference<Job?>(null)
+    private val foreground = MutableStateFlow(true)
+
+    fun setForeground(isForeground: Boolean) {
+        foreground.value = isForeground
+    }
     private val mutableState = MutableStateFlow(
         EndpointRouteState(
             canonicalHubUrl = this.primaryUrl,
@@ -193,6 +198,11 @@ class EndpointRouter(
             if (candidateLan == null || candidateLanHttp == null) return@launch
             var missCount = 0
             while (isActive) {
+                if (!foreground.value) {
+                    missCount = 0
+                    foreground.first { it }
+                    continue
+                }
                 if (mutableState.value.channel != EndpointChannel.PUBLIC) {
                     missCount = 0
                     mutableState.first { it.channel == EndpointChannel.PUBLIC }
@@ -200,7 +210,7 @@ class EndpointRouter(
                 }
                 val waitMs = schedule[missCount.coerceAtMost(schedule.lastIndex)]
                 delay(waitMs)
-                if (mutableState.value.channel != EndpointChannel.PUBLIC) {
+                if (!foreground.value || mutableState.value.channel != EndpointChannel.PUBLIC) {
                     missCount = 0
                     continue
                 }

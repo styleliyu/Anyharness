@@ -55,9 +55,31 @@ object AppCacheInventory {
         return Summary(list)
     }
 
-    fun clearAll(context: Context) {
+    private val TTL_CATEGORIES: Set<String> = setOf(
+        "generated-media",
+        "attachments",
+        "updates",
+        "text-exports",
+    )
+
+    const val DEFAULT_TTL_MS: Long = 7L * 24 * 60 * 60 * 1000L
+    const val DEFAULT_CATEGORY_CAP_BYTES: Long = 128L * 1024 * 1024L
+
+    fun clearAll(
+        context: Context,
+        onEvictImageCache: (() -> Unit)? = null,
+    ) {
         FilePreviewCache.clear(context)
-        clearAll(context.applicationContext.cacheDir)
+        if (onEvictImageCache != null) {
+            runCatching { onEvictImageCache() }
+            CATEGORIES.forEach { spec ->
+                if (spec.dirName != "hub-images") {
+                    clearCategory(context.applicationContext.cacheDir, spec.dirName)
+                }
+            }
+        } else {
+            clearAll(context.applicationContext.cacheDir)
+        }
     }
 
     fun clearAll(cacheRoot: File) {
@@ -71,6 +93,45 @@ object AppCacheInventory {
         if (!dir.isDirectory) return
         runCatching {
             dir.listFiles()?.forEach { child -> child.deleteRecursively() }
+        }
+    }
+
+    fun pruneExpired(context: Context) {
+        pruneExpired(context.applicationContext.cacheDir)
+    }
+
+    fun pruneExpired(
+        cacheRoot: File,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = DEFAULT_TTL_MS,
+        maxCategoryBytes: Long = DEFAULT_CATEGORY_CAP_BYTES,
+    ) {
+        val cutoff = nowMs - maxAgeMs
+        TTL_CATEGORIES.forEach { dirName ->
+            val dir = File(cacheRoot, dirName)
+            if (!dir.isDirectory) return@forEach
+            runCatching {
+                val files = dir.walkTopDown().filter { it.isFile }.toMutableList()
+                val kept = mutableListOf<File>()
+                for (file in files) {
+                    if (file.lastModified() in 1L..cutoff) {
+                        file.delete()
+                    } else {
+                        kept += file
+                    }
+                }
+                var totalBytes = kept.sumOf { it.length() }
+                if (totalBytes > maxCategoryBytes) {
+                    kept.sortBy { it.lastModified() }
+                    for (file in kept) {
+                        if (totalBytes <= maxCategoryBytes) break
+                        val len = file.length()
+                        if (file.delete()) {
+                            totalBytes -= len
+                        }
+                    }
+                }
+            }
         }
     }
 }

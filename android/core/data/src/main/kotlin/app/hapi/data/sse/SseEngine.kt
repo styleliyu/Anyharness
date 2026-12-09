@@ -136,6 +136,8 @@ class SseEngine(
         var phase = ConnectionState.Phase.Idle
         var lastFailure: ConnectionFailure? = null
         var job: Job? = null
+        val owners = LinkedHashSet<Any>()
+        var lastIdleAtMs: Long = 0L
     }
 
     /** The per-key event stream. Stable across subscribe/unsubscribe cycles. */
@@ -191,11 +193,12 @@ class SseEngine(
     /** Seamlessly reconnects active SSE streams onto the updated preferred endpoint, preserving cursors. */
     fun switchEndpoint() = requestReconnectAll()
 
-    /** Starts the connection loop for [key]. No-op when already running. */
+    /** Starts the connection loop for [key] (idempotent per [owner], reference-counted across distinct owners). */
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun subscribe(key: SseSubscriptionKey) {
+    fun subscribe(key: SseSubscriptionKey, owner: Any = DEFAULT_OWNER) {
         val sub = subscription(key)
         synchronized(lock) {
+            sub.owners.add(owner)
             if (sub.job?.isActive == true) {
                 return
             }
@@ -210,16 +213,41 @@ class SseEngine(
         }
     }
 
-    /** Tears down [key]'s connection (the cursor is retained for resumes). */
-    fun unsubscribe(key: SseSubscriptionKey) {
+    /** Releases [owner] from [key]; tears down only when no active owners remain. */
+    fun unsubscribe(key: SseSubscriptionKey, owner: Any = DEFAULT_OWNER) {
         val job = synchronized(lock) {
             val sub = subscriptions[key.key] ?: return
-            sub.job.also {
-                it?.cancel()
-                publishState(sub, ConnectionState.Phase.Idle)
+            sub.owners.remove(owner)
+            if (sub.owners.isNotEmpty()) {
+                return
             }
+            sub.lastIdleAtMs = nowMs()
+            val activeJob = sub.job
+            sub.job = null
+            publishState(sub, ConnectionState.Phase.Idle)
+            pruneIdleSubscriptionsLocked()
+            activeJob
         }
         job?.cancel()
+    }
+
+    private fun pruneIdleSubscriptionsLocked() {
+        if (subscriptions.size <= MAX_IDLE_SUBSCRIPTIONS) return
+        val removable = subscriptions.entries
+            .filter { (k, sub) ->
+                k != SseSubscriptionKey.Global.key &&
+                    sub.owners.isEmpty() &&
+                    sub.job?.isActive != true &&
+                    sub.events.subscriptionCount.value == 0
+            }
+            .sortedBy { it.value.lastIdleAtMs }
+        var excess = subscriptions.size - MAX_IDLE_SUBSCRIPTIONS
+        for ((k, _) in removable) {
+            if (excess <= 0) break
+            subscriptions.remove(k)
+            cursors.remove(k)
+            excess -= 1
+        }
     }
 
     /**
@@ -533,4 +561,9 @@ class SseEngine(
 
     private fun resumeVerdict(resume: String?): EngineEvent.Resume =
         if (resume == "ok") EngineEvent.Resume.Ok else EngineEvent.Resume.Gap
+
+    private companion object {
+        const val MAX_IDLE_SUBSCRIPTIONS = 64
+        val DEFAULT_OWNER = Any()
+    }
 }
