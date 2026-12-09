@@ -54,7 +54,7 @@ export function parseHostArgs(args: string[]): ParsedHostArgs {
             .map((raw) => {
                 let expanded = raw
                 if (expanded === '~') expanded = homedir()
-                else if (expanded.startsWith('~/')) expanded = resolve(homedir(), expanded.slice(2))
+                else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) expanded = resolve(homedir(), expanded.slice(2))
                 return isAbsolute(expanded) ? expanded : resolve(expanded)
             })
             .filter((abs) => {
@@ -79,9 +79,12 @@ const ALLOWED_HOT_RELOAD_ENV_KEYS = new Set([
     'HAPI_AGY_ARGS',
     'HAPI_CODEX_PATH',
     'HAPI_CODEX_ARGS',
+    'HAPI_CODEX_APP_SERVER_BIN',
     'HAPI_DSH_PATH',
     'HAPI_DSH_ACP_COMMAND',
+    'HAPI_DSH_ACP_ARGS_JSON',
     'HAPI_DSH_ARGS',
+    'DSH_HOME',
     'ANYHARNESS_SCRATCH_DIR',
 ])
 
@@ -104,13 +107,16 @@ export const hostCommand: CommandDefinition = {
     run: async (context: CommandContext) => {
         // Crash isolation boundary (v0.11.0 RL-7/RL-8): log transient errors without
         // tearing down detached native Agent child processes or abruptly dropping Hub.
+        let isolatedErrorCount = 0
         const onUncaughtException = (error: Error) => {
-            logger.debug('[HOST] Isolated uncaughtException:', error)
-            console.error('[Host] Isolated uncaughtException:', error.message)
+            isolatedErrorCount += 1
+            logger.debug(`[HOST] Isolated uncaughtException (#${isolatedErrorCount}):`, error)
+            console.error(`[Host] Isolated uncaughtException (#${isolatedErrorCount}):`, error.message)
         }
         const onUnhandledRejection = (reason: unknown) => {
-            logger.debug('[HOST] Isolated unhandledRejection:', reason)
-            console.error('[Host] Isolated unhandledRejection:', reason instanceof Error ? reason.message : String(reason))
+            isolatedErrorCount += 1
+            logger.debug(`[HOST] Isolated unhandledRejection (#${isolatedErrorCount}):`, reason)
+            console.error(`[Host] Isolated unhandledRejection (#${isolatedErrorCount}):`, reason instanceof Error ? reason.message : String(reason))
         }
         process.on('uncaughtException', onUncaughtException)
         process.on('unhandledRejection', onUnhandledRejection)
@@ -126,6 +132,11 @@ export const hostCommand: CommandDefinition = {
             process.off('SIGTERM', shutdown)
             if (isWindows()) process.off('SIGBREAK', shutdown)
             console.log('\n[Host] Shutting down unified host...')
+            const forceExitTimer = setTimeout(() => {
+                console.error('[Host] Graceful shutdown timed out after 10s; forcing exit.')
+                process.exit(1)
+            }, 10_000)
+            forceExitTimer.unref?.()
             try {
                 await embeddedRunner?.stop('os-signal')
             } catch (err) {
@@ -136,6 +147,7 @@ export const hostCommand: CommandDefinition = {
             } catch (err) {
                 logger.debug('[HOST] Error stopping hub:', err)
             }
+            clearTimeout(forceExitTimer)
             process.exit(0)
         }
 

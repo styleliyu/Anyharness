@@ -211,55 +211,69 @@ export class AcpSdkBackend implements AgentBackend {
     private async bootstrapTransport(): Promise<void> {
         if (this.transport) return;
 
-        const transport = await AcpStdioTransport.create({
-            command: this.options.command,
-            args: this.options.args,
-            env: this.options.env,
-            cwd: this.options.spawnCwd
-        });
-
-        if (this.transport) {
-            await transport.close();
-            return;
-        }
-
-        this.transport = transport;
-
-        this.transport.onNotification((method, params) => {
-            this.handleNotification(method, params);
-        });
-
-        this.transport.onStderrError((error) => {
-            this.stderrErrorHandler?.(error);
-        });
-        this.unsubscribeTransportClose?.();
-        this.unsubscribeTransportClose = this.transport.onClose((error) => {
-            this.transportCloseHandler?.(error);
-        });
-
-        this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
-            return await this.handlePermissionRequest(params, requestId);
-        });
+        const teardownCurrentTransport = async () => {
+            this.unsubscribeTransportClose?.();
+            this.unsubscribeTransportClose = null;
+            const stale = this.transport;
+            this.transport = null;
+            if (stale) {
+                try { await stale.close(); } catch { /* ignore */ }
+            }
+        };
 
         const response = await withRetry(
-            () => this.transport!.sendRequest('initialize', {
-                protocolVersion: 1,
-                clientCapabilities: {
-                    fs: { readTextFile: false, writeTextFile: false },
-                    terminal: false,
-                    _meta: {
-                        // Cursor ACP exposes Composer's non-fast/fast choice as separate
-                        // `model` + `fast` config options only when the client advertises
-                        // this capability. Agents that do not know this metadata ignore it.
-                        parameterizedModelPicker: true,
-                        ...(this.options.childSessionUpdates ? { [OPENCODE_CHILD_SESSION_UPDATES]: true } : {})
-                    }
-                },
-                clientInfo: {
-                    name: 'hapi',
-                    version: packageJson.version
+            async () => {
+                if (this.transport && this.transport.isClosed()) {
+                    await teardownCurrentTransport();
                 }
-            }),
+                if (!this.transport) {
+                    const transport = await AcpStdioTransport.create({
+                        command: this.options.command,
+                        args: this.options.args,
+                        env: this.options.env,
+                        cwd: this.options.spawnCwd
+                    });
+
+                    if (this.transport) {
+                        await transport.close();
+                    } else {
+                        this.transport = transport;
+                        this.transport.onNotification((method, params) => {
+                            this.handleNotification(method, params);
+                        });
+                        this.transport.onStderrError((error) => {
+                            this.stderrErrorHandler?.(error);
+                        });
+                        this.unsubscribeTransportClose?.();
+                        this.unsubscribeTransportClose = this.transport.onClose((error) => {
+                            this.transportCloseHandler?.(error);
+                        });
+                        this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
+                            return await this.handlePermissionRequest(params, requestId);
+                        });
+                    }
+                }
+                try {
+                    return await this.transport!.sendRequest('initialize', {
+                        protocolVersion: 1,
+                        clientCapabilities: {
+                            fs: { readTextFile: false, writeTextFile: false },
+                            terminal: false,
+                            _meta: {
+                                parameterizedModelPicker: true,
+                                ...(this.options.childSessionUpdates ? { [OPENCODE_CHILD_SESSION_UPDATES]: true } : {})
+                            }
+                        },
+                        clientInfo: {
+                            name: 'hapi',
+                            version: packageJson.version
+                        }
+                    });
+                } catch (err) {
+                    await teardownCurrentTransport();
+                    throw err;
+                }
+            },
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
                 onRetry: (error, attempt, nextDelayMs) => {
@@ -269,6 +283,7 @@ export class AcpSdkBackend implements AgentBackend {
         );
 
         if (!isObject(response) || typeof response.protocolVersion !== 'number') {
+            await teardownCurrentTransport();
             throw new Error('Invalid initialize response from ACP agent');
         }
 

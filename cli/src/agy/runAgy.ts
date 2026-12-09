@@ -111,11 +111,15 @@ export async function runAgy(opts: {
         const syncSessionMode = () => {
             const sessionInstance = sessionWrapperRef.current;
             if (!sessionInstance) return;
-            sessionInstance.setPermissionMode(currentPermissionMode);
+            // Read permission mode from the session single source of truth so desktop-originated
+            // rollbacks/syncs are never overwritten by a stale closure variable (F3).
+            const authoritativePerm = sessionInstance.getPermissionMode();
+            currentPermissionMode = authoritativePerm;
+            sessionInstance.setPermissionMode(authoritativePerm);
             sessionInstance.setModel(sessionModel);
             sessionInstance.setEffort(sessionEffort);
             sessionInstance.pushKeepAlive();
-            logger.debug(`[agy] Synced session config: permissionMode=${currentPermissionMode}, model=${sessionModel ?? '(default)'}`);
+            logger.debug(`[agy] Synced session config: permissionMode=${authoritativePerm}, model=${sessionModel ?? '(default)'}`);
         };
 
         session.onCancelQueuedMessage((localId) => {
@@ -155,6 +159,7 @@ export async function runAgy(opts: {
                 }
                 if (config.permissionMode !== undefined) {
                     currentPermissionMode = config.permissionMode;
+                    sessionWrapperRef.current?.setPermissionMode(config.permissionMode);
                 }
                 if (config.executionMode !== undefined) {
                     if (config.executionMode === null) {
@@ -185,6 +190,8 @@ export async function runAgy(opts: {
                         ...(config.permissionMode !== undefined ? { permissionMode: currentPermissionMode } : {}),
                         ...(selection ? { model: sessionModel, effort: sessionEffort } : {}),
                     });
+                    // Re-sync local cache from session in case desktop rejected and rolled back permissionMode (F3).
+                    currentPermissionMode = sessionInstance.getPermissionMode();
                 }
                 return selection;
             },
@@ -213,7 +220,7 @@ export async function runAgy(opts: {
             const rawText = message.content.text ?? '';
             const attachments = message.content.attachments;
             const mode: AgyMode = {
-                permissionMode: currentPermissionMode,
+                permissionMode: sessionWrapperRef.current?.getPermissionMode() ?? currentPermissionMode,
                 model: sessionModel,
                 effort: sessionEffort,
                 executionMode: currentExecutionMode,

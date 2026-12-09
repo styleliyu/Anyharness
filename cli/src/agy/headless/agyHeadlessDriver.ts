@@ -795,6 +795,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 }
             } else {
                 // Unsolicited desktop-initiated turn streaming back to mobile (live preview only)
+                this.idleSleepMonitor?.touch();
                 const localId = `agy-cdp:desktop:${streamId}`;
                 this.activeDesktopPreviewLocalId = localId;
                 void this.session.client.sendAgySessionMessage(
@@ -813,6 +814,7 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         }
 
         if (event.type === 'turn_state') {
+            this.idleSleepMonitor?.touch();
             const turn = this.desktopTurnState;
             if (event.state === 'started') {
                 this.session.onThinkingChange(true);
@@ -1555,7 +1557,14 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
         if (this.session.startedBy === 'runner') {
             this.idleSleepMonitor = startIdleSleepMonitor({
                 logTag: 'agy-headless',
-                isBusy: () => Boolean(this.activeTurn || this.desktopTurnState || this.session.thinking || session.queue.size() > 0 || this.retryDelivery),
+                isBusy: () => Boolean(
+                    this.activeTurn ||
+                    this.desktopTurnState ||
+                    this.activeDesktopPreviewLocalId ||
+                    this.session.thinking ||
+                    session.queue.size() > 0 ||
+                    this.retryDelivery
+                ),
                 onIdleSleep: () => {
                     this.loopAbortController.abort();
                 },

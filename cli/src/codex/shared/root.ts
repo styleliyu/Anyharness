@@ -437,7 +437,14 @@ export class SharedCodexRoot {
         this.dequeuedInputs.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
         this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
+            let attempt = 0;
+            const maxAttempts = 20;
             while (!this.closed && !this.stopping) {
+                if (this.session.getMetadata()?.lifecycleState === 'archived') {
+                    logger.debug('[Codex shared] reconnect aborted: session archived');
+                    return;
+                }
+                attempt += 1;
                 try {
                     await initializeSharedClient(this.client);
                     if (this.stopping) return;
@@ -452,7 +459,13 @@ export class SharedCodexRoot {
                     return;
                 } catch (error) {
                     this.permissions.close();
-                    logger.debug('[Codex shared] reconnect', error); await new Promise(resolve => setTimeout(resolve, 1_000));
+                    if (attempt >= maxAttempts) {
+                        logger.debug(`[Codex shared] reconnect gave up after ${attempt} attempts`, error);
+                        return;
+                    }
+                    const backoffMs = Math.min(30_000, 1_000 * Math.pow(2, Math.min(attempt - 1, 5)));
+                    logger.debug(`[Codex shared] reconnect attempt ${attempt} failed, retrying in ${backoffMs}ms`, error);
+                    await new Promise(resolve => setTimeout(resolve, backoffMs));
                 }
             }
         } finally { this.reconnecting = false; this.publishSteering(); this.publishPlan(); }

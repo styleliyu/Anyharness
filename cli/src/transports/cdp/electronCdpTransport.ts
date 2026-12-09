@@ -749,10 +749,22 @@ export class ElectronCdpTransport {
         })
     }
 
+    private connectGeneration = 0
+
     /** Discover and connect to the verified loopback Electron page target. */
     async connect(timeoutMs = this.timeoutMs): Promise<DiscoverElectronTargetResult> {
+        const generation = ++this.connectGeneration
         this.manualDisconnect = false
         const discovery = await this.probe(timeoutMs)
+        if (generation !== this.connectGeneration || this.manualDisconnect) {
+            return {
+                ok: false,
+                host: this.host,
+                port: this.port,
+                errorCode: 'CDP_UNREACHABLE',
+                reason: 'CDP 连接已被新的连接或断开操作取消',
+            }
+        }
         if (!discovery.ok || !discovery.target?.webSocketDebuggerUrl) {
             return discovery
         }
@@ -760,6 +772,20 @@ export class ElectronCdpTransport {
         const client = this.clientFactory()
         if (client instanceof CdpClient) {
             await client.connect(discovery.target.webSocketDebuggerUrl, timeoutMs)
+        }
+        if (generation !== this.connectGeneration || this.manualDisconnect) {
+            try { await client.close() } catch { /* ignore */ }
+            return {
+                ok: false,
+                host: this.host,
+                port: this.port,
+                errorCode: 'CDP_UNREACHABLE',
+                reason: 'CDP 连接已完成但被并发断开取消',
+            }
+        }
+        const previousClient = this.client
+        if (previousClient && previousClient !== client) {
+            try { await previousClient.close() } catch { /* ignore */ }
         }
         this.bindClientLifecycle(client)
         this.client = client
@@ -804,11 +830,7 @@ export class ElectronCdpTransport {
                     lastDiscovery = discovery
                     if (discovery.ok && discovery.target) {
                         if (observerBinding) {
-                            try {
-                                await this.startStreamObserver(observerBinding)
-                            } catch {
-                                // Best-effort re-mount; caller can still interact on reconnect.
-                            }
+                            await this.startStreamObserver(observerBinding)
                         }
                         this.emit({
                             type: 'reconnected',
@@ -868,6 +890,7 @@ export class ElectronCdpTransport {
     }
 
     async disconnect(): Promise<void> {
+        this.connectGeneration += 1
         this.manualDisconnect = true
         this.activeObserverBindingName = null
         if (this.unsubscribeClose) {
@@ -876,7 +899,7 @@ export class ElectronCdpTransport {
         }
         await this.stopStreamObserver()
         if (this.client) {
-            this.client.close()
+            try { await this.client.close() } catch { /* ignore */ }
             this.client = null
         }
         this.connectedTarget = null
@@ -1490,7 +1513,10 @@ export class ElectronCdpTransport {
             const visible = nodes.filter(isVisible);
             if (visible.length !== 1) return { found: false };
             const el = visible[0];
-            const text = (el.innerText || el.textContent || '').replace(/\\u200B/g, '').replace(/\\r\\n/g, '\\n');
+            const rawVal = (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement || typeof el.value === 'string')
+                ? el.value
+                : (el.innerText || el.textContent || '');
+            const text = String(rawVal).replace(/\\u200B/g, '').replace(/\\r\\n/g, '\\n');
             return { found: true, text };
         })()`, { timeoutMs: 2_500 })
         if (!raw || typeof raw.text !== 'string') return null
@@ -1578,15 +1604,17 @@ export class ElectronCdpTransport {
 
     private async readAndClearComposerDraft(composerSelector: string | null): Promise<{ draft: string; cleared: boolean }> {
         if (!composerSelector) return { draft: '', cleared: true }
+        let draft = ''
         try {
             const rawText = await this.readVisibleComposerText(composerSelector)
-            if (rawText === null) return { draft: '', cleared: true }
+            if (rawText === null) return { draft: '', cleared: false }
             const trimmed = rawText.trim()
             if (!trimmed) return { draft: '', cleared: true }
+            draft = rawText.replace(/^\n+|\n+$/g, '')
             const cleared = await this.clearComposerViaKeys(composerSelector)
-            return { draft: rawText.replace(/^\n+|\n+$/g, ''), cleared }
+            return { draft, cleared }
         } catch {
-            return { draft: '', cleared: true }
+            return { draft, cleared: false }
         }
     }
 
@@ -1653,6 +1681,7 @@ export class ElectronCdpTransport {
             const probe = await client.evaluate<{
                 ok?: boolean
                 composerText?: string
+                composerFound?: boolean
                 hasAttachments?: boolean
                 thinking?: boolean
                 userMessageCount?: number
@@ -1665,11 +1694,17 @@ export class ElectronCdpTransport {
                     return rect.width > 0 && rect.height > 0;
                 };
                 let composerText = '';
+                let composerFound = false;
                 if (${JSON.stringify(composerSelector)}) {
                     try {
                         const vis = Array.from(document.querySelectorAll(${JSON.stringify(composerSelector)})).filter(isVisible);
                         if (vis.length === 1) {
-                            composerText = (vis[0].innerText || vis[0].textContent || '').replace(/\\u200B/g, '').trim();
+                            composerFound = true;
+                            const el = vis[0];
+                            const rawVal = (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement || typeof el.value === 'string')
+                                ? el.value
+                                : (el.innerText || el.textContent || '');
+                            composerText = String(rawVal).replace(/\\u200B/g, '').trim();
                         }
                     } catch { /* ignore */ }
                 }
@@ -1705,7 +1740,7 @@ export class ElectronCdpTransport {
                         }
                     } catch { /* ignore */ }
                 }
-                return { composerText, hasAttachments, thinking, userMessageCount };
+                return { composerText, composerFound, hasAttachments, thinking, userMessageCount };
             })()`, { timeoutMs: 2_500 })
 
             // Mock-client compatibility: if evaluate returns a generic { ok: true } without composerText, accept it.
@@ -1715,7 +1750,7 @@ export class ElectronCdpTransport {
             if (
                 probe?.thinking
                 || (typeof probe?.userMessageCount === 'number' && probe.userMessageCount > prevUserMessageCount)
-                || (typeof probe?.composerText === 'string' && probe.composerText.trim() === '' && !probe.hasAttachments)
+                || (probe?.composerFound !== false && typeof probe?.composerText === 'string' && probe.composerText.trim() === '' && !probe.hasAttachments)
             ) {
                 return true
             }

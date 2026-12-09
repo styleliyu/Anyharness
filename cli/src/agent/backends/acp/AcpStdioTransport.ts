@@ -283,6 +283,11 @@ export class AcpStdioTransport {
     }
 
     onClose(listener: (error: Error) => void): () => void {
+        if (this.closed) {
+            const err = this.closeError ?? this.exitError ?? new Error('ACP transport already closed');
+            queueMicrotask(() => listener(err));
+            return () => {};
+        }
         this.closeListeners.add(listener);
         return () => this.closeListeners.delete(listener);
     }

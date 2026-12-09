@@ -357,6 +357,7 @@ export class CodexAppServerClient extends JsonLineParser {
     private protocolError: Error | null = null;
 
     static readonly DEFAULT_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000;
+    static readonly CONTROL_RPC_TIMEOUT_MS = 60_000;
 
     constructor(private readonly options: CodexAppServerClientOptions = {}) {
         super();
@@ -400,8 +401,26 @@ export class CodexAppServerClient extends JsonLineParser {
                 this.transportAbandonedHandler?.();
             });
             await new Promise<void>((resolve, reject) => {
-                socket.once('open', resolve);
-                socket.once('error', reject);
+                const cleanup = () => {
+                    socket.off('open', onOpen);
+                    socket.off('error', onError);
+                    socket.off('close', onCloseBeforeOpen);
+                };
+                const onOpen = () => {
+                    cleanup();
+                    resolve();
+                };
+                const onError = (err: Error) => {
+                    cleanup();
+                    reject(err);
+                };
+                const onCloseBeforeOpen = (code: number) => {
+                    cleanup();
+                    reject(new Error(`Shared Codex WebSocket closed before open (code=${code})`));
+                };
+                socket.once('open', onOpen);
+                socket.once('error', onError);
+                socket.once('close', onCloseBeforeOpen);
             });
             this.connected = true;
             return;
@@ -559,7 +578,7 @@ export class CodexAppServerClient extends JsonLineParser {
     async startThread(params: ThreadStartParams, options?: { signal?: AbortSignal }): Promise<ThreadStartResponse> {
         const response = await this.sendRequest('thread/start', params, {
             signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
+            timeoutMs: CodexAppServerClient.CONTROL_RPC_TIMEOUT_MS
         });
         return response as ThreadStartResponse;
     }
@@ -567,7 +586,7 @@ export class CodexAppServerClient extends JsonLineParser {
     async resumeThread(params: ThreadResumeParams, options?: { signal?: AbortSignal }): Promise<ThreadResumeResponse> {
         const response = await this.sendRequest('thread/resume', params, {
             signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
+            timeoutMs: CodexAppServerClient.CONTROL_RPC_TIMEOUT_MS
         });
         return response as ThreadResumeResponse;
     }
@@ -575,7 +594,7 @@ export class CodexAppServerClient extends JsonLineParser {
     async forkThread(params: ThreadForkParams, options?: { signal?: AbortSignal }): Promise<ThreadForkResponse> {
         const response = await this.sendRequest('thread/fork', params, {
             signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
+            timeoutMs: CodexAppServerClient.CONTROL_RPC_TIMEOUT_MS
         });
         return response as ThreadForkResponse;
     }
@@ -595,7 +614,7 @@ export class CodexAppServerClient extends JsonLineParser {
     async readThread(params: ThreadReadParams, options?: { signal?: AbortSignal }): Promise<ThreadReadResponse> {
         const response = await this.sendRequest('thread/read', params, {
             signal: options?.signal,
-            timeoutMs: CodexAppServerClient.DEFAULT_TIMEOUT_MS
+            timeoutMs: CodexAppServerClient.CONTROL_RPC_TIMEOUT_MS
         });
         return response as ThreadReadResponse;
     }

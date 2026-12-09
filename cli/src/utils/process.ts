@@ -13,31 +13,56 @@ export function isProcessAlive(pid: number): boolean {
     return false;
   }
 
-  // Windows: prefer tasklist. Bun/Node `process.kill(pid, 0)` is unreliable as a
-  // liveness probe on win32 and can disagree with the console tree taskkill sees.
-  if (isWindows()) {
-    try {
-      const result = spawn.sync(
-        'tasklist',
-        ['/FI', `PID eq ${pid}`, '/NH'],
-        { stdio: 'pipe', windowsHide: true, encoding: 'utf8', timeout: SPAWN_SYNC_TIMEOUT_MS }
-      );
-      if (!result.error && result.status === 0) {
-        const out = (result.stdout?.toString() ?? '').trim();
-        if (!out || /no tasks/i.test(out)) return false;
-        return new RegExp(`(^|\\D)${pid}(\\D|$)`).test(out);
-      }
-    } catch {
-      // fall through to signal-0 probe
-    }
-  }
-
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // EPERM means the process exists but is owned by another user/elevation level.
+    return code === 'EPERM';
   }
+}
+
+async function execChildAsync(
+  command: string,
+  args: string[],
+  options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; maxBytes?: number } = {}
+): Promise<{ status: number | null; stdout: string; stderr: string; error?: Error }> {
+  const timeoutMs = options.timeoutMs ?? SPAWN_SYNC_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? 16 * 1024 * 1024;
+  return await new Promise((resolve) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let outBytes = 0;
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: options.env ?? process.env,
+    });
+    const finish = (res: { status: number | null; stdout: string; stderr: string; error?: Error }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      finish({ status: null, stdout, stderr, error: new Error(`Command timed out after ${timeoutMs}ms: ${command}`) });
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      const str = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      outBytes += Buffer.byteLength(str, 'utf8');
+      if (outBytes <= maxBytes) stdout += str;
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const str = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (stderr.length < 64 * 1024) stderr += str;
+    });
+    child.on('error', (error) => finish({ status: null, stdout, stderr, error }));
+    child.on('close', (code) => finish({ status: code, stdout, stderr }));
+  });
 }
 
 /**
@@ -161,9 +186,82 @@ export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | n
   } catch { return null; }
 }
 
-// ponytail: ps -p is cheap and avoids PID-reuse false positives after OS upgrades/reboots
-function isRunnerCommand(commandLine: string): boolean {
-  return /(?:^|\s)runner(?:\s|$)/.test(commandLine) && /(?:^|\s)start-sync(?:\s|$)/.test(commandLine);
+export function isRunnerCommand(commandLine: string): boolean {
+  const isLegacyRunner = /(?:^|\s)runner(?:\s|$)/.test(commandLine) && /(?:^|\s)start-sync(?:\s|$)/.test(commandLine);
+  const isUnifiedHost = /(?:^|\s|["'\\/])(?:hapi(?:\.exe)?|cli\.mjs|index\.ts)["']?\s+host(?:\s|$)/i.test(commandLine);
+  return isLegacyRunner || isUnifiedHost;
+}
+
+export async function getProcessStartMarkerAsync(pid: number): Promise<string | null> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (isWindows()) {
+    const res = await execChildAsync('powershell', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      windowsProcessMarkerCimCommand(pid),
+    ]);
+    if (!res.error && res.status === 0) {
+      const marker = res.stdout.trim();
+      if (marker) return marker;
+    }
+    return null;
+  }
+  if (!isProcessAlive(pid)) return null;
+  const res = await execChildAsync('ps', ['-p', String(pid), '-o', 'lstart='], {
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout.trim() || null;
+}
+
+export async function readWindowsProcessStartMarkersAsync(): Promise<ReadonlyMap<number, string | null> | null> {
+  if (!isWindows()) return null;
+  try {
+    const command = [
+      "$ErrorActionPreference='Stop'",
+      'trap { exit 1 }',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,'
+        + `@{N='CreationDate';E={if ($_.CreationDate) { ${WINDOWS_CIM_CREATION_DATE_MARKER_EXPR} } else { $null }}}`
+        + ' | ConvertTo-Json -Compress',
+    ].join('\n');
+    const result = await execChildAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], {
+      maxBytes: 64 * 1024 * 1024,
+    });
+    if (result.error || result.status !== 0) return null;
+    const parsed: unknown = JSON.parse(result.stdout);
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    const markers = new Map<number, string | null>();
+    for (const value of rows) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const row = value as Record<string, unknown>;
+      if (typeof row.ProcessId !== 'number' || !Number.isInteger(row.ProcessId)
+        || row.ProcessId < 0 || markers.has(row.ProcessId)) return null;
+      markers.set(row.ProcessId, typeof row.CreationDate === 'string' && row.CreationDate.length > 0
+        ? row.CreationDate : null);
+    }
+    return markers.has(process.pid) ? markers : null;
+  } catch { return null; }
+}
+
+export async function collectWindowsProcessTreeAsync(pid: number): Promise<number[] | 'scan_failed'> {
+  const n = typeof pid === 'number' ? pid : Number(pid);
+  if (!Number.isFinite(n) || n <= 0) return 'scan_failed';
+  const result = await execChildAsync(
+    'powershell',
+    ['-NoProfile', '-NonInteractive', '-Command', windowsProcessTreeCimCommand(n)],
+    { maxBytes: 16 * 1024 * 1024 }
+  );
+  if (result.error || result.status !== 0) return 'scan_failed';
+  return parseWindowsProcessTreeStdout(result.stdout, n);
+}
+
+async function killProcessWindowsAsync(pid: number, force: boolean): Promise<boolean> {
+  if (!isProcessAlive(pid)) return true;
+  const args = ['/T', '/PID', pid.toString()];
+  if (force) args.unshift('/F');
+  const result = await execChildAsync('taskkill', args);
+  if (result.error) return false;
+  if (result.status === 0) return true;
+  return !isProcessAlive(pid);
 }
 
 function getWindowsProcessCommandLine(pid: number): string | null {
@@ -345,13 +443,13 @@ export function collectWindowsProcessTree(pid: number): number[] | 'scan_failed'
 
 async function signalAndWaitWindowsRoot(pid: number, force: boolean): Promise<void> {
   if (force) {
-    killProcessWindows(pid, true);
+    await killProcessWindowsAsync(pid, true);
     await waitForProcessToDie(pid, true);
     return;
   }
-  const softOk = killProcessWindows(pid, false);
+  const softOk = await killProcessWindowsAsync(pid, false);
   if (!softOk && isProcessAlive(pid)) {
-    killProcessWindows(pid, true);
+    await killProcessWindowsAsync(pid, true);
     await waitForProcessToDie(pid, true);
     return;
   }

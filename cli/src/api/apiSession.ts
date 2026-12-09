@@ -362,17 +362,20 @@ export class ApiSessionClient extends EventEmitter {
             const afterMeta = isReconnect
                 ? this.refreshMetadata()
                 : Promise.resolve()
-            void afterMeta.finally(() => {
-                void this.backfillIfNeeded()
-            })
             this.hasConnectedOnce = true
             this.reconnectHandler?.()
-            this.socket.emit('session-alive', {
-                sid: this.sessionId,
-                runtimeId: this.metadata?.harnessTask?.runtimeId,
-                time: Date.now(),
-                thinking: false,
-                ...this.latestKeepAlive
+            void afterMeta.finally(() => {
+                if (!this.allowReconnect || this.metadata?.lifecycleState === 'archived') {
+                    return
+                }
+                this.socket.emit('session-alive', {
+                    sid: this.sessionId,
+                    runtimeId: this.metadata?.harnessTask?.runtimeId,
+                    time: Date.now(),
+                    thinking: false,
+                    ...this.latestKeepAlive
+                })
+                void this.backfillIfNeeded()
             })
         })
 
@@ -415,7 +418,12 @@ export class ApiSessionClient extends EventEmitter {
                     this.emit('hub-unreachable')
                     if (this.metadata?.startedBy === 'runner') {
                         setTimeout(() => {
-                            try { process.kill(process.pid, 'SIGTERM') } catch { process.exit(0) }
+                            if (process.platform === 'win32') {
+                                process.exitCode = 0
+                                process.exit(0)
+                            } else {
+                                try { process.kill(process.pid, 'SIGTERM') } catch { process.exit(0) }
+                            }
                         }, 50).unref?.()
                     }
                 }

@@ -42,9 +42,16 @@ export async function validateWorkspaceDirectory(
 ): Promise<ValidateWorkspaceDirectoryResult> {
     const { approvedNewDirectoryCreation } = options;
 
+    // Strip trailing slashes/backslashes (except filesystem root) so lstat inspects symlinks/junctions directly.
+    const inspectPath = directory.replace(/([\\/])+$/, (match, _sep, offset) => {
+        if (offset === 0) return match[0]!;
+        if (offset === 2 && /^[a-zA-Z]:/.test(directory)) return match[0]!;
+        return '';
+    });
+
     let lstat: Awaited<ReturnType<typeof fs.lstat>> | null = null;
     try {
-        lstat = await fs.lstat(directory);
+        lstat = await fs.lstat(inspectPath);
     } catch (err: any) {
         if (err?.code === 'ENOENT') {
             // path does not exist - fall through to mkdir / approval flow
