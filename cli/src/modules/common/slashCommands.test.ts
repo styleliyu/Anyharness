@@ -187,25 +187,6 @@ describe('listSlashCommands', () => {
         })
     })
 
-    it('exposes HAPI-supported OpenCode built-ins', async () => {
-        const commands = await listSlashCommands('opencode', projectDir)
-
-        const names = commands.map((command) => command.name)
-        expect(names).toEqual(expect.arrayContaining([
-            'help',
-            'status',
-            'plan',
-            'default',
-            'init',
-        ]))
-        // Anything covered by composer buttons, plus aliases and unsupported
-        // placeholders, must stay out of the autocomplete menu — the resolver
-        // still accepts them when typed manually.
-        for (const hidden of ['model', 'reasoning', 'effort', 'permissions', 'permission', 'clear', 'compact']) {
-            expect(names).not.toContain(hidden)
-        }
-    })
-
     it('loads OpenCode user and project commands', async () => {
         await writeFile(
             join(opencodeUserDir, 'global-opencode.md'),
@@ -228,25 +209,6 @@ describe('listSlashCommands', () => {
             description: 'Project OpenCode prompt',
             content: 'Project OpenCode body',
         })
-    })
-
-    it('exposes only Grok ACP-native built-ins', async () => {
-        const commands = await listSlashCommands('grok', projectDir)
-        const builtinNames = commands
-            .filter((command) => command.source === 'builtin')
-            .map((command) => command.name)
-
-        expect(builtinNames).toEqual([
-            'compact',
-            'context',
-            'session-info',
-            'goal',
-            'always-approve',
-            'auto',
-        ])
-        for (const composerControl of ['model', 'effort', 'plan', 'view-plan']) {
-            expect(builtinNames).not.toContain(composerControl)
-        }
     })
 
     it('lets project opencode prompts override same-name built-ins', async () => {
@@ -291,20 +253,4 @@ describe('listSlashCommands', () => {
         })
     })
 
-    it('exposes Copilot agent builtins (skills stay on $ autocomplete)', async () => {
-        const commands = await listSlashCommands('copilot', projectDir)
-        const names = commands.map((command) => command.name)
-
-        expect(names).toEqual(expect.arrayContaining([
-            'rubber-duck',
-            'security-review',
-            'research',
-            'review',
-            'skills',
-            'fleet',
-        ]))
-        expect(names).not.toContain('fix-issue')
-        expect(commands.find((command) => command.name === 'rubber-duck')?.source).toBe('builtin')
-        expect(commands.find((command) => command.name === 'plan')?.source).toBe('builtin')
-    })
 })

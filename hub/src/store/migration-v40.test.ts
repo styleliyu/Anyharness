@@ -30,7 +30,7 @@ describe('Schema migration v39 -> v40 & deleted_local_sessions tombstones', () =
                     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deleted_local_sessions'"
                 ).get() as { name?: string } | null
                 check.close()
-                expect(ver).toBe(40)
+                expect(ver).toBe(41)
                 expect(table?.name).toBe('deleted_local_sessions')
             } finally {
                 upgraded.close()

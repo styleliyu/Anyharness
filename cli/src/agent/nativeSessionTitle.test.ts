@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it } from 'vitest'
 import { normalizeNativeSessionTitle } from './nativeSessionTitle'
 
 describe('normalizeNativeSessionTitle (v0.10.0 FR-1.4)', () => {

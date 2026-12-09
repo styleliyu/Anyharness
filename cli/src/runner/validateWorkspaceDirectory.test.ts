@@ -76,7 +76,7 @@ describe('validateWorkspaceDirectory', () => {
         const realTarget = join(workRoot, 'real-target');
         await mkdir(realTarget);
         const link = join(workRoot, 'good-symlink');
-        await symlink(realTarget, link);
+        await symlink(realTarget, link, process.platform === 'win32' ? 'junction' : 'dir');
 
         const result = await validateWorkspaceDirectory(link, {
             approvedNewDirectoryCreation: true,
@@ -87,7 +87,7 @@ describe('validateWorkspaceDirectory', () => {
     it('returns a diagnostic error when path is a dangling symlink', async () => {
         const missingTarget = join(workRoot, 'gone-target');
         const link = join(workRoot, 'dangling-symlink');
-        await symlink(missingTarget, link);
+        await symlink(missingTarget, link, process.platform === 'win32' ? 'junction' : 'dir');
         // missingTarget is never created, so the link is dangling.
 
         const result = await validateWorkspaceDirectory(link, {
@@ -118,7 +118,7 @@ describe('validateWorkspaceDirectory', () => {
         await mkdir(trickyDir);
         const missingTarget = join(trickyDir, 'gone-target');
         const link = join(trickyDir, 'dangling-symlink');
-        await symlink(missingTarget, link);
+        await symlink(missingTarget, link, process.platform === 'win32' ? 'junction' : 'dir');
 
         const result = await validateWorkspaceDirectory(link, {
             approvedNewDirectoryCreation: true,
@@ -131,11 +131,18 @@ describe('validateWorkspaceDirectory', () => {
         }
     });
 
-    it('returns an error when path is a symlink to a non-directory', async () => {
+    it('returns an error when path is a symlink to a non-directory', async (context) => {
         const targetFile = join(workRoot, 'target-file');
         await writeFile(targetFile, 'hello');
         const link = join(workRoot, 'symlink-to-file');
-        await symlink(targetFile, link);
+        try {
+            await symlink(targetFile, link, 'file');
+        } catch (error) {
+            if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+                context.skip('File symlinks require Windows Developer Mode or elevation');
+            }
+            throw error;
+        }
 
         const result = await validateWorkspaceDirectory(link, {
             approvedNewDirectoryCreation: true,

@@ -57,7 +57,7 @@ describe('Stage 2 Hub multipart upload, file ETag/304 & wsCompression threshold'
         expect(res2.status).toBe(304)
     })
 
-    it('accepts multipart/form-data binary uploads including 0-byte files', async () => {
+    it('accepts multipart binary uploads and rejects empty files', async () => {
         const received: Array<{ filename: string; content: string; mimeType: string }> = []
         const session = {
             id: 's1',
@@ -92,7 +92,7 @@ describe('Stage 2 Hub multipart upload, file ETag/304 & wsCompression threshold'
         const emptyForm = new FormData()
         emptyForm.append('file', new File([], 'empty.txt', { type: 'text/plain' }))
         const resEmpty = await app.request('/sessions/s1/upload', { method: 'POST', body: emptyForm })
-        expect(resEmpty.status).toBe(200)
-        expect(received[1]!.content).toBe('')
+        expect(resEmpty.status).toBe(400)
+        expect(await resEmpty.json()).toMatchObject({ success: false, code: 'empty_file' })
     })
 })

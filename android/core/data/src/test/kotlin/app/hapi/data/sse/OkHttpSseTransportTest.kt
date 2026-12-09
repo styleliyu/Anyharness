@@ -108,7 +108,8 @@ class OkHttpSseTransportTest {
         val path = requireNotNull(request.path)
         assertTrue(path.contains("lastEventId=cur%3A1%3Aaa"), path)
         assertTrue(path.contains("sessionId=s-1"), path)
-        assertTrue(path.contains("token=jwt-1"), path)
+        assertEquals("Bearer jwt-1", request.getHeader("Authorization"))
+        assertEquals(null, request.requestUrl?.queryParameter("token"))
     }
 
     @Test

@@ -330,7 +330,7 @@ export function registerUploadHandlers(rpcHandlerManager: RpcHandlerManager): vo
             )
             const uniqueFilename = `${prefix}${boundedFilename}`
             const filePath = join(dir, uniqueFilename)
-            const partPath = `${filePath}.${randomUUID().slice(0, 8)}.part`
+            const partPath = join(dir, `.upload-${randomUUID()}.part`)
 
             // Decode base64 content and write atomically via `.part` + `rename` (RL-7).
             const buffer = data.content.length === 0 ? Buffer.alloc(0) : Buffer.from(data.content, 'base64')

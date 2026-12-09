@@ -20,7 +20,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
         const { store, engine } = createEngine()
         const session = engine.getOrCreateSession(
             'steer-racing-acceptance',
-            { path: '/tmp/project', host: 'localhost', flavor: 'opencode' },
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
             { requests: {}, completedRequests: {} }, 'default'
         )
         const message = store.messages.addMessage(session.id, { text: 'correction' }, 'accepted-local')
@@ -40,7 +40,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
         }
     })
 
-    it.each(['opencode', 'claude'] as const)('routes a remote %s correction using its original localId', async (flavor) => {
+    it.each(['codex'] as const)('routes a remote %s correction using its original localId', async (flavor) => {
         const { store, engine } = createEngine()
         const steer = spyOn(RpcGateway.prototype, 'steerQueuedMessage').mockResolvedValue({ steered: true })
         try {
@@ -66,7 +66,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
         const { store, engine } = createEngine()
         const session = engine.getOrCreateSession(
             'steer-unconfirmed',
-            { path: '/tmp/project', host: 'localhost', flavor: 'opencode' },
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
             { requests: {}, completedRequests: {} }, 'default'
         )
         const message = store.messages.addMessage(session.id, { text: 'correction' }, 'unconfirmed-local')
@@ -83,13 +83,13 @@ describe('SyncEngine.steerQueuedMessage', () => {
         }
     })
 
-    it('returns the persisted invoked row on a repeated OpenCode steer', async () => {
+    it('returns the persisted invoked row on a repeated Codex steer', async () => {
         const { store, engine } = createEngine()
         const steer = spyOn(RpcGateway.prototype, 'steerQueuedMessage')
         try {
             const session = engine.getOrCreateSession(
-                'steer-opencode-invoked',
-                { path: '/tmp/project', host: 'localhost', flavor: 'opencode' },
+                'steer-codex-invoked',
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
                 { requests: {}, completedRequests: {} },
                 'default'
             )
@@ -106,13 +106,13 @@ describe('SyncEngine.steerQueuedMessage', () => {
         }
     })
 
-    it('rejects a locally controlled OpenCode session before invoking the CLI', async () => {
+    it('rejects a locally controlled Codex session before invoking the CLI', async () => {
         const { store, engine } = createEngine()
         const steer = spyOn(RpcGateway.prototype, 'steerQueuedMessage')
         try {
             const session = engine.getOrCreateSession(
-                'steer-opencode-local',
-                { path: '/tmp/project', host: 'localhost', flavor: 'opencode' },
+                'steer-codex-local',
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
                 { requests: {}, completedRequests: {}, controlledByUser: true },
                 'default'
             )
@@ -133,7 +133,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
         try {
             const session = engine.getOrCreateSession(
                 'steer-scheduled',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi' },
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
                 { requests: {}, completedRequests: {} },
                 'default'
             )
@@ -176,7 +176,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
 
             expect(result).toEqual({
                 status: 'failed',
-                error: 'Steering is only supported for Claude, Pi, Codex, OpenCode, and Cursor ACP sessions',
+                error: 'Steering is unavailable for this session',
                 localId: null
             })
         } finally {

@@ -26,7 +26,7 @@ export interface FileSearchOptions {
     limit: number
 }
 
-function getBinaryPath(): string {
+export function getBinaryPath(): string {
     const platformName = platform();
     const binaryName = platformName === 'win32' ? 'rg.exe' : 'rg';
     return resolve(join(runtimePath(), 'tools', 'unpacked', binaryName));

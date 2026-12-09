@@ -9,6 +9,8 @@ vi.mock('./AcpStdioTransport', () => {
         static async create(_options: unknown) {
             return new MockAcpStdioTransport();
         }
+        isClosed = () => false;
+        onClose = () => () => {};
         onNotification = vi.fn();
         onStderrError = vi.fn();
         registerRequestHandler = vi.fn();

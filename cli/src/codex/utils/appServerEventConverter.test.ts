@@ -571,14 +571,14 @@ describe('AppServerEventConverter', () => {
         const converter = new AppServerEventConverter();
 
         const events = converter.handleNotification('item/reasoning/textDelta', { itemId: 'r1', delta: 'step' });
-        expect(events).toEqual([{ type: 'agent_reasoning_delta', delta: 'step' }]);
+        expect(events).toEqual([{ type: 'agent_reasoning_delta', item_id: 'r1', delta: 'step', text: 'step' }]);
     });
 
     it('dedupes duplicate reasoning deltas', () => {
         const converter = new AppServerEventConverter();
 
         expect(converter.handleNotification('item/reasoning/textDelta', { itemId: 'r1', delta: 'Hello ' }))
-            .toEqual([{ type: 'agent_reasoning_delta', delta: 'Hello ' }]);
+            .toEqual([{ type: 'agent_reasoning_delta', item_id: 'r1', delta: 'Hello ', text: 'Hello ' }]);
         expect(converter.handleNotification('item/reasoning/textDelta', { itemId: 'r1', delta: 'Hello ' }))
             .toEqual([]);
         converter.handleNotification('item/reasoning/textDelta', { itemId: 'r1', delta: 'world' });
@@ -594,7 +594,7 @@ describe('AppServerEventConverter', () => {
         const converter = new AppServerEventConverter();
 
         const events = converter.handleNotification('item/reasoning/summaryTextDelta', { itemId: 'r1', delta: 'step' });
-        expect(events).toEqual([{ type: 'agent_reasoning_delta', delta: 'step' }]);
+        expect(events).toEqual([{ type: 'agent_reasoning_delta', item_id: 'r1', delta: 'step', text: 'step' }]);
     });
 
     it('deduplicates repeated reasoning completions for the same item', () => {
@@ -1221,8 +1221,8 @@ describe('AppServerEventConverter', () => {
             item: { id: 'exec-view-1', type: 'imageView', path: '/tmp/shot.png' }
         })).toEqual([{ type: 'viewed_image', call_id: 'exec-view-1', path: '/tmp/shot.png' }]);
         expect(converter.handleNotification('item/completed', {
-            item: { id: 'call-view-2', type: 'imageView', path: 'file:///tmp/a%20b.png' }
-        })).toEqual([{ type: 'viewed_image', call_id: 'call-view-2', path: '/tmp/a b.png' }]);
+            item: { id: 'call-view-2', type: 'imageView', path: process.platform === 'win32' ? 'file:///C:/tmp/a%20b.png' : 'file:///tmp/a%20b.png' }
+        })).toEqual([{ type: 'viewed_image', call_id: 'call-view-2', path: process.platform === 'win32' ? 'C:\\tmp\\a b.png' : '/tmp/a b.png' }]);
     });
 
     it('truncates large unhandled notification payloads before logging', () => {

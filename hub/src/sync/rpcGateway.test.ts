@@ -4,20 +4,20 @@ import { PERMISSION_REQUEST_NOT_FOUND_MESSAGE } from '@hapi/protocol/rpcMethods'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
 
+const namespaces = { resolveSessionNamespace: () => 'default', resolveMachineNamespace: () => 'default' }
+
 function createGateway() {
     const timeouts: number[] = []
     const calls: Array<{ method: string; params: string }> = []
     const socket = {
+        data: { namespace: 'default' },
         timeout(timeoutMs: number) {
             timeouts.push(timeoutMs)
             return {
                 async emitWithAck(_event: string, payload: { method: string; params: string }) {
                     calls.push(payload)
                     if (payload.method.endsWith(':stop-session')) return JSON.stringify({ status: 'already_gone' })
-                    if (payload.method.endsWith(':cursor-chat-store-status')) {
-                        return JSON.stringify({ onDisk: false, store: null })
-                    }
-                    return JSON.stringify({
+                                        return JSON.stringify({
                         success: true,
                         method: payload.method,
                         params: JSON.parse(payload.params) as unknown
@@ -46,7 +46,7 @@ function createGateway() {
     } as unknown as RpcRegistry
 
     return {
-        gateway: new RpcGateway(io, rpcRegistry),
+        gateway: new RpcGateway(io, rpcRegistry, undefined, undefined, namespaces),
         timeouts,
         calls
     }
@@ -66,7 +66,7 @@ describe('RpcGateway RPC timeouts', () => {
     it('allows Codex startup and preflight to finish before the outer RPC expires', async () => {
         const { gateway, timeouts } = createGateway()
         await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')
-        await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')
+        await gateway.spawnSession('machine-1', 'C:\\workspace', 'dsh')
         expect(timeouts).toEqual([60_000, 30_000])
     })
 
@@ -164,7 +164,7 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         const rpcRegistry = {
             getSocketIdForMethod() { return undefined }
         } as unknown as RpcRegistry
-        const gateway = new RpcGateway(io, rpcRegistry)
+        const gateway = new RpcGateway(io, rpcRegistry, undefined, undefined, namespaces)
 
         const error = await gateway.killSession('session-1').catch((e: unknown) => e)
         expect(error).toBeInstanceOf(RpcTargetMissingError)
@@ -184,7 +184,7 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         const rpcRegistry = {
             getSocketIdForMethod() { return 'socket-1' }
         } as unknown as RpcRegistry
-        const gateway = new RpcGateway(io, rpcRegistry)
+        const gateway = new RpcGateway(io, rpcRegistry, undefined, undefined, namespaces)
 
         const error = await gateway.killSession('session-1').catch((e: unknown) => e)
         expect(error).toBeInstanceOf(RpcTargetMissingError)
@@ -197,6 +197,7 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
 describe('RpcGateway permission RPC error surfacing (tiann/hapi#1735)', () => {
     function createGatewayWithResponse(errorMessage: string) {
         const socket = {
+        data: { namespace: 'default' },
             timeout() {
                 return {
                     async emitWithAck() {
@@ -213,7 +214,7 @@ describe('RpcGateway permission RPC error surfacing (tiann/hapi#1735)', () => {
         const rpcRegistry = {
             getSocketIdForMethod() { return 'socket-1' }
         } as unknown as RpcRegistry
-        return new RpcGateway(io, rpcRegistry)
+        return new RpcGateway(io, rpcRegistry, undefined, undefined, namespaces)
     }
 
     it('throws PermissionRequestNotFoundError when the CLI reports no pending request for approve', async () => {

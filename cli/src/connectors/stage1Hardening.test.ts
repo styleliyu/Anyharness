@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -196,9 +196,13 @@ describe('Stage 1 · ElectronCdpTransport WS auto-reconnect & createConversation
             insertText: async (text) => { inserted.push(text) },
             evaluate: async () => {
                 evalStep += 1
+                const composer = { ok: true, matchedSelector: 'div[data-lexical-editor="true"]', matchCount: 1, interactive: true, editable: true }
                 if (evalStep === 1) return { ok: true, selector: '[data-testid="new-conversation-button"]', matchCount: 1 } as never
-                if (evalStep === 2) return { ok: true, matchedSelector: 'div[data-lexical-editor="true"]', matchCount: 1, interactive: true, editable: true } as never
-                if (evalStep === 3) return { pathname: '/', conversationId: null } as never
+                if (evalStep === 2 || evalStep === 4) return composer as never
+                if (evalStep === 3) return { thinking: false, approvalVisible: false, composerReady: true, userMessageCount: 0 } as never
+                if (evalStep === 5) return { found: true, text: '' } as never
+                if (evalStep === 6) return { composerFound: true, composerText: '', hasAttachments: false, userMessageCount: 1 } as never
+                if (evalStep === 7) return { pathname: '/', conversationId: null } as never
                 return { pathname: `/c/${newUuid}`, conversationId: newUuid } as never
             },
             onEvent: () => () => {},
@@ -214,6 +218,7 @@ describe('Stage 1 · ElectronCdpTransport WS auto-reconnect & createConversation
 
         const created = await transport.createConversation({
             prompt: 'Start fresh task',
+            submitMode: 'enter',
             waitTimeoutMs: 500,
             pollIntervalMs: 20,
         })

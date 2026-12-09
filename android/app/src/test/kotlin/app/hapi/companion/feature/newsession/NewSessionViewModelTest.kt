@@ -105,6 +105,13 @@ private class FakeGateway : NewSessionGateway, DshCatalogGateway {
 
 }
 
+private fun gatewayWithCodexModels(vararg modelIds: String) = FakeGateway().apply {
+    codexResult = CodexModelsResponse(
+        success = true,
+        models = modelIds.map { CodexModelSummary(id = it, displayName = it, isDefault = false, supportedReasoningEfforts = listOf("low", "high")) },
+    )
+}
+
 private class FakeMachineStore(initial: List<Machine> = emptyList()) : MachineListStore {
     val backing = MutableStateFlow(initial)
     override val machines: StateFlow<List<Machine>> = backing
@@ -170,36 +177,22 @@ private fun encode(request: SpawnSessionRequest): JsonObject =
 class SpawnBodyTest {
 
     @Test
-    fun `claude simple session with model, effort and permission mode`() {
+    fun `AGY simple spawn sends the yolo toggle and lets the native catalog choose a model`() {
         val body = encode(
             NewSessionLogic.buildSpawnRequest(
                 NewSessionForm(
-                    machineId = "m1",
-                    directory = " /data/github/hapi ",
-                    agent = "claude",
-                    model = "opus",
-                    effort = "high",
-                    permissionMode = "plan",
-                    yolo = true,
+                    machineId = "m1", directory = " /data/github/hapi ",
+                    agent = "agy", model = "stale-model", effort = "high",
+                    permissionMode = "read-only", yolo = true,
                 ),
                 codexFastTierVisible = false,
             ),
         )
-        // Exact SpawnSessionRequestSchema field set — claude is on the native
-        // permission select now, so permissionMode IS sent (even a picked
-        // non-default mode) and yolo is absent, even when set on the form (a
-        // stale toggle value from before the flavor switch).
-        assertEquals(
-            setOf("directory", "agent", "model", "effort", "permissionMode", "sessionType"),
-            body.keys,
-        )
+        assertEquals(setOf("directory", "agent", "yolo", "sessionType"), body.keys)
         assertEquals("/data/github/hapi", body["directory"]!!.jsonPrimitive.content)
-        assertEquals("claude", body["agent"]!!.jsonPrimitive.content)
-        assertEquals("opus", body["model"]!!.jsonPrimitive.content)
-        assertEquals("high", body["effort"]!!.jsonPrimitive.content)
-        assertEquals("plan", body["permissionMode"]!!.jsonPrimitive.content)
+        assertEquals("agy", body["agent"]!!.jsonPrimitive.content)
+        assertTrue(body["yolo"]!!.jsonPrimitive.boolean)
         assertEquals("simple", body["sessionType"]!!.jsonPrimitive.content)
-        assertNull(body["yolo"])
     }
 
     @Test
@@ -239,28 +232,6 @@ class SpawnBodyTest {
         assertEquals("plan", body["collaborationMode"]!!.jsonPrimitive.content)
         assertNull(body["yolo"])
         assertNull(body["startingMode"], "startingMode stays unset in v1 (runner defaults to remote)")
-    }
-
-    @Test
-    fun `grok sends permissionMode not yolo, cursor sends yolo not permissionMode`() {
-        val grok = encode(
-            NewSessionLogic.buildSpawnRequest(
-                NewSessionForm(directory = "/repo", agent = "grok", permissionMode = "auto", yolo = true),
-                codexFastTierVisible = false,
-            ),
-        )
-        assertEquals(setOf("directory", "agent", "permissionMode", "sessionType"), grok.keys)
-        assertEquals("auto", grok["permissionMode"]!!.jsonPrimitive.content)
-
-        val cursor = encode(
-            NewSessionLogic.buildSpawnRequest(
-                NewSessionForm(directory = "/repo", agent = "cursor", yolo = true, model = "sonic"),
-                codexFastTierVisible = false,
-            ),
-        )
-        // Cursor has no v1 model picker: even a stashed model id is not sent.
-        assertEquals(setOf("directory", "agent", "yolo", "sessionType"), cursor.keys)
-        assertEquals(true, cursor["yolo"]!!.jsonPrimitive.boolean)
     }
 
     @Test
@@ -398,7 +369,7 @@ class NewSessionLogicTest {
         val gemini = NewSessionLogic.sanitizeDraft(
             NewSessionForm(agent = "gemini", model = "gemini-2.5-pro", directory = "/repo"),
         )
-        assertEquals("claude", gemini.agent)
+        assertEquals("codex", gemini.agent)
         assertEquals("auto", gemini.model)
         assertEquals("/repo", gemini.directory)
 
@@ -412,112 +383,45 @@ class NewSessionLogicTest {
         )
         assertEquals("default", staleMode.permissionMode)
         assertEquals(listOf("default", "read-only", "autoReview", "yolo"), app.hapi.protocol.catalog.PermissionModes.forFlavor("codex").map { it.wireId })
-        assertEquals("safe-yolo", NewSessionLogic.sanitizeDraft(NewSessionForm(agent = "kimi", permissionMode = "safe-yolo")).permissionMode)
+        assertEquals("default", NewSessionLogic.sanitizeDraft(NewSessionForm(agent = "kimi", permissionMode = "safe-yolo")).permissionMode)
     }
 
     @Test
-    fun `launch preference capture maps the form and gates permissionMode on shared-mode flavors`() {
-        // Claude is a shared-mode flavor: the picked mode is remembered.
+    fun `launch preference captures only the permission mode used by Codex`() {
         assertEquals(
-            PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan"),
+            PreferredLaunchSettings(model = "gpt-5.4", modelReasoningEffort = "high", permissionMode = "read-only"),
             NewSessionLogic.launchPreferenceFrom(
-                NewSessionForm(agent = "claude", model = "opus", effort = "high", permissionMode = "plan"),
+                NewSessionForm(agent = "codex", model = "gpt-5.4", modelReasoningEffort = "high", permissionMode = "read-only"),
             ),
         )
-        // Grok renders the same native select but is NOT remembered.
         assertEquals(
             PreferredLaunchSettings(),
-            NewSessionLogic.launchPreferenceFrom(
-                NewSessionForm(agent = "grok", model = "auto", permissionMode = "plan"),
-            ),
+            NewSessionLogic.launchPreferenceFrom(NewSessionForm(agent = "agy", yolo = true, permissionMode = "read-only")),
         )
-        // YOLO-toggle flavors (cursor) never carry a remembered mode either.
         assertEquals(
-            PreferredLaunchSettings(),
-            NewSessionLogic.launchPreferenceFrom(
-                NewSessionForm(agent = "cursor", yolo = true, permissionMode = "plan"),
-            ),
-        )
-        // Codex remembers its model/reasoning pair.
-        assertEquals(
-            PreferredLaunchSettings(model = "gpt-5.2-codex", modelReasoningEffort = "high", permissionMode = "read-only"),
-            NewSessionLogic.launchPreferenceFrom(
-                NewSessionForm(
-                    agent = "codex",
-                    model = "gpt-5.2-codex",
-                    modelReasoningEffort = "high",
-                    permissionMode = "read-only",
-                ),
-            ),
+            PreferredLaunchSettings(model = "dsh-real"),
+            NewSessionLogic.launchPreferenceFrom(NewSessionForm(agent = "dsh", model = "dsh-real", permissionMode = "plan")),
         )
     }
 
     @Test
-    fun `resolve preferred launch settings validates static lists and coerces stale values`() {
-        // Nothing stored → sentinels (shared-mode flavors resolve 'default').
+    fun `resolve preferred launch settings preserves the model and validates the Codex permission mode`() {
+        assertEquals(PreferredLaunchSettings(permissionMode = "default"), NewSessionLogic.resolvePreferredLaunchSettings("codex", null))
         assertEquals(
-            PreferredLaunchSettings(permissionMode = "default"),
-            NewSessionLogic.resolvePreferredLaunchSettings("claude", null),
-        )
-
-        // Claude: valid static ids survive; stale ids fall back to sentinels.
-        assertEquals(
-            PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan"),
+            PreferredLaunchSettings(model = "gpt-5.4", modelReasoningEffort = "high", permissionMode = "read-only"),
             NewSessionLogic.resolvePreferredLaunchSettings(
-                "claude",
-                PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan"),
+                "codex", PreferredLaunchSettings(model = "gpt-5.4", modelReasoningEffort = "high", permissionMode = "read-only"),
             ),
         )
         assertEquals(
-            PreferredLaunchSettings(permissionMode = "default"),
+            PreferredLaunchSettings(model = "gpt-5.4", permissionMode = "default"),
             NewSessionLogic.resolvePreferredLaunchSettings(
-                "claude",
-                PreferredLaunchSettings(model = "removed-model", effort = "ultra", permissionMode = "bogus"),
-            ),
-        )
-
-        // Codex: the model comes from a dynamic machine catalog, so it passes
-        // through untouched (the settled-catalog reconciliation re-validates);
-        // a permission mode outside the launch list coerces to default.
-        assertEquals(
-            PreferredLaunchSettings(model = "gpt-5.2-codex", modelReasoningEffort = "high", permissionMode = "read-only"),
-            NewSessionLogic.resolvePreferredLaunchSettings(
-                "codex",
-                PreferredLaunchSettings(model = "gpt-5.2-codex", modelReasoningEffort = "high", permissionMode = "read-only"),
-            ),
-        )
-        assertEquals(
-            PreferredLaunchSettings(model = "gpt-5.2-codex", permissionMode = "default"),
-            NewSessionLogic.resolvePreferredLaunchSettings(
-                "codex",
-                PreferredLaunchSettings(model = "gpt-5.2-codex", permissionMode = "safe-yolo"),
-            ),
-        )
-
-        // Opencode's reasoning effort drops `xhigh` (web parity); opencode is a
-        // shared-mode flavor, so its mode resolves to the default.
-        assertEquals(
-            PreferredLaunchSettings(modelReasoningEffort = "default", permissionMode = "default"),
-            NewSessionLogic.resolvePreferredLaunchSettings(
-                "opencode",
-                PreferredLaunchSettings(modelReasoningEffort = "xhigh"),
-            ),
-        )
-
-        // Grok / cursor never resolve a remembered mode, even if one leaked in.
-        assertEquals(
-            PreferredLaunchSettings(),
-            NewSessionLogic.resolvePreferredLaunchSettings(
-                "grok",
-                PreferredLaunchSettings(permissionMode = "plan"),
+                "codex", PreferredLaunchSettings(model = "gpt-5.4", permissionMode = "safe-yolo"),
             ),
         )
         assertEquals(
             PreferredLaunchSettings(),
-            NewSessionLogic.resolvePreferredLaunchSettings(
-                "cursor",
-                PreferredLaunchSettings(permissionMode = "yolo"),
-            ),
+            NewSessionLogic.resolvePreferredLaunchSettings("agy", PreferredLaunchSettings(permissionMode = "read-only")),
         )
     }
 }
@@ -531,11 +435,12 @@ class NewSessionViewModelTest {
         val prefs = FakePrefs()
         val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), prefs)
         advanceUntilIdle()
+        val initialCodexCalls = gateway.codexCalls.toList()
         vm.setAgent("dsh")
         vm.setDirectory("/repo/one")
         advanceUntilIdle()
         assertEquals("m1" to "/repo/one", gateway.dshCalls.last())
-        assertTrue(gateway.codexCalls.isEmpty())
+        assertEquals(initialCodexCalls, gateway.codexCalls)
         vm.setModel("dsh-real")
         advanceUntilIdle()
         assertEquals("dsh-real", prefs.stored.launchSettings["m1"]?.get("dsh")?.model)
@@ -1024,48 +929,38 @@ class NewSessionViewModelTest {
     fun `agent switch resets dependent options but keeps yolo`() = runTest {
         val vm = buildViewModel(FakeGateway(), FakeMachineStore(listOf(machine("m1"))), FakePrefs())
         advanceUntilIdle()
-
         vm.setYolo(true)
-        vm.setModel("opus")
         vm.setEffort("high")
-        vm.setAgent("codex")
+        vm.setPermissionMode("read-only")
+        vm.setAgent("dsh")
         advanceUntilIdle()
 
-        val form = vm.uiState.value.form
-        assertEquals("codex", form.agent)
-        assertEquals("auto", form.model)
-        assertEquals("auto", form.effort)
-        assertEquals("default", form.permissionMode)
-        assertTrue(form.yolo)
-        assertTrue(vm.uiState.value.permission is PermissionUi.NativeSelect)
-
-        vm.setAgent("pi")
-        advanceUntilIdle()
+        assertEquals("dsh", vm.uiState.value.form.agent)
+        assertEquals("auto", vm.uiState.value.form.model)
+        assertEquals("auto", vm.uiState.value.form.effort)
+        assertEquals("default", vm.uiState.value.form.permissionMode)
+        assertTrue(vm.uiState.value.form.yolo)
         assertTrue(vm.uiState.value.permission is PermissionUi.Managed)
 
-        vm.setAgent("claude")
+        vm.setAgent("agy")
         advanceUntilIdle()
-        // Claude is on the native select now; the YOLO toggle only remains for
-        // the flavors still carrying it (cursor here).
-        assertTrue(vm.uiState.value.permission is PermissionUi.NativeSelect)
+        assertTrue(vm.uiState.value.permission is PermissionUi.YoloToggle)
 
-        vm.setAgent("cursor")
+        vm.setAgent("codex")
         advanceUntilIdle()
-        val toggle = vm.uiState.value.permission
-        assertTrue(toggle is PermissionUi.YoloToggle)
-        assertEquals("Yolo", (toggle as PermissionUi.YoloToggle).nativeModeLabel)
+        assertTrue(vm.uiState.value.permission is PermissionUi.NativeSelect)
     }
 
     @Test
     fun `spawn success remembers launch settings for the machine and agent dimension`() = runTest {
-        val gateway = FakeGateway()
+        val gateway = gatewayWithCodexModels("gpt-5.4", "gpt-5.3-codex")
         val prefs = FakePrefs()
         val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), prefs)
         advanceUntilIdle()
 
-        vm.setModel("opus")
+        vm.setModel("gpt-5.4")
         vm.setEffort("high")
-        vm.setPermissionMode("plan")
+        vm.setPermissionMode("read-only")
         vm.setDirectory("/repo")
         advanceUntilIdle()
         vm.create()
@@ -1074,7 +969,7 @@ class NewSessionViewModelTest {
         assertEquals(
             mapOf(
                 "m1" to mapOf(
-                    "claude" to PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan"),
+                    "codex" to PreferredLaunchSettings(model = "gpt-5.4", effort = "high", permissionMode = "read-only"),
                 ),
             ),
             prefs.stored.launchSettings,
@@ -1087,35 +982,35 @@ class NewSessionViewModelTest {
             stored = NewSessionPrefsData(
                 launchSettings = mapOf(
                     "m1" to mapOf(
-                        "claude" to PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan"),
+                        "codex" to PreferredLaunchSettings(model = "gpt-5.4", effort = "high", permissionMode = "read-only"),
                     ),
                 ),
             ),
         )
-        val vm = buildViewModel(FakeGateway(), FakeMachineStore(listOf(machine("m1"))), prefs)
+        val vm = buildViewModel(gatewayWithCodexModels("gpt-5.4", "gpt-5.3-codex"), FakeMachineStore(listOf(machine("m1"))), prefs)
         advanceUntilIdle()
 
         val form = vm.uiState.value.form
         assertEquals("m1", form.machineId)
-        assertEquals("opus", form.model)
+        assertEquals("gpt-5.4", form.model)
         assertEquals("high", form.effort)
-        assertEquals("plan", form.permissionMode)
+        assertEquals("read-only", form.permissionMode)
     }
 
     @Test
     fun `same machine heartbeat preserves manual launch choices while directory is blank`() = runTest {
         val machines = FakeMachineStore(listOf(machine("m1")))
         val prefs = FakePrefs(stored = NewSessionPrefsData(launchSettings = mapOf(
-            "m1" to mapOf("claude" to PreferredLaunchSettings(
-                model = "opus", effort = "high", permissionMode = "bypassPermissions",
+            "m1" to mapOf("codex" to PreferredLaunchSettings(
+                model = "gpt-5.4", effort = "high", permissionMode = "yolo",
             )),
         )))
-        val vm = buildViewModel(FakeGateway(), machines, prefs)
+        val vm = buildViewModel(gatewayWithCodexModels("gpt-5.4", "gpt-5.3-codex"), machines, prefs)
         advanceUntilIdle()
-        assertEquals("opus", vm.uiState.value.form.model)
-        vm.setModel("sonnet")
+        assertEquals("gpt-5.4", vm.uiState.value.form.model)
+        vm.setModel("gpt-5.3-codex")
         vm.setEffort("low")
-        vm.setPermissionMode("plan")
+        vm.setPermissionMode("read-only")
         advanceUntilIdle()
         val edited = vm.uiState.value.form
         assertEquals("", edited.directory)
@@ -1166,27 +1061,27 @@ class NewSessionViewModelTest {
     @Test
     fun `initial machine selection restores launch defaults before seeding its directory`() = runTest {
         val prefs = FakePrefs(stored = NewSessionPrefsData(launchSettings = mapOf(
-            "m1" to mapOf("claude" to PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan")),
+            "m1" to mapOf("codex" to PreferredLaunchSettings(model = "gpt-5.4", effort = "high", permissionMode = "read-only")),
         )))
         val vm = buildViewModel(
-            FakeGateway(), FakeMachineStore(listOf(machine("m1", homeDir = "/home/dev"))), prefs,
+            gatewayWithCodexModels("gpt-5.4", "gpt-5.3-codex"), FakeMachineStore(listOf(machine("m1", homeDir = "/home/dev"))), prefs,
             initialMachineId = "m1",
         )
         advanceUntilIdle()
         assertEquals("/home/dev", vm.uiState.value.form.directory)
-        assertEquals("opus", vm.uiState.value.form.model)
+        assertEquals("gpt-5.4", vm.uiState.value.form.model)
         assertEquals("high", vm.uiState.value.form.effort)
-        assertEquals("plan", vm.uiState.value.form.permissionMode)
+        assertEquals("read-only", vm.uiState.value.form.permissionMode)
     }
 
     @Test
     fun `a restored draft with a blank directory keeps its launch choices`() = runTest {
         val draft = NewSessionForm(
-            machineId = "m1", model = "sonnet", effort = "low", permissionMode = "plan",
+            machineId = "m1", model = "gpt-5.3-codex", effort = "low", permissionMode = "read-only",
         )
         val prefs = FakePrefs(draft = draft)
         val vm = buildViewModel(
-            FakeGateway(), FakeMachineStore(listOf(machine("m1", homeDir = "/home/dev"))), prefs,
+            gatewayWithCodexModels("gpt-5.4", "gpt-5.3-codex"), FakeMachineStore(listOf(machine("m1", homeDir = "/home/dev"))), prefs,
         )
         advanceUntilIdle()
         assertEquals(draft.copy(directory = "/home/dev"), vm.uiState.value.form)
@@ -1214,7 +1109,7 @@ class NewSessionViewModelTest {
             stored = NewSessionPrefsData(
                 launchSettings = mapOf(
                     "m1" to mapOf(
-                        "claude" to PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan"),
+                        "agy" to PreferredLaunchSettings(effort = "high"),
                         "codex" to PreferredLaunchSettings(
                             model = "gpt-5.2-codex",
                             modelReasoningEffort = "high",
@@ -1227,12 +1122,11 @@ class NewSessionViewModelTest {
         val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"), machine("m2"))), prefs)
         advanceUntilIdle()
 
-        // Fresh form, m1 preselected → the m1×claude defaults prefill.
-        assertEquals("opus", vm.uiState.value.form.model)
+        vm.setAgent("agy")
+        advanceUntilIdle()
         assertEquals("high", vm.uiState.value.form.effort)
-        assertEquals("plan", vm.uiState.value.form.permissionMode)
+        assertEquals("default", vm.uiState.value.form.permissionMode)
 
-        // Agent dimension: codex on m1 recalls its own model/effort/mode.
         vm.setAgent("codex")
         advanceUntilIdle()
         val codexForm = vm.uiState.value.form
@@ -1255,12 +1149,7 @@ class NewSessionViewModelTest {
         assertEquals("gpt-5.2-codex", vm.uiState.value.form.model)
         assertEquals("read-only", vm.uiState.value.form.permissionMode)
 
-        // Grok is a native-select flavor but never remembers a mode: even a
-        // leaked stored entry leaves the reset default in place.
-        vm.setAgent("grok")
-        advanceUntilIdle()
-        assertEquals("auto", vm.uiState.value.form.model)
-        assertEquals("default", vm.uiState.value.form.permissionMode)
+
     }
 
     @Test
@@ -1269,31 +1158,31 @@ class NewSessionViewModelTest {
             stored = NewSessionPrefsData(
                 launchSettings = mapOf(
                     "m1" to mapOf(
-                        "claude" to PreferredLaunchSettings(model = "opus", effort = "high", permissionMode = "plan"),
+                        "codex" to PreferredLaunchSettings(model = "gpt-5.4", effort = "high", permissionMode = "read-only"),
                     ),
                 ),
             ),
             draft = NewSessionForm(
                 machineId = "m1",
                 directory = "/wip",
-                agent = "claude",
-                model = "sonnet",
+                agent = "codex",
+                model = "gpt-5.3-codex",
                 effort = "low",
-                permissionMode = "acceptEdits",
+                permissionMode = "autoReview",
             ),
         )
-        val vm = buildViewModel(FakeGateway(), FakeMachineStore(listOf(machine("m1"))), prefs)
+        val vm = buildViewModel(gatewayWithCodexModels("gpt-5.4", "gpt-5.3-codex"), FakeMachineStore(listOf(machine("m1"))), prefs)
         advanceUntilIdle()
 
         // The draft's in-progress selections are not clobbered by prefs.
         val form = vm.uiState.value.form
-        assertEquals("sonnet", form.model)
+        assertEquals("gpt-5.3-codex", form.model)
         assertEquals("low", form.effort)
-        assertEquals("acceptEdits", form.permissionMode)
+        assertEquals("autoReview", form.permissionMode)
 
         // First user agent switch drops the draft protection → sentinels
-        // (nothing remembered for m1×grok), not the draft's stale values.
-        vm.setAgent("grok")
+        // (nothing remembered for m1×agy), not the draft's stale values.
+        vm.setAgent("agy")
         advanceUntilIdle()
         assertEquals("auto", vm.uiState.value.form.model)
         assertEquals("default", vm.uiState.value.form.permissionMode)

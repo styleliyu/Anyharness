@@ -331,38 +331,6 @@ function getPosixProcessCommandLine(pid: number): string | null {
   return commandLine.trim() ? commandLine : null;
 }
 
-function killProcessWindows(pid: number, force: boolean): boolean {
-  if (!isProcessAlive(pid)) {
-    return true;
-  }
-
-  const args = ['/T', '/PID', pid.toString()];
-  if (force) {
-    args.unshift('/F');
-  }
-  try {
-    const result = spawn.sync('taskkill', args, {
-      stdio: 'pipe',
-      windowsHide: true,
-      timeout: SPAWN_SYNC_TIMEOUT_MS,
-    });
-    if (result.error) {
-      return false;
-    }
-
-    if (result.status === 0) {
-      return true;
-    }
-
-    // Process teardown on Windows is racy: by the time taskkill runs, the target
-    // may already be gone, which commonly surfaces as non-zero exit codes
-    // (including 128 in some shells). Treat this as success if PID is no longer alive.
-    return !isProcessAlive(pid);
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Collect a win32 process tree (children first, root last) via CIM ParentProcessId.
  * Used to verify taskkill /T actually cleared descendants — exit 0 is "signalled",
@@ -573,14 +541,9 @@ export async function killProcessTreeByPid(pid: number, force: boolean = false, 
  */
 async function waitForProcessToDie(pid: number, force: boolean): Promise<void> {
   const maxWait = 2000;
-  // Windows isProcessAlive shells out to tasklist; keep the poll coarse so a
-  // stop cannot burn the runner event loop for seconds (#1911 Overseer).
   const pollInterval = isWindows() ? 100 : 20;
   let deadline = Date.now() + maxWait;
 
-  // OS probes are synchronous on Windows. Count their time against the
-  // grace period too, otherwise twenty slow tasklist calls can turn two
-  // seconds of graceful shutdown into a much longer archive request.
   while (Date.now() < deadline && isProcessAlive(pid)) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
@@ -591,7 +554,7 @@ async function waitForProcessToDie(pid: number, force: boolean): Promise<void> {
   if (!force && isProcessAlive(pid)) {
     try {
       if (isWindows()) {
-        killProcessWindows(pid, true);
+        await killProcessWindowsAsync(pid, true);
       } else {
         process.kill(pid, 'SIGKILL');
       }

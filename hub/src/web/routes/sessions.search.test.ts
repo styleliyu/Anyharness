@@ -83,7 +83,7 @@ describe('GET /sessions/search (v0.9.0 Stage 1 · RL-2 & NFR-3.3)', () => {
             })
             const sA2 = makeSession('s-a2', 'ns-a', {
                 updatedAt: 4_000,
-                metadata: { name: 'UI Polish', path: '/repo/beta', host: 'h', flavor: 'agy' }
+                metadata: { name: 'UI Polish', path: '/repo/beta', host: 'h', flavor: 'codex' }
             })
             const sB1 = makeSession('s-b1', 'ns-b', {
                 updatedAt: 9_000,
@@ -99,8 +99,10 @@ describe('GET /sessions/search (v0.9.0 Stage 1 · RL-2 & NFR-3.3)', () => {
             ]
 
             const longReply = `${'context '.repeat(35)}SecretVaultKeyword${' trailing'.repeat(35)}`
-            store.messages.addMessage(createdA2.id, { role: 'user', content: { type: 'text', text: longReply } })
-            store.messages.addMessage(createdB1.id, { role: 'user', content: { type: 'text', text: 'SecretVaultKeyword leaked in ns-b' } })
+            store.messages.addMessage(createdA2.id, { role: 'user', content: { type: 'text', text: longReply } }, 'ns-a-user')
+            store.messages.markMessagesInvoked(createdA2.id, ['ns-a-user'], Date.now())
+            store.messages.addMessage(createdB1.id, { role: 'user', content: { type: 'text', text: 'SecretVaultKeyword leaked in ns-b' } }, 'ns-b-user')
+            store.messages.markMessagesInvoked(createdB1.id, ['ns-b-user'], Date.now())
 
             const app = createSearchApp(store, realSessions)
 

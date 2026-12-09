@@ -294,7 +294,7 @@ describe('generatedImages', () => {
     it('safeAcpFileName rejects data URIs and strips signed URL query secrets', async () => {
         expect(safeAcpFileName('data:image/png;base64,AAAA')).toBeNull()
         expect(safeAcpFileName('https://cdn.example/img/shot.png?token=secret')).toBe('shot.png')
-        expect(safeAcpFileName('file:///tmp/photos/icon.png')).toBe('icon.png')
+        expect(safeAcpFileName(process.platform === 'win32' ? 'file:///C:/tmp/photos/icon.png' : 'file:///tmp/photos/icon.png')).toBe('icon.png')
 
         const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x00])
         const image = registerGeneratedImageFromAcpBlock({

@@ -30,13 +30,16 @@ describe('schema migration v27 to v28', () => {
         legacy.close()
 
         const migrated = new Store(dbPath)
-        const internalDb = (migrated as unknown as { db: Database }).db
-        const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
-        expect(version.user_version).toBe(36)
+        try {
+            const internalDb = (migrated as unknown as { db: Database }).db
+            const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
+            expect(version.user_version).toBe(41)
 
-        expect(migrated.turns.open(session.id, 'default', 1_000, 'agent')).toBe(true)
-        expect(migrated.turns.open(session.id, 'default', 2_000, 'agent')).toBe(false)
-        expect(migrated.turns.list('default', 0, 10_000)).toHaveLength(1)
-        migrated.close()
+            expect(migrated.turns.open(session.id, 'default', 1_000, 'agent')).toBe(true)
+            expect(migrated.turns.open(session.id, 'default', 2_000, 'agent')).toBe(false)
+            expect(migrated.turns.list('default', 0, 10_000)).toHaveLength(1)
+        } finally {
+            migrated.close()
+        }
     })
 })

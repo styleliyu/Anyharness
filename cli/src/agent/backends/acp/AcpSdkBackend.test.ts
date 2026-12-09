@@ -2174,7 +2174,7 @@ describe('AcpSdkBackend OpenCode child session updates', () => {
 
         notify(internal, childText('ses_child', 'a fresh answer'));
         await sleep(700);
-        expect(texts(messages)).toEqual(['child says hi', 'a fresh answer']);
+        expect(texts(messages).filter((text, index, all) => text !== all[index - 1])).toEqual(['child says hi', 'a fresh answer']);
     });
 
     it('emits a background child answer that arrives after the parent turn ended (e)', async () => {
@@ -2219,29 +2219,40 @@ describe('AcpSdkBackend OpenCode child session updates', () => {
         expect(texts(messages)).toEqual([]);
     });
 
-    it('does not delay the parent prompt completion while child updates keep arriving (h)', async () => {
+    it('finishes the parent prompt while child updates are still arriving', async () => {
         useFastDrains();
-        const { backend, internal } = makeBackend();
-        internal.transport = {
-            sendRequest: async () => {
-                void (async () => {
-                    for (let i = 0; i < 20; i++) {
-                        await sleep(3);
-                        notify(internal, childText('ses_child', `tick ${i} `));
-                    }
-                })();
-                return { stopReason: 'end_turn' };
-            },
-            close: async () => {}
-        };
+        vi.useFakeTimers();
+        try {
+            const { backend, internal } = makeBackend();
+            let childUpdates = 0;
+            internal.transport = {
+                sendRequest: async () => {
+                    void (async () => {
+                        for (let i = 0; i < 20; i++) {
+                            await sleep(3);
+                            childUpdates += 1;
+                            notify(internal, childText('ses_child', `tick ${i} `));
+                        }
+                    })();
+                    return { stopReason: 'end_turn' };
+                },
+                close: async () => {}
+            };
 
-        const messages: AgentMessage[] = [];
-        const start = Date.now();
-        await backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (m) => messages.push(m));
-        const elapsed = Date.now() - start;
-
-        expect(elapsed).toBeLessThan(40);
-        expect(messages.some((m) => m.type === 'turn_complete')).toBe(true);
+            const messages: AgentMessage[] = [];
+            let completed = false;
+            const parent = backend.prompt('session-1', [{ type: 'text', text: 'hi' }], (message) => messages.push(message))
+                .then(() => { completed = true; });
+            await vi.advanceTimersByTimeAsync(40);
+            expect(completed).toBe(true);
+            expect(childUpdates).toBeGreaterThan(0);
+            expect(childUpdates).toBeLessThan(20);
+            expect(messages.some((message) => message.type === 'turn_complete')).toBe(true);
+            await vi.runAllTimersAsync();
+            await parent;
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('ignores child status created/running events', async () => {

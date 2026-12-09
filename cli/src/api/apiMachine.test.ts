@@ -358,9 +358,11 @@ describe('ApiMachineClient list-directory handler', () => {
     it('lists in-root directory links and rejects links escaping explicit workspace roots', async () => {
         const outside = mkdtempSync(join(tmpdir(), 'hapi-machine-ls-outside-'))
         mkdirSync(join(workspaceRoot, 'visible-dir', '.git'))
-        symlinkSync(join(workspaceRoot, 'visible-dir'), join(workspaceRoot, 'linked-repo'), 'dir')
-        symlinkSync(outside, join(workspaceRoot, 'escape'), 'dir')
+        symlinkSync(join(workspaceRoot, 'visible-dir'), join(workspaceRoot, 'linked-repo'), process.platform === 'win32' ? 'junction' : 'dir')
+        symlinkSync(outside, join(workspaceRoot, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
         const machine = makeMachine('machine-ls-links')
+        vi.stubEnv('HAPI_WORKSPACE_ACCESS', 'scoped')
+        vi.stubEnv('HAPI_HOST_MODE', undefined)
         const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
         try {
             const result = await callListDirectory(client, machine.id, { path: workspaceRoot })
@@ -379,6 +381,7 @@ describe('ApiMachineClient list-directory handler', () => {
                 .toMatchObject({ success: true })
         } finally {
             client.shutdown()
+            vi.unstubAllEnvs()
             rmSync(outside, { recursive: true, force: true })
         }
     })
@@ -415,13 +418,13 @@ describe('ApiMachineClient connect runner-state advertisement', () => {
         ioMock.mockReset()
     })
 
-    it('advertises piExistingSessionResume with the running state on connect', async () => {
+    it('advertises codexSharedRuntime with the running state on connect', async () => {
         const machine = makeMachine('capability-machine')
         let connectHandler: () => void = () => {}
         const emitWithAck = vi.fn().mockResolvedValue({
             result: 'success',
             version: 2,
-            runnerState: { status: 'running', capabilities: { piExistingSessionResume: true } }
+            runnerState: { status: 'running', capabilities: { codexSharedRuntime: true } }
         })
         const socket = {
             on: vi.fn((event: string, handler: () => void) => {
@@ -443,7 +446,7 @@ describe('ApiMachineClient connect runner-state advertisement', () => {
             expect(emitWithAck).toHaveBeenCalledWith('machine-update-state', expect.objectContaining({
                 runnerState: expect.objectContaining({
                     status: 'running',
-                    capabilities: expect.objectContaining({ piExistingSessionResume: true })
+                    capabilities: expect.objectContaining({ codexSharedRuntime: true })
                 })
             }))
         } finally {

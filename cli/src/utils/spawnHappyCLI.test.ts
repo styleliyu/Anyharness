@@ -106,7 +106,7 @@ describe('spawnHappyCLI windowsHide behavior', () => {
     expect(options.windowsHide).toBe(true);
   });
 
-  it('does not set windowsHide when platform is win32 but detached is false', async () => {
+  it('hides the Windows child even when detached is false', async () => {
     setPlatform('win32');
     const { spawnHappyCLI } = await import('./spawnHappyCLI');
 
@@ -117,7 +117,7 @@ describe('spawnHappyCLI windowsHide behavior', () => {
 
     const options = getSpawnOptionsOrThrow();
     expect(options.detached).toBe(false);
-    expect('windowsHide' in options).toBe(false);
+    expect('windowsHide' in options).toBe(true);
   });
 
   it('does not set windowsHide on non-win32 even when detached=true', async () => {

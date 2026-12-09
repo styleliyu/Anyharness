@@ -7,6 +7,8 @@ export default defineConfig({
         environment: 'node',
         include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
         exclude: [
+            // Runs under Bun in test:win because the reader uses bun:sqlite.
+            'src/modules/common/localAgentSessions.scratch.test.ts',
             // Runner integration tests spawn real detached runner/session
             // process trees and must run serially through the dedicated
             // integration project (`bun run test:integration`, see

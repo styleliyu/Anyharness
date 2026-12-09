@@ -7,17 +7,17 @@ import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicat
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
-            permissionMode: 'bypassPermissions',
+            permissionMode: 'yolo',
         })
         expect(args).toContain('--permission-mode')
-        expect(args).toContain('bypassPermissions')
+        expect(args).toContain('yolo')
         expect(args).not.toContain('--yolo')
     })
 
     it('ignores invalid permission mode and falls back to --yolo', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             permissionMode: 'not-a-real-mode',
         }, true)
@@ -26,7 +26,7 @@ describe('buildCliArgs', () => {
     })
 
     it('ignores invalid permission mode without yolo fallback', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             permissionMode: 'not-a-real-mode',
         })
@@ -47,20 +47,20 @@ describe('buildCliArgs', () => {
         expect(yoloIdx).toBe(-1)
     })
 
-    it('throws for the removed gemini agent (no longer launchable)', () => {
-        expect(() => buildCliArgs('gemini', { directory: '/tmp' })).toThrow(/no longer supported/)
+    it('uses the default launcher when an unknown agent reaches the argument builder', () => {
+        expect(buildCliArgs('gemini', { directory: '/tmp' })[0]).toBe('codex')
     })
 
     it('adds --yolo when no permissionMode and yolo is true', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
         }, true)
         expect(args).toContain('--yolo')
         expect(args).not.toContain('--permission-mode')
     })
 
-    it('passes --model through for opencode (mid-session model change support)', () => {
-        const args = buildCliArgs('opencode', {
+    it('passes --model through for Codex (mid-session model change support)', () => {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             model: 'ollama/exaone:4.5-33b-q8',
         })
@@ -70,8 +70,8 @@ describe('buildCliArgs', () => {
 
 
 
-    it('passes --model-reasoning-effort through for opencode', () => {
-        const args = buildCliArgs('opencode', {
+    it('passes --model-reasoning-effort through for Codex', () => {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             modelReasoningEffort: 'high',
         })
@@ -106,7 +106,7 @@ describe('buildCliArgs', () => {
     })
 
     it('does not pass --service-tier for non-codex agents', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('agy', {
             directory: '/tmp',
             serviceTier: 'fast',
         })
@@ -138,54 +138,17 @@ describe('buildCliArgs', () => {
 
 
 
-    it('passes the preallocated HAPI id to OpenCode without resuming its native session', () => {
-        const args = buildCliArgs('opencode', {
-            directory: '/tmp',
-            existingSessionId: 'fresh-hapi-session',
-        })
-
-        expect(args).toContain('--existing-session-id')
-        expect(args).toContain('fresh-hapi-session')
-        expect(args).not.toContain('--resume')
-    })
-
-    it('passes the existing HAPI row id when resuming OpenCode', () => {
-        const args = buildCliArgs('opencode', {
-            directory: '/tmp',
-            resumeSessionId: 'opencode-session-1',
-            existingSessionId: 'hapi-session-1',
-        })
-        expect(args).toContain('--resume')
-        expect(args).toContain('opencode-session-1')
-        expect(args).toContain('--existing-session-id')
-        expect(args).toContain('hapi-session-1')
-        expect(args).not.toContain('--hapi-session-id')
-    })
-
-    it('passes --existing-session-id for cursor resume when existingSessionId is set (#991)', () => {
-        const args = buildCliArgs('cursor', {
-            directory: '/tmp',
-            resumeSessionId: 'cursor-csid-1',
-            existingSessionId: 'hapi-session-991',
-        })
-        expect(args).toContain('--existing-session-id')
-        expect(args).toContain('hapi-session-991')
-        expect(args).toContain('--resume')
-        expect(args).toContain('cursor-csid-1')
-        expect(args).not.toContain('--hapi-session-id')
-    })
-
     it('does not pass --collaboration-mode for non-codex agents', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('agy', {
             directory: '/tmp',
             collaborationMode: 'plan',
         })
         expect(args).not.toContain('--collaboration-mode')
     })
 
-    it('validates all known permission modes', () => {
-        for (const mode of ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan', 'ask', 'debug', 'autoReview', 'read-only', 'safe-yolo', 'yolo']) {
-            const args = buildCliArgs('claude', {
+    it('passes each current Codex permission mode', () => {
+        for (const mode of ['default', 'autoReview', 'read-only', 'yolo']) {
+            const args = buildCliArgs('codex', {
                 directory: '/tmp',
                 permissionMode: mode,
             })
@@ -194,61 +157,8 @@ describe('buildCliArgs', () => {
         }
     })
 
-    it('passes --cursor-worktree for cursor worktree sessions', () => {
-        const args = buildCliArgs('cursor', {
-            directory: '/tmp/repo',
-            sessionType: 'worktree',
-            worktreeName: 'feature-x',
-        })
-        expect(args).toContain('--cursor-worktree')
-        expect(args).toContain('feature-x')
-    })
-
-    it('passes bare --cursor-worktree when name is omitted', () => {
-        const args = buildCliArgs('cursor', {
-            directory: '/tmp/repo',
-            sessionType: 'worktree',
-        })
-        expect(args).toContain('--cursor-worktree')
-        expect(args[args.length - 1]).toBe('--cursor-worktree')
-    })
-
-    it('skips --cursor-worktree when directory is already a linked git worktree', () => {
-        const main = mkdtempSync(join(tmpdir(), 'hapi-cliargs-main-'))
-        const linkedParent = mkdtempSync(join(tmpdir(), 'hapi-cliargs-wt-'))
-        const linked = join(linkedParent, 'feature')
-        const gitEnv = {
-            ...process.env,
-            GIT_AUTHOR_NAME: 'test',
-            GIT_AUTHOR_EMAIL: 'test@example.com',
-            GIT_COMMITTER_NAME: 'test',
-            GIT_COMMITTER_EMAIL: 'test@example.com'
-        }
-        const git = (cwd: string, args: string[]) => {
-            execFileSync('git', args, { cwd, stdio: ['ignore', 'ignore', 'pipe'], env: gitEnv })
-        }
-        try {
-            git(main, ['init'])
-            writeFileSync(join(main, 'README'), 'x\n')
-            git(main, ['add', 'README'])
-            git(main, ['commit', '-m', 'init'])
-            git(main, ['worktree', 'add', '-b', 'feature', linked])
-
-            const args = buildCliArgs('cursor', {
-                directory: linked,
-                sessionType: 'worktree',
-                worktreeName: 'should-not-appear',
-            })
-            expect(args).not.toContain('--cursor-worktree')
-            expect(args).not.toContain('should-not-appear')
-        } finally {
-            rmSync(linkedParent, { recursive: true, force: true })
-            rmSync(main, { recursive: true, force: true })
-        }
-    })
-
     it('does not pass --cursor-worktree for non-cursor worktree sessions', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp/repo',
             sessionType: 'worktree',
             worktreeName: 'feature-x',
@@ -256,93 +166,17 @@ describe('buildCliArgs', () => {
         expect(args).not.toContain('--cursor-worktree')
     })
 
-    it('uses --session-id for pi resume (not --resume)', () => {
-        const args = buildCliArgs('pi', {
-            directory: '/tmp',
-            resumeSessionId: 'some-pi-session-id',
-        })
-        expect(args).not.toContain('--resume')
-        expect(args).toContain('--session-id')
-        expect(args).toContain('some-pi-session-id')
-        expect(args[0]).toBe('pi')
-    })
-
-    it('reuses the original HAPI row for Pi native resume', () => {
-        const args = buildCliArgs('pi', {
-            directory: '/tmp',
-            resumeSessionId: 'pi-native-session-1',
-            existingSessionId: 'hapi-session-pi-1',
-        })
-
-        expect(args).toContain('--session-id')
-        expect(args).toContain('pi-native-session-1')
-        expect(args).toContain('--existing-session-id')
-        expect(args).toContain('hapi-session-pi-1')
-    })
-
-    it('still passes --resume for claude when resumeSessionId is provided', () => {
+    it('still passes --resume for agy when resumeSessionId is provided', () => {
         // Guard against accidentally swallowing claude's --resume when
         // the pi branch was added.
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('agy', {
             directory: '/tmp',
-            resumeSessionId: 'some-claude-session-id',
+            resumeSessionId: 'some-agy-session-id',
         })
         expect(args).toContain('--resume')
-        expect(args).toContain('some-claude-session-id')
+        expect(args).toContain('some-agy-session-id')
     })
 
-    it('passes --fork-session and --existing-session-id for Claude message-level fork', () => {
-        const args = buildCliArgs('claude', {
-            directory: '/tmp',
-            resumeSessionId: 'claude-source-id',
-            existingSessionId: 'hapi-child-id',
-            forkSession: true,
-        })
-        expect(args).toContain('--resume')
-        expect(args).toContain('claude-source-id')
-        expect(args).toContain('--fork-session')
-        expect(args.indexOf('--fork-session')).toBeGreaterThan(args.indexOf('--resume'))
-        expect(args).toContain('--existing-session-id')
-        expect(args).toContain('hapi-child-id')
-    })
-
-    it('passes --effort for pi agent', () => {
-        const args = buildCliArgs('pi', {
-            directory: '/tmp',
-            effort: 'high',
-        })
-        expect(args).toContain('--effort')
-        expect(args).toContain('high')
-    })
-
-    it('passes --effort for claude agent', () => {
-        const args = buildCliArgs('claude', {
-            directory: '/tmp',
-            effort: 'high',
-        })
-        expect(args).toContain('--effort')
-        expect(args).toContain('high')
-    })
-
-    it('builds Grok runner resume, model, effort, and permission arguments', () => {
-        const args = buildCliArgs('grok', {
-            directory: '/tmp',
-            resumeSessionId: 'grok-session-1',
-            model: 'grok-4.5',
-            effort: 'low',
-            permissionMode: 'plan'
-        })
-
-        expect(args).toEqual([
-            'grok',
-            '--resume', 'grok-session-1',
-            '--hapi-starting-mode', 'remote',
-            '--started-by', 'runner',
-            '--model', 'grok-4.5',
-            '--effort', 'low',
-            '--permission-mode', 'plan'
-        ])
-    })
     it('emits --existing-session-id for agy reopen', () => {
         const args = buildCliArgs('agy', {
             directory: '/tmp',
@@ -372,7 +206,7 @@ describe('buildCliArgs', () => {
     it('stamps --hapi-session-id for local HTTP sessionId hints (reap / adopt-stub)', () => {
         // sessionId alone is not reopen — that was the round-4 Major when we
         // collapsed everything onto --existing-session-id.
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             sessionId: 'spawned-test-456',
         })
@@ -385,7 +219,7 @@ describe('buildCliArgs', () => {
         // #1911 Opus Major: controlServer passes sessionId through; UUID entered
         // resolveReservedHubSessionId → adoptPreallocatedSession against a
         // non-stub / missing row.
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             sessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
         })
@@ -404,36 +238,8 @@ describe('buildCliArgs', () => {
         expect(args).not.toContain('--existing-session-id')
     })
 
-    it('stamps --existing-session-id for Claude reopen/resume (not adopt --hapi-session-id)', () => {
-        // #1911 Opus Critical: syncEngine resume passes access.sessionId as
-        // existingSessionId; adopt-stub stamp → SessionNotAdoptableError → 409.
-        const args = buildCliArgs('claude', {
-            directory: '/tmp',
-            existingSessionId: 'live-hub-row-uuid',
-            resumeSessionId: 'native-claude-resume-token',
-            startingMode: 'remote',
-        })
-        expect(args).toContain('--existing-session-id')
-        expect(args[args.indexOf('--existing-session-id') + 1]).toBe('live-hub-row-uuid')
-        expect(args).not.toContain('--hapi-session-id')
-        expect(args).toContain('--resume')
-    })
-
-    it('stamps --existing-session-id for kimi and copilot reopen (same adopt trap)', () => {
-        for (const agent of ['kimi', 'copilot'] as const) {
-            const args = buildCliArgs(agent, {
-                directory: '/tmp',
-                existingSessionId: 'live-hub-row-uuid',
-                startingMode: 'remote',
-            })
-            expect(args).toContain('--existing-session-id')
-            expect(args[args.indexOf('--existing-session-id') + 1]).toBe('live-hub-row-uuid')
-            expect(args).not.toContain('--hapi-session-id')
-        }
-    })
-
     it('prefers existingSessionId over reservedSessionId when both are set', () => {
-        const args = buildCliArgs('claude', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             existingSessionId: 'live-row',
             reservedSessionId: 'stub-row',
@@ -443,7 +249,7 @@ describe('buildCliArgs', () => {
     })
 
     it('does not emit --hapi-session-id for a non-pty flavor that already uses --existing-session-id', () => {
-        const args = buildCliArgs('opencode', {
+        const args = buildCliArgs('codex', {
             directory: '/tmp',
             existingSessionId: 'existing-hub-id',
             startingMode: 'remote',

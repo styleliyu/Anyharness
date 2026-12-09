@@ -1077,7 +1077,7 @@ describe('explicit title action metadata refresh', () => {
 })
 
 describe('ApiSessionClient runtime heartbeat', () => {
-    it('replays the latest runtime when the socket connects (#2053)', () => {
+    it('replays the latest runtime when the socket connects (#2053)', async () => {
         const client = new ApiSessionClient('token', createSession())
         const socket = socketHarness.sockets.at(-1)!
         socket.connected = false
@@ -1087,6 +1087,7 @@ describe('ApiSessionClient runtime heartbeat', () => {
         expect(socket.emitted).toEqual([])
 
         socket.triggerConnect()
+        await Promise.resolve()
         expect(socket.emitted.filter((entry) => entry.event === 'session-alive').map((entry) => entry.args[0])).toEqual([
             { sid: client.sessionId, time: expect.any(Number), thinking: true, mode: 'remote', permissionMode: 'yolo' }
         ])

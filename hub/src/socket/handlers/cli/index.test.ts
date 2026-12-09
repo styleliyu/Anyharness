@@ -57,18 +57,18 @@ describe('cli handler session-access memo', () => {
             store,
             rpcRegistry: anyRegistry,
             terminalRegistry: anyRegistry,
-            onSessionAlive: alive
+            onSessionReady: alive
         })
 
         // Burst of events against the same session: one store read, many events.
         for (let i = 0; i < 5; i += 1) {
-            socket.trigger('session-alive', { sid: session.id, time: Date.now() })
+            socket.trigger('session-ready', { sid: session.id, time: Date.now() })
         }
         expect(alive).toHaveBeenCalledTimes(5)
         expect(byNamespaceCalls).toBe(1)
 
         // A different session id misses the cache.
-        socket.trigger('session-alive', { sid: 'other-session', time: Date.now() })
+        socket.trigger('session-ready', { sid: 'other-session', time: Date.now() })
         expect(byNamespaceCalls).toBe(2)
         store.close()
     })
@@ -91,8 +91,8 @@ describe('cli handler session-access memo', () => {
             terminalRegistry: anyRegistry
         })
 
-        socket.trigger('session-alive', { sid: 'missing', time: Date.now() })
-        socket.trigger('session-alive', { sid: 'missing', time: Date.now() })
+        socket.trigger('session-ready', { sid: 'missing', time: Date.now() })
+        socket.trigger('session-ready', { sid: 'missing', time: Date.now() })
         expect(plainCalls).toBe(2)
         expect(socket.emitted.filter(({ event }) => event === 'error')).toHaveLength(2)
         store.close()
@@ -118,11 +118,11 @@ describe('cli handler session-access memo', () => {
             terminalRegistry: anyRegistry
         })
 
-        socket.trigger('session-alive', { sid: session.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: session.id, time: Date.now() })
         expect(byNamespaceCalls).toBe(1)
 
         await new Promise((resolve) => setTimeout(resolve, 1100))
-        socket.trigger('session-alive', { sid: session.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: session.id, time: Date.now() })
         expect(byNamespaceCalls).toBe(2)
         store.close()
     })
@@ -147,17 +147,17 @@ describe('cli handler session-access memo', () => {
             store,
             rpcRegistry: anyRegistry,
             terminalRegistry: anyRegistry,
-            onSessionAlive: alive
+            onSessionReady: alive
         })
 
         // A-B-A interleave within the TTL: a single-slot memo thrashes to a
         // miss on every event here (one runner socket multiplexes concurrent
         // sessions); the per-session map must resolve each session once.
-        socket.trigger('session-alive', { sid: a.id, time: Date.now() })
-        socket.trigger('session-alive', { sid: b.id, time: Date.now() })
-        socket.trigger('session-alive', { sid: a.id, time: Date.now() })
-        socket.trigger('session-alive', { sid: b.id, time: Date.now() })
-        socket.trigger('session-alive', { sid: a.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: a.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: b.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: a.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: b.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: a.id, time: Date.now() })
         expect(byNamespaceCalls).toBe(2)
         expect(alive).toHaveBeenCalledTimes(5)
         store.close()
@@ -187,16 +187,16 @@ describe('cli handler session-access memo', () => {
         })
 
         for (const id of ids) {
-            socket.trigger('session-alive', { sid: id, time: Date.now() })
+            socket.trigger('session-ready', { sid: id, time: Date.now() })
         }
         const afterFirstPass = byNamespaceCalls
 
         // The newest entry is still cached.
-        socket.trigger('session-alive', { sid: ids[69], time: Date.now() })
+        socket.trigger('session-ready', { sid: ids[69], time: Date.now() })
         expect(byNamespaceCalls).toBe(afterFirstPass)
 
         // The oldest entries were evicted once the cache exceeded its cap.
-        socket.trigger('session-alive', { sid: ids[0], time: Date.now() })
+        socket.trigger('session-ready', { sid: ids[0], time: Date.now() })
         expect(byNamespaceCalls).toBe(afterFirstPass + 1)
         store.close()
     })
@@ -222,7 +222,7 @@ describe('cli handler session-access memo', () => {
         })
 
         // Warm the memo with a metadata-less snapshot of the session.
-        socket.trigger('session-alive', { sid: session.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: session.id, time: Date.now() })
         expect(byNamespaceCalls).toBe(1)
 
         // A hub-side write lands the hub-owned key AFTER the memo was warmed.
@@ -278,7 +278,7 @@ describe('cli handler session-access memo', () => {
         })
 
         // Warm the memo.
-        socket.trigger('session-alive', { sid: session.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: session.id, time: Date.now() })
         expect(byNamespaceCalls).toBe(1)
 
         // Hub-side delete (webapp API, session merge — every path funnels
@@ -288,7 +288,7 @@ describe('cli handler session-access memo', () => {
         // Well inside the TTL, the next event must not be served from the
         // memo: the deletion bumped the epoch, forcing a fresh resolve that
         // denies instead of authorizing events against the deleted row.
-        socket.trigger('session-alive', { sid: session.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: session.id, time: Date.now() })
         expect(byNamespaceCalls).toBe(2)
         expect(socket.emitted.filter(({ event }) => event === 'error')).toHaveLength(1)
         store.close()
@@ -317,7 +317,7 @@ describe('cli handler session-access memo', () => {
         })
 
         // Warm the memo while the session has no capabilities.
-        socket.trigger('session-alive', { sid: session.id, time: Date.now() })
+        socket.trigger('session-ready', { sid: session.id, time: Date.now() })
         expect(byNamespaceCalls).toBe(1)
 
         // Capabilities land via a metadata write (hub side, e.g. a merge

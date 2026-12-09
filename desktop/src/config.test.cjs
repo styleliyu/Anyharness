@@ -469,25 +469,40 @@ describe('persistent desktop configuration', () => {
             payload: { id: '33333333-3333-4333-8333-333333333333', cwd: projectB }
         }) + '\n');
 
-        // Seed DSH workspace.json pointing to projectB and excluded ~/.codex
+        fs.writeFileSync(path.join(codexSessDir, 's3.jsonl'), JSON.stringify({
+            type: 'session_meta',
+            payload: { id: '44444444-4444-4444-8444-444444444444', cwd: codexHome }
+        }) + '\n');
+
         const dshHome = path.join(fakeUserHome, '.dsh');
-        fs.mkdirSync(path.join(dshHome, 'storages'), { recursive: true });
-        fs.writeFileSync(path.join(dshHome, 'storages', 'workspace.json'), JSON.stringify({
-            tables: {
-                workspaces: {
-                    w1: { path: projectB, updatedAt: '2026-12-02T11:00:00Z' },
-                    w2: { path: codexHome, updatedAt: '2026-12-02T11:05:00Z' }
-                }
-            }
-        }));
+        const storageDir = path.join(dshHome, 'storages');
+        fs.mkdirSync(storageDir, { recursive: true });
+        const workspaceFile = path.join(storageDir, 'workspace.json');
+        const workspaceB = { path: projectB, updatedAt: '2026-12-02T11:00:00Z' };
+        fs.writeFileSync(workspaceFile, JSON.stringify({ tables: { workspaces: { w1: workspaceB } } }));
 
         const discoveryOpts = { home: fakeUserHome, codexHome, agyHomes: [agyHome], dshHomes: [dshHome], excludeTemp: false };
+        const canonicalCodexHome = fs.realpathSync(codexHome).toLowerCase();
+        const isCodexHome = item => item.path.toLowerCase() === canonicalCodexHome;
+        const implicit = discoverAgentWorkspaces(discoveryOpts);
+        expect(implicit).toHaveLength(2);
+        expect(implicit.find(isCodexHome)).toBeUndefined();
+
+        const explicitCodexWorkspace = { path: codexHome, updatedAt: '2026-12-02T11:05:00Z' };
+        fs.writeFileSync(workspaceFile, JSON.stringify({
+            tables: { workspaces: { w1: workspaceB, w2: explicitCodexWorkspace } }
+        }));
+        clearWorkspaceDiscoveryCache();
         const discovered = discoverAgentWorkspaces(discoveryOpts);
-        expect(discovered).toHaveLength(2);
+        expect(discovered).toHaveLength(3);
+        expect(discovered.find(isCodexHome)?.sources).toEqual(['dsh']);
         const entryA = discovered.find(item => item.path.toLowerCase() === fs.realpathSync(projectA).toLowerCase());
         const entryB = discovered.find(item => item.path.toLowerCase() === fs.realpathSync(projectB).toLowerCase());
         expect(entryA.sources.sort()).toEqual(['agy', 'codex']);
         expect(entryB.sources.sort()).toEqual(['codex', 'dsh']);
+
+        fs.writeFileSync(workspaceFile, JSON.stringify({ tables: { workspaces: { w1: workspaceB } } }));
+        clearWorkspaceDiscoveryCache();
 
         // Wire mock running unified Host controller
         const controller = new Controller(home, 'hapi.exe');

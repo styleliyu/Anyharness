@@ -594,7 +594,7 @@ describe('sessions routes', () => {
 
         expect(response.status).toBe(400)
         expect(await response.json()).toEqual({
-            error: 'Model reasoning effort is only supported for Codex and OpenCode sessions'
+            error: 'Model reasoning effort is only supported for Codex sessions'
         })
         expect(applySessionConfigCalls).toEqual([])
     })
@@ -820,27 +820,27 @@ describe('sessions routes', () => {
         })
 
         expect(response.status).toBe(400)
-        expect(await response.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
+        expect(await response.json()).toEqual({ error: 'Invalid body' })
         expect(applySessionConfigCalls).toEqual([])
     })
 
     it('applies permission mode changes for inactive sessions', async () => {
         const session = createSession({
             active: false,
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex' }
         })
         const { app, applySessionConfigCalls } = createApp(session)
 
         const response = await app.request('/api/sessions/session-1/permission-mode', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ mode: 'bypassPermissions' })
+            body: JSON.stringify({ mode: 'yolo' })
         })
 
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual({ ok: true })
         expect(applySessionConfigCalls).toEqual([
-            ['session-1', { permissionMode: 'bypassPermissions' }]
+            ['session-1', { permissionMode: 'yolo' }]
         ])
     })
 
@@ -854,7 +854,7 @@ describe('sessions routes', () => {
         const response = await app.request('/api/sessions/session-1/resume', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ permissionMode: 'bypassPermissions' })
+            body: JSON.stringify({ permissionMode: 'always-proceed' })
         })
 
         expect(response.status).toBe(400)
@@ -863,7 +863,7 @@ describe('sessions routes', () => {
     it('passes permissionMode from resume body to resumeSession', async () => {
         const session = createSession({
             active: false,
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex' }
         })
         let capturedResumeOpts: { permissionMode?: string } | undefined
         const { app } = createApp(session, {
@@ -876,11 +876,11 @@ describe('sessions routes', () => {
         const response = await app.request('/api/sessions/session-1/resume', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ permissionMode: 'bypassPermissions' })
+            body: JSON.stringify({ permissionMode: 'yolo' })
         })
 
         expect(response.status).toBe(200)
-        expect(capturedResumeOpts).toEqual({ permissionMode: 'bypassPermissions' })
+        expect(capturedResumeOpts).toEqual({ permissionMode: 'yolo' })
     })
 
     it('returns 409 when resume token is unavailable', async () => {
@@ -943,7 +943,7 @@ describe('sessions routes', () => {
             metadata: {
                 path: '/tmp/project',
                 host: 'localhost',
-                flavor: 'agy',
+                flavor: 'codex',
                 codexSessionId: 'codex-thread-1',
                 lifecycleState: 'archived',
                 archivedBy: 'cli',
@@ -996,7 +996,7 @@ describe('sessions routes', () => {
         const response = await app.request('/api/sessions/missing-id/reopen', { method: 'POST' })
 
         expect(response.status).toBe(404)
-        expect(await response.json()).toEqual({ error: 'Session not found' })
+        expect(await response.json()).toEqual({ error: 'Session not found', code: 'session_not_found' })
     })
 
     it('maps engine resume_unavailable into a 409', async () => {
@@ -1216,7 +1216,7 @@ describe('sessions routes', () => {
             const response = await app.request('/api/sessions/missing-id/archive', { method: 'POST' })
 
             expect(response.status).toBe(404)
-            expect(await response.json()).toEqual({ error: 'Session not found' })
+            expect(await response.json()).toEqual({ error: 'Session not found', code: 'session_not_found' })
         })
 
         it('returns 409 for an inactive non-archived row whose lifecycle is not running', async () => {

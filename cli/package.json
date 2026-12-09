@@ -30,10 +30,10 @@
     "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit",
     "build:exe": "bun run scripts/build-executable.ts",
     "tools:unpack": "bun run scripts/unpack-tools.ts",
-    "test": "bun run tools:unpack && vitest run",
+    "test": "bun run tools:unpack && bun run test:win",
     "test:integration": "bun run tools:unpack && vitest run --config vitest.integration.config.ts",
     "test:integration:stress": "bun run tools:unpack && HAPI_RUN_STRESS_TESTS=true vitest run --config vitest.integration.config.ts",
-    "test:win": "vitest run",
+    "test:win": "bun test src/modules/common/localAgentSessions.scratch.test.ts && node ./node_modules/vitest/vitest.mjs run",
     "dev": "bun src/index.ts",
     "dev:local-server": "bun --env-file .env.dev-local-server src/index.ts",
     "dev:integration-test-env": "bun --env-file .env.integration-test src/index.ts"

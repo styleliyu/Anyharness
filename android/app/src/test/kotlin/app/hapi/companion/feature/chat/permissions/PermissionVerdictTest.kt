@@ -71,13 +71,10 @@ class PermissionVerdictTest {
     }
 
     @Test fun codexSessionDetectedByFlavorFamilyAndToolPrefixes() {
-        for (flavor in listOf("codex", "gemini", "grok", "kimi", "copilot", "opencode", "cursor")) {
-            assertTrue(PermissionVerdicts.isCodexSession(flavor, "shell"), "flavor=$flavor")
-        }
-        for (tool in listOf("CodexTodo", "GeminiSearch", "OpenCodeRun", "CopilotEdit", "CursorCreatePlan")) {
-            assertTrue(PermissionVerdicts.isCodexSession(null, tool), "tool=$tool")
-        }
-        assertFalse(PermissionVerdicts.isCodexSession("claude", "Bash"))
+        assertTrue(PermissionVerdicts.isCodexSession("codex", "shell"))
+        assertTrue(PermissionVerdicts.isCodexSession(null, "CodexTodo"))
+        assertFalse(PermissionVerdicts.isCodexSession("agy", "Bash"))
+        assertFalse(PermissionVerdicts.isCodexSession("dsh", "Bash"))
         assertFalse(PermissionVerdicts.isCodexSession(null, "Bash"))
     }
 

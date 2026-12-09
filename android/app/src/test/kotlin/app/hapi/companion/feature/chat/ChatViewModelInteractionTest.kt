@@ -1024,7 +1024,7 @@ class ChatViewModelInteractionTest {
 
     @Test
     fun `steer posts and an invoked answer reconciles a missed consume`() = runTest {
-        val harness = InteractionHarness(this, detail(thinking = true))
+        val harness = InteractionHarness(this, detail(flavor = "codex", thinking = true))
         harness.viewModel.start()
         val window = harness.window()
         window.ingestSseMessages(
@@ -1575,36 +1575,14 @@ class ChatViewModelInteractionTest {
     }
 
     @Test
-    fun `permission mode switch is withheld for terminal-controlled copilot sessions`() = runTest {
-        val harness = InteractionHarness(
-            this,
-            detail(
-                flavor = "copilot",
-                permissionMode = "read-only",
-                agentState = AgentState(controlledByUser = true),
-            ),
-        )
-        harness.viewModel.start()
-        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
-
-        harness.viewModel.setPermissionMode(PermissionMode.Yolo)
-        testScheduler.advanceUntilIdle()
-
-        // Web parity: the switcher callback is withheld (SessionChat.tsx:
-        // 2159-2163) — no request, no optimistic flip.
-        assertTrue(harness.api.configCalls.value.none { it.startsWith("mode:") })
-        assertEquals("read-only", harness.sessionStore.currentDetail(IX_SESSION)?.permissionMode)
-    }
-
-    @Test
-    fun `permission mode switch survives terminal control outside copilot and shared-clients copilot`() = runTest {
+    fun `permission mode switch stays available for shared Codex sessions`() = runTest {
         val sharedClients = detail(
-            flavor = "copilot",
+            flavor = "codex",
             permissionMode = "read-only",
             agentState = AgentState(controlledByUser = true),
         ).copy(
             metadata = SessionMetadata(
-                path = "/repo", host = "devbox", flavor = "copilot",
+                path = "/repo", host = "devbox", flavor = "codex",
                 capabilities = SessionCapabilities(concurrentClients = true),
             ),
         )
@@ -1616,13 +1594,6 @@ class ChatViewModelInteractionTest {
         harness.api.configCalls.first { "mode:yolo" in it }
         testScheduler.advanceUntilIdle()
 
-        // Terminal-controlled claude keeps the switcher: only copilot loses
-        // it on web (controlledByUser derivation matches SessionChat.tsx:996).
-        harness.sessionStore.setDetail(
-            detail(flavor = "claude", agentState = AgentState(controlledByUser = true)),
-        )
-        harness.viewModel.setPermissionMode(PermissionMode.Plan)
-        harness.api.configCalls.first { "mode:plan" in it }
     }
 
     @Test
@@ -1954,12 +1925,13 @@ class ChatViewModelInteractionTest {
 
     @Test
     fun `file RPC failure degrades silently to session-only rows`() = runTest {
-        val harness = InteractionHarness(this, detail(flavor = "copilot"))
+        val harness = InteractionHarness(this, detail(flavor = "codex"))
         harness.sessionStore.summaries.value = listOf(peerSummary("sess-peer-01"))
         harness.api.fileSearchFailure = RuntimeException("hub says no")
         harness.viewModel.start()
 
         harness.viewModel.setComposerText("@peer")
+        testScheduler.advanceUntilIdle()
         val suggestions = harness.viewModel.mentionSuggestions.first { it.isNotEmpty() }
 
         assertEquals(listOf("session:sess-peer-01"), suggestions.map { it.key })

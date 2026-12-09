@@ -298,7 +298,7 @@ describe('machines routes', () => {
             body: JSON.stringify({
                 directory: '/tmp/project',
                 agent: 'codex',
-                permissionMode: 'read-only'
+                permissionMode: 'always-proceed'
             })
         })
         expect(response.status).toBe(400)

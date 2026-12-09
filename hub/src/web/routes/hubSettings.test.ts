@@ -12,7 +12,7 @@ import { writeSessionSummaryInChatEnabled } from '../../config/sessionSummaryInC
 const directories: string[] = []
 const stockPeerSpawnDefaults = {
     ...STOCK_PEER_SPAWN_DEFAULTS,
-    permissionMode: 'bypassPermissions' as const
+    permissionMode: 'yolo' as const
 }
 
 afterEach(async () => {
@@ -90,9 +90,9 @@ describe('GET/PUT /api/hub-settings', () => {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
                 peerSpawnDefaults: {
-                    agent: 'cursor',
-                    permissionMode: 'yolo',
-                    models: { cursor: 'auto' }
+                    agent: 'agy',
+                    permissionMode: 'request-review',
+                    models: { agy: 'Gemini 3 Pro' }
                 }
             })
         })
@@ -101,12 +101,9 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryContract: false,
             sessionSummaryInChat: false,
             peerSpawnDefaults: {
-                agent: 'cursor',
-                permissionMode: 'yolo',
-                models: {
-                    claude: 'sonnet',
-                    cursor: 'auto'
-                }
+                agent: 'agy',
+                permissionMode: 'request-review',
+                models: { agy: 'Gemini 3 Pro' }
             }
         })
     })
@@ -143,9 +140,7 @@ describe('GET/PUT /api/hub-settings', () => {
             peerSpawnDefaults: {
                 agent: 'codex',
                 permissionMode: 'default',
-                models: {
-                    claude: 'sonnet'
-                }
+                models: {}
             }
         })
     })

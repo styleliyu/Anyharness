@@ -82,7 +82,6 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             display_image: { approval_mode: 'prompt' },
             display_video: { approval_mode: 'prompt' },
             display_media: { approval_mode: 'prompt' },
-            list_peers: { approval_mode: 'approve' },
             skill_lookup: { approval_mode: 'approve' }
         })
     })
@@ -104,7 +103,6 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             display_image: { approval_mode: 'prompt' },
             display_video: { approval_mode: 'prompt' },
             display_media: { approval_mode: 'prompt' },
-            list_peers: { approval_mode: 'approve' }
         })
     })
 

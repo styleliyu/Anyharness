@@ -24,8 +24,8 @@ describe('GET /api/activity', () => {
                 path: '/Users/me/project',
                 host: 'studio.local',
                 machineId: 'machine-1',
-                flavor: 'claude',
-                claudeSessionId: 'claude-123',
+                flavor: 'codex',
+                codexSessionId: 'codex-123',
                 name: 'Fix the build'
             }, null, 'default')
             store.sessions.updateSessionAgentState(session.id, {
@@ -49,8 +49,8 @@ describe('GET /api/activity', () => {
             expect(body.sessions).toHaveLength(1)
             expect(body.sessions[0]).toMatchObject({
                 id: session.id,
-                flavor: 'claude',
-                agentSessionId: 'claude-123',
+                flavor: 'codex',
+                agentSessionId: 'codex-123',
                 machineId: 'machine-1',
                 host: 'studio.local',
                 machineName: 'Studio',

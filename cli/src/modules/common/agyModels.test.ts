@@ -3,6 +3,7 @@ import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const spawnMock = vi.hoisted(() => vi.fn())
+vi.mock('@/agent/agentLaunchCommand', () => ({ getAgentLaunchCommand: () => 'agy' }))
 vi.mock('node:child_process', () => ({ spawn: spawnMock }))
 
 import {

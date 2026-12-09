@@ -2,29 +2,32 @@
  * Tests for low-level ripgrep wrapper
  */
 
+import { existsSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
-import { matchesFileSearchPath, run, runFileSearch, selectFileSearchPaths } from './index'
+import { getBinaryPath, matchesFileSearchPath, run, runFileSearch, selectFileSearchPaths } from './index'
+
+const binaryTest = it.skipIf(!existsSync(getBinaryPath()))
 
 describe('ripgrep low-level wrapper', () => {
-    it('should get version', async () => {
+    binaryTest('should get version', async () => {
         const result = await run(['--version'])
         expect(result.exitCode).toBe(0)
         expect(result.stdout).toContain('ripgrep')
     })
     
-    it('should search for pattern', async () => {
+    binaryTest('should search for pattern', async () => {
         const result = await run(['describe', 'src/modules/ripgrep/index.test.ts'])
         expect(result.exitCode).toBe(0)
         expect(result.stdout).toContain('describe')
     })
     
-    it('should return exit code 1 for no matches', async () => {
+    binaryTest('should return exit code 1 for no matches', async () => {
         const result = await run(['ThisPatternShouldNeverMatch999', 'package.json'])
         expect(result.exitCode).toBe(1)
         expect(result.stdout).toBe('')
     })
     
-    it('should handle JSON output', async () => {
+    binaryTest('should handle JSON output', async () => {
         const result = await run(['--json', 'describe', 'src/modules/ripgrep/index.test.ts'])
         expect(result.exitCode).toBe(0)
         
@@ -34,7 +37,7 @@ describe('ripgrep low-level wrapper', () => {
         expect(firstLine).toHaveProperty('type')
     })
     
-    it('should respect custom working directory', async () => {
+    binaryTest('should respect custom working directory', async () => {
         const result = await run(['describe', 'index.test.ts'], { cwd: 'src/modules/ripgrep' })
         expect(result.exitCode).toBe(0)
         expect(result.stdout).toContain('describe')
@@ -51,7 +54,7 @@ describe('ripgrep low-level wrapper', () => {
         ])
     })
 
-    it('should bound runner-side wildcard file-search output', async () => {
+    binaryTest('should bound runner-side wildcard file-search output', async () => {
         const query = 'src/modules/ripgrep/*.ts'
         const result = await runFileSearch(['--files'], { query, limit: 1 })
         const paths = result.stdout.trim().split(/\r?\n/).filter(Boolean)

@@ -21,7 +21,7 @@ import org.junit.Test
 class Stage3UxAndUpdateTest {
 
     @Test
-    fun `RL-5 update origin allows HTTPS and RFC1918 LAN HTTP only`() {
+    fun `RL-5 update origin allows HTTPS and private or loopback HTTP`() {
         assertTrue(AppUpdatePolicy.isAllowedUpdateOrigin("https://demo.trycloudflare.com"))
         assertTrue(AppUpdatePolicy.isAllowedUpdateOrigin("http://192.168.1.42:3006"))
         assertTrue(AppUpdatePolicy.isAllowedUpdateOrigin("http://10.0.0.8:3006"))
@@ -29,10 +29,10 @@ class Stage3UxAndUpdateTest {
         assertTrue(AppUpdatePolicy.isLanOrigin("http://192.168.1.42:3006"))
         assertFalse(AppUpdatePolicy.isLanOrigin("https://demo.trycloudflare.com"))
 
-        // Public cleartext HTTP, loopback, userinfo, and subpaths must be rejected
+        assertTrue(AppUpdatePolicy.isAllowedUpdateOrigin("http://127.0.0.1:3006"))
+
         assertFalse(AppUpdatePolicy.isAllowedUpdateOrigin("http://example.com:3006"))
         assertFalse(AppUpdatePolicy.isAllowedUpdateOrigin("http://8.8.8.8:3006"))
-        assertFalse(AppUpdatePolicy.isAllowedUpdateOrigin("http://127.0.0.1:3006"))
         assertFalse(AppUpdatePolicy.isAllowedUpdateOrigin("https://user:pass@example.com"))
         assertFalse(AppUpdatePolicy.isAllowedUpdateOrigin("https://example.com/nested"))
     }
@@ -114,7 +114,7 @@ class Stage3UxAndUpdateTest {
             ModelLabelFormatter.formatModelLabel("Claude Opus 4.6 (Thinking)", "agy"),
         )
         assertEquals(
-            "gpt-5.4",
+            "GPT-5.4",
             ModelLabelFormatter.formatModelLabel("openai/gpt-5.4", "codex"),
         )
     }

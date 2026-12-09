@@ -34,7 +34,7 @@
 | **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Done |
 | **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Done |
 | **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Done |
-| **Stage 4** | 五端测试套件全面翻绿（`shared` / `hub` 30→0 / `desktop` 52/52 含 D4 / `cli` `test:win` 86→0 / `android` 4→0） | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Pending |
+| **Stage 4** | 五端自动化测试 0 失败，含桌面 D4 双路径检查 | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Done |
 | **Stage 5** | 零行为变更巨石模块拆解（CDP / Sessions / AgyDriver / ChatScreen / Settings）、Android Release R8 验证与独立 `/no-comments` 治理 | [PRD#fr-stage5](PRD.md#fr-stage5) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage5](DESIGN.md#arch-stage5) | Pending |
 | **Stage 6** | 落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身、`.agents/skills/verify-anyharness` 实跑验活与 `v0.16.0`（`versionCode = 17`）本地发版归档 | [PRD#fr-stage6](PRD.md#fr-stage6) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage6](DESIGN.md#arch-stage6) | Pending |
 
@@ -217,13 +217,22 @@
   3. 按 **D4** 更新 `desktop/src/config.test.cjs:486` 双路径断言，实现全部 8 个桌面测试文件 0 失败。
   4. 清零 Android `OkHttpSseTransportTest` 与 `Stage3UxAndUpdateTest` 剩余失败。
 - **Stage Exit Gate**：
-  - `bun test shared/` **0 失败**；
+  - `bun test ./shared/` **0 失败**；
   - `bun test hub/` **0 失败**；
-  - `bun run desktop:test`（全部 8 文件）**0 失败**；
+  - `bun run desktop:test`（当前全部 10 文件）**0 失败**；
   - `bun run --cwd cli test:win` **0 失败**；
   - `cd android && .\gradlew.bat --no-configuration-cache :core:protocol:test :core:data:test :app:testDebugUnitTest` **0 失败**；
   - 本地提交并写 Handoff Snapshot。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**
+  - 起点为 Stage 3 收尾提交 `fae6a1e9`。Shared 初测 0 失败。Hub 初测 84 失败，Desktop 1 失败。CLI 包脚本在 Windows Vitest 初始化时报 `EPERM`，直接用 Node 启动同一套件后复现 61 项失败和 5 个套件加载错误。Android 初测 app 28 失败，core:data debug 1 失败。各失败命令退出码均为 1。
+  - Hub 补齐 v26 快速迁移遗漏的读状态字段。Storage、命名空间 RPC、Socket 缓存、消息幂等与空文件拒绝用例按当前契约断言。关闭 SQLite 后再清理临时数据库。
+  - Desktop D4 分别以 Codex 会话和 DSH 显式注册覆盖 `~/.codex`，验证隐式扫描排除、显式注册纳入。Android 校验 SSE 游标与 Bearer 请求头，并将启动配置和对话行为用例迁到当前 Flavor。
+  - CLI 在 Bun 执行 SQLite 用例，在 Node 执行 Vitest。保留 Windows 目录链接覆盖，文件符号链接权限不足时显式跳过。修复上传临时文件名超长和 Windows 停止路径的同步强制终止。实际执行了 `rg.exe` 用例。
+  - Shared `bun run test:shared` 和 `bun test ./shared/` 均为 284 通过、0 失败，退出码 0。仓库根目录的裸筛选 `bun test shared/` 也会收集 `cli/src/codex/shared/`，用 `./shared/` 限定包路径。
+  - Hub `bun run test:hub` 和 `bun test hub/` 均为 1,053 通过、0 失败，109 个文件，退出码 0。Desktop `bun run desktop:test` 为 60 通过、0 失败，当前全部 10 个文件，退出码 0。
+  - CLI `bun run --cwd cli test:win` 退出码 0。Bun 1 通过、0 失败。Vitest 1,815 通过、0 失败、22 跳过。跳过项包括原有平台或集成条件及需要 Windows 文件符号链接权限的 2 项。
+  - Android `.\gradlew.bat --no-configuration-cache :core:protocol:test :core:data:test :app:testDebugUnitTest` 退出码 0。XML 结果为协议 412、数据 debug 215、数据 release 215、应用 debug 602，均为 0 失败、0 错误、0 跳过。包含两个数据变体各 5 项 `OkHttpSseTransportTest` 和应用的 6 项 `Stage3UxAndUpdateTest`。
+  - `bun run verify --fast --fixtures-verified` 通过 10/10 项，三个 TypeScript 包均为 0 错。
 
 ---
 

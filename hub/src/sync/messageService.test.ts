@@ -1302,7 +1302,7 @@ describe('MessageService.sendMessage deliveryMode', () => {
         })
     })
 
-    it('delivers a duplicate-localId retry as queue even when the stored row retains steer', async () => {
+    it('acknowledges a duplicate localId without resending the stored command', async () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(
             'delivery-mode-duplicate-pi',
@@ -1313,24 +1313,19 @@ describe('MessageService.sendMessage deliveryMode', () => {
         const { io, cliEmitted } = makeTrackingIo()
         const service = new MessageService(store, io, makePublisher() as any)
 
-        await service.sendMessage(session.id, {
+        const first = await service.sendMessage(session.id, {
             text: 'original steer whose response is lost',
             localId: 'duplicate-steer',
             deliveryMode: 'steer'
         })
-        await service.sendMessage(session.id, {
+        const retry = await service.sendMessage(session.id, {
             text: 'retry requests queue',
             localId: 'duplicate-steer',
             deliveryMode: 'queue'
         })
 
-        expect(cliEmitted).toHaveLength(2)
-        expect(cliEmitted[0]).toMatchObject({
-            body: { message: { content: { meta: { deliveryMode: 'steer' } } } }
-        })
-        expect(cliEmitted[1]).toMatchObject({
-            body: { message: { content: { meta: { deliveryMode: 'queue' } } } }
-        })
+        expect(retry).toMatchObject({ deduplicated: true, messageId: first.messageId })
+        expect(cliEmitted).toHaveLength(1)
         const rows = store.messages.getUninvokedLocalMessages(session.id)
         expect(rows).toHaveLength(1)
         expect(rows[0]?.content).toMatchObject({
@@ -1906,10 +1901,9 @@ it('preserves live confirmation state when an idempotent send repeats the same d
     const message = store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'correction' } }, 'same-local')
     store.messages.setMessagesDeliveryState(session.id, ['same-local'], 'dispatching')
     try {
-        await service.sendMessage(session.id, { text: 'correction', localId: 'same-local' })
-        const event = events.find(item => item.type === 'message-received')
-        if (!event || event.type !== 'message-received') throw new Error('missing message echo')
-        expect(event.message).toMatchObject({ id: message.id, localId: 'same-local', invokedAt: null, deliveryState: 'indeterminate', deliveryPending: true })
+        const result = await service.sendMessage(session.id, { text: 'correction', localId: 'same-local' })
+        expect(result).toMatchObject({ messageId: message.id, localId: 'same-local', deduplicated: true })
+        expect(events).toEqual([])
         expect(store.messages.countMessages(session.id)).toBe(1)
         expect(store.messages.lookupQueuedMessage(session.id, message.id).status).toBe('dispatching')
     } finally { store.close() }

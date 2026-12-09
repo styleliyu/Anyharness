@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Hono } from 'hono'
 import { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
 import { createUsageRoutes } from './usage'
+import * as usageService from '../../sync/usageService'
 
 function createApp(store: Store, namespace: string): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
@@ -15,6 +19,27 @@ function createApp(store: Store, namespace: string): Hono<WebAppEnv> {
 }
 
 describe('GET /api/usage/summary', () => {
+    let directory: string
+    let restoreSummary: () => void
+    beforeEach(() => {
+        directory = mkdtempSync(join(tmpdir(), 'hapi-usage-route-'))
+        const getSummary = usageService.getNativeUsageSummary
+        const summary = spyOn(usageService, 'getNativeUsageSummary').mockImplementation((range, timeZone) =>
+            getSummary(range, timeZone, {
+                codexHome: directory,
+                agyHomes: [],
+                dshHomes: [],
+                customAcpConfigPath: join(directory, 'acp-agents.json')
+            })
+        )
+        restoreSummary = () => summary.mockRestore()
+    })
+    afterEach(() => {
+        restoreSummary()
+        usageService.clearNativeUsageCache()
+        rmSync(directory, { recursive: true, force: true })
+    })
+
     it('returns a no-store summary for the hub owner', async () => {
         const store = new Store(':memory:')
         try {

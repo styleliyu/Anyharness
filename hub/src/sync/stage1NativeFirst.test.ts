@@ -34,7 +34,7 @@ class FakeSocket {
     }
 }
 
-describe('v0.11.0 Stage 1 · native-first streaming, transcript reading, usage & v39 schema', () => {
+describe('v0.11.0 Stage 1 · native-first streaming, transcript reading, usage & v41 schema', () => {
     it('LiveStreamBuffer supports afterSeq replay, overflow truncation, grace period & AntiEchoCache', () => {
         const buf = new LiveStreamBuffer(3, 10_000, 30_000)
         expect(buf.append('s1', { role: 'agent', content: { text: 'm1' } }, { localId: 'l1' })?.seq).toBe(1)
@@ -218,7 +218,7 @@ describe('v0.11.0 Stage 1 · native-first streaming, transcript reading, usage &
 
             const summary = await getNativeUsageSummary('all', 'UTC', { codexHome, agyHomes: [agyHome], dshHomes: [dshHome] })
             expect(summary.sourceMode).toBe('native')
-            expect(summary.totals.inputTokens).toBe(1200 + 500 + 1000 + 300)
+            expect(summary.totals.inputTokens).toBe(1200 + 500 + 100 + 1000 + 300)
             expect(summary.totals.outputTokens).toBe(400 + 200 + 250 + 100)
             expect(summary.dshBilling?.lastBalance).toBe(88.5)
             expect(summary.dshBilling?.todayUsage).toBe(3.25)
@@ -232,7 +232,7 @@ describe('v0.11.0 Stage 1 · native-first streaming, transcript reading, usage &
         }
     })
 
-    it('Schema v39 has <= 14 tables and POST /api/storage/purge-legacy-messages preserves control-plane queues', async () => {
+    it('Schema v41 has <= 13 tables and POST /api/storage/purge-legacy-messages preserves control-plane queues', async () => {
         const store = new Store(':memory:')
         try {
             const db = (store as unknown as { db: Database }).db
@@ -240,8 +240,7 @@ describe('v0.11.0 Stage 1 · native-first streaming, transcript reading, usage &
             const logicalTables = tables.filter(name => !/^message_content_search_(data|idx|content|docsize|config)$/.test(name))
             expect(tables).not.toContain('usage_events')
             expect(tables).not.toContain('usage_scan_state')
-            // 14 core REQUIRED_TABLES + queue_operations helper table (0 dead tables)
-            expect(logicalTables.length).toBeLessThanOrEqual(15)
+            expect(logicalTables.length).toBeLessThanOrEqual(13)
 
             const session = store.sessions.getOrCreateSession('purge-test', { flavor: 'codex', path: 'D:\\work' }, null, 'default')
             // 1 legacy agent message (should be purged)

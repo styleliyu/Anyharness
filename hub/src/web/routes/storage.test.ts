@@ -43,6 +43,8 @@ describe('GET /api/storage/sqlite', () => {
             walBytes: 20,
             shmBytes: 0,
             totalBytes: 30,
+                legacyMessageCount: 0,
+                storageMode: 'native-first',
         })
     })
 

@@ -45,7 +45,7 @@ vi.mock('./utils/dshBackend', () => ({
             }),
             prompt: vi.fn(async (_sessionId: string, content: unknown[], onUpdate: (message: unknown) => void) => {
                 harness.prompts.push(content)
-                onUpdate({ type: 'text', text: 'answer' })
+                onUpdate({ type: 'text', text: 'answer', id: 'dsh-answer', streamSnapshot: true })
                 if (harness.promptBlocker) await harness.promptBlocker
             }),
             cancelPrompt: vi.fn(async () => {}),
@@ -93,10 +93,11 @@ function createSessionWithBatches(batches: Array<[string, DshMode]>, sessionId: 
     return {
         path: '/tmp/dsh-test',
         logPath: '/tmp/dsh-test/hapi.log',
-        client: { rpcHandlerManager: { registerHandler: vi.fn() }, updateMetadata: vi.fn() },
+        client: { rpcHandlerManager: { registerHandler: vi.fn() }, updateMetadata: vi.fn(), sendAgentMessage: vi.fn() },
         queue,
         sessionId,
         getPermissionMode: () => 'default' as const,
+        getModel: () => null,
         onThinkingChange: vi.fn(),
         onSessionFound: vi.fn(),
         sendAgentMessage: vi.fn(),
@@ -192,10 +193,11 @@ describe('DshRemoteLauncher', () => {
         })
         expect(session.onSessionFound).toHaveBeenCalledWith('dsh-session-1')
         expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
-        expect(session.sendAgentMessage).toHaveBeenCalledWith({
-            type: 'message',
-            message: 'answer'
-        })
+        expect(session.client.sendAgentMessage).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'message', message: 'answer' }),
+            'dsh-answer',
+            { replace: true }
+        )
         expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' })
         expect(harness.backend?.disconnect).toHaveBeenCalled()
     })
@@ -226,8 +228,8 @@ describe('DshRemoteLauncher', () => {
         expect(harness.backend?.newSession).not.toHaveBeenCalled()
         expect(session.onSessionFound).not.toHaveBeenCalled()
         expect(session.sendSessionEvent).toHaveBeenCalledWith({
-            type: 'message',
-            message: 'DSH resume failed. The original session and queued input were preserved; no new context was created.'
+            type: 'error',
+            message: 'DeepSeek Harness 恢复会话失败：method not found'
         })
     })
 
@@ -242,8 +244,8 @@ describe('DshRemoteLauncher', () => {
         expect(harness.backend?.newSession).not.toHaveBeenCalled()
         expect(session.onSessionFound).not.toHaveBeenCalled()
         expect(session.sendSessionEvent).toHaveBeenCalledWith({
-            type: 'message',
-            message: 'DSH resume failed. The original session and queued input were preserved; no new context was created.'
+            type: 'error',
+            message: expect.stringContaining('does not advertise session/resume')
         })
     })
 

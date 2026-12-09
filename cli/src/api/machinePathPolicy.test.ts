@@ -18,7 +18,7 @@ describe('MachinePathPolicy', () => {
         const second = join(base, 'two')
         const collision = join(base, 'one-other')
         await Promise.all([mkdir(first), mkdir(second), mkdir(collision)])
-        const policy = new MachinePathPolicy({ workspaceRoots: [first, second] })
+        const policy = new MachinePathPolicy({ workspaceRoots: [first, second], denyUnscoped: true, allowHostBrowse: false })
 
         expect(await policy.allowsSpawn(join(first, 'missing', 'child'))).toBe(true)
         expect(await policy.allowsSpawn(second)).toBe(true)
@@ -34,8 +34,8 @@ describe('MachinePathPolicy', () => {
         const outside = join(base, 'outside')
         await Promise.all([mkdir(root), mkdir(outside)])
         const escape = join(root, 'escape')
-        await symlink(outside, escape, 'dir')
-        const policy = new MachinePathPolicy({ workspaceRoots: [root] })
+        await symlink(outside, escape, process.platform === 'win32' ? 'junction' : 'dir')
+        const policy = new MachinePathPolicy({ workspaceRoots: [root], denyUnscoped: true, allowHostBrowse: false })
 
         expect(await policy.allowsSpawn(join(escape, 'missing'))).toBe(false)
         expect(await policy.allowsBrowse(escape)).toBe(false)

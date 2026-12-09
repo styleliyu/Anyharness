@@ -5,25 +5,18 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Store } from './index'
 
-/**
- * Tests for V14→V15 schema migration: adds `session_scratchlist.attachments`
- * for tiann/hapi#921 (scratchlist v2.2 hub attachment storage).
- *
- * Ladder: V11→V12 = session_scratchlist (#896), V12–V14 = message_epochs
- * reconciliation, V14→V15 = attachments column (#921).
- */
-describe('Store V14→V15 migration: scratchlist attachments column', () => {
-    it('fresh DB has session_scratchlist.attachments', () => {
+describe('v41 migration from an old scratchlist schema', () => {
+    it('fresh database omits retired scratch and usage tables', () => {
         const store = new Store(':memory:')
         const cols = getColumns(store, 'session_scratchlist')
-        expect(cols).toContain('attachments')
-        expect(getColumns(store, 'usage_events')).toContain('last_input_tokens')
-        expect(getColumns(store, 'usage_scan_state')).toContain('last_seq')
-        expect(getUserVersion(store)).toBe(36)
+        expect(cols).toEqual([])
+        expect(getColumns(store, 'usage_events')).toEqual([])
+        expect(getColumns(store, 'usage_scan_state')).toEqual([])
+        expect(getUserVersion(store)).toBe(41)
         store.close()
     })
 
-    it('V14 text-only scratchlist migrates to V15 and gains attachments column', () => {
+    it('upgrades a v14 scratchlist and removes retired tables', () => {
         const dir = mkdtempSync(join(tmpdir(), 'hapi-migration-v14-to-v15-'))
         const dbPath = join(dir, 'test.db')
         let store: Store | undefined
@@ -37,10 +30,10 @@ describe('Store V14→V15 migration: scratchlist attachments column', () => {
 
             store = new Store(dbPath)
             const cols = getColumns(store, 'session_scratchlist')
-            expect(cols).toContain('attachments')
-            expect(getColumns(store, 'usage_events')).toContain('last_input_tokens')
-            expect(getColumns(store, 'usage_scan_state')).toContain('last_seq')
-            expect(getUserVersion(store)).toBe(36)
+            expect(cols).toEqual([])
+            expect(getColumns(store, 'usage_events')).toEqual([])
+            expect(getColumns(store, 'usage_scan_state')).toEqual([])
+            expect(getUserVersion(store)).toBe(41)
         } finally {
             store?.close()
             rmSync(dir, { recursive: true, force: true })
@@ -55,12 +48,12 @@ describe('Store V14→V15 migration: scratchlist attachments column', () => {
         try {
             store1 = new Store(dbPath)
             const cols1 = getColumns(store1, 'session_scratchlist')
-            expect(cols1).toContain('attachments')
+            expect(cols1).toEqual([])
 
             store2 = new Store(dbPath)
             const cols2 = getColumns(store2, 'session_scratchlist')
             expect(cols2).toEqual(cols1)
-            expect(getUserVersion(store2)).toBe(36)
+            expect(getUserVersion(store2)).toBe(41)
         } finally {
             store2?.close()
             store1?.close()

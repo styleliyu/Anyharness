@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { existsSync } from 'node:fs'
+import { getBinaryPath } from '@/modules/ripgrep'
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -216,7 +218,7 @@ describe('workspace file RPC handlers', () => {
         }
     })
 
-    it('runs Git and ripgrep against the requested workspace without a session CLI', async () => {
+    it('runs Git against the requested workspace without a session CLI', async () => {
         await execFileAsync('git', ['init', '-q'], { cwd: rootDir })
         await execFileAsync('git', ['add', '.'], { cwd: rootDir })
         await execFileAsync('git', [
@@ -245,6 +247,9 @@ describe('workspace file RPC handlers', () => {
         expect(diffFile).toMatchObject({ success: true })
         expect(diffFile.stdout).toContain('diff --git')
 
+    })
+
+    it.skipIf(!existsSync(getBinaryPath()))('runs ripgrep against the requested workspace without a session CLI', async () => {
         const ripgrep = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
             cwd: rootDir,
             args: ['--files'],

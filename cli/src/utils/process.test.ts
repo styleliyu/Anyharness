@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { spawnSyncMock } = vi.hoisted(() => ({
@@ -5,9 +6,24 @@ const { spawnSyncMock } = vi.hoisted(() => ({
 }))
 
 vi.mock('cross-spawn', () => ({
-    default: {
-        sync: spawnSyncMock
-    }
+    default: Object.assign((command: string, args: string[], options: unknown) => {
+        const result = spawnSyncMock(command, args, options)
+        const child = Object.assign(new EventEmitter(), {
+            stdout: new EventEmitter(),
+            stderr: new EventEmitter(),
+            kill: vi.fn()
+        })
+        queueMicrotask(() => {
+            if (result.error) {
+                child.emit('error', result.error)
+                return
+            }
+            child.stdout.emit('data', result.stdout)
+            child.stderr.emit('data', result.stderr)
+            child.emit('close', result.status)
+        })
+        return child
+    }, { sync: spawnSyncMock })
 }))
 
 import { getHapiRunnerProcessIdentity, killProcess } from './process'
@@ -230,13 +246,12 @@ describe('killProcess on Windows (orphanReap / stopSession)', () => {
         let graceStarted: number | undefined
         let alive = true
         let forcedAt: number | undefined
+        vi.spyOn(process, 'kill').mockImplementation(() => {
+            vi.setSystemTime(Date.now() + 400)
+            if (!alive) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+            return true
+        })
         spawnSyncMock.mockImplementation((command: string, args: string[] = []) => {
-            if (command === 'tasklist') {
-                // A synchronous OS query consumes real time even though it is
-                // not part of the timer used to yield between observations.
-                vi.setSystemTime(Date.now() + 400)
-                return completed(alive ? 'hapi.exe 7788 Console' : 'INFO: No tasks')
-            }
             if (command === 'taskkill' && args.includes('/F')) {
                 forcedAt = Date.now()
                 alive = false
@@ -257,13 +272,11 @@ describe('killProcess on Windows (orphanReap / stopSession)', () => {
 
     it('bounds slow probes after forced shutdown without treating a live process as stopped', async () => {
         const started = Date.now()
-        spawnSyncMock.mockImplementation((command: string) => {
-            if (command === 'tasklist') {
-                vi.setSystemTime(Date.now() + 400)
-                return completed('hapi.exe 7788 Console')
-            }
-            return completed('')
+        vi.spyOn(process, 'kill').mockImplementation(() => {
+            vi.setSystemTime(Date.now() + 400)
+            return true
         })
+        spawnSyncMock.mockReturnValue(completed(''))
         const stopped = killProcess(7788, true)
         await vi.runAllTimersAsync()
         await expect(stopped).resolves.toBe(false)

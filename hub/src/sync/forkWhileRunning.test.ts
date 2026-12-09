@@ -43,7 +43,7 @@ describe('historical forks while the source runs', () => {
         } finally { engine.stop() }
     })
 
-    for (const flavor of ['claude', 'pi', 'grok', 'agy', 'dsh']) {
+    for (const flavor of ['agy', 'dsh']) {
         it(`retains the busy guard for ${flavor}`, async () => {
             const { engine, source } = fixture(flavor)
             try {

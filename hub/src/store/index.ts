@@ -1067,6 +1067,7 @@ export class Store {
         this.migrateFromV26ToV27()
         this.migrateFromV27ToV28()
         this.migrateFromV28ToV29()
+        this.migrateFromV29ToV30()
     }
 
     /** Complete the derived message-content index lookup added after v27. */

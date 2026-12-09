@@ -79,10 +79,9 @@ describe('listSkills', () => {
         const source = join(sandboxDir, 'shared-skills', 'linked')
         await writeSkill(source, 'linked', 'Linked skill')
         await mkdir(skillsRoot, { recursive: true })
-        await symlink(source, join(skillsRoot, 'linked'), 'dir')
-        await symlink(join(sandboxDir, 'missing'), join(skillsRoot, 'broken'), 'dir')
-        await writeFile(join(sandboxDir, 'not-a-directory'), 'not a skill')
-        await symlink(join(sandboxDir, 'not-a-directory'), join(skillsRoot, 'file-link'))
+        await symlink(source, join(skillsRoot, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+        await symlink(join(sandboxDir, 'missing'), join(skillsRoot, 'broken'), process.platform === 'win32' ? 'junction' : 'dir')
+        await writeFile(join(skillsRoot, 'file-link'), 'not a skill')
 
         const skills = await listSkills()
 
@@ -430,7 +429,7 @@ describe('listSkills', () => {
         await expect(resolveSkill('missing')).resolves.toBeNull()
     })
 
-    it('preserves support for a symlinked SKILL.md file', async () => {
+    it('preserves support for a symlinked SKILL.md file', async (context) => {
         const source = join(sandboxDir, 'shared-skill.md')
         const skillDir = join(homeDir, '.agents', 'skills', 'linked')
         await mkdir(skillDir, { recursive: true })
@@ -442,7 +441,14 @@ describe('listSkills', () => {
             '',
             '# Linked body'
         ].join('\n'))
-        await symlink(source, join(skillDir, 'SKILL.md'))
+        try {
+            await symlink(source, join(skillDir, 'SKILL.md'), 'file')
+        } catch (error) {
+            if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+                context.skip('File symlinks require Windows Developer Mode or elevation')
+            }
+            throw error
+        }
 
         await expect(resolveSkill('linked')).resolves.toEqual({
             name: 'linked',
