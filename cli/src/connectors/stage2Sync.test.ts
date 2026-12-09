@@ -12,10 +12,7 @@ import {
 import { AgyTranscriptWatcher, type AgyTranscriptWatchEvent } from '@/connectors/agy/agyTranscriptWatcher'
 import { ElectronCdpTransport } from '@/transports/cdp'
 import { ANTIGRAVITY_DEFAULT_SELECTORS } from '@/connectors/agy/cdpSelectors'
-import { AgyHeadlessDriver } from '@/agy/headless/agyHeadlessDriver'
 import { clearLocalAgentSessionsCache, listLocalAgentSessionSummaries, loadLocalAgentSessionMessages } from '@/modules/common/localAgentSessions'
-import { MessageQueue2 } from '@/utils/MessageQueue2'
-import type { AgyMode } from '@/agy/types'
 
 const zstdCompressAsync = promisify(zstdCompress)
 
@@ -52,7 +49,7 @@ describe('Stage 2 · Shared AGY & DSH transcript sanitizers', () => {
 })
 
 describe('Stage 2 · AGY zero double-storage full snapshot & AgyTranscriptWatcher', () => {
-    it('emits full snapshot replacements (never prev + delta concatenation) and zero live:false SQLite writes', () => {
+    it('emits full snapshot replacements for growing assistant messages', () => {
         const transport = new ElectronCdpTransport({
             vendor: 'antigravity',
             defaultSelectors: ANTIGRAVITY_DEFAULT_SELECTORS,
@@ -75,61 +72,6 @@ describe('Stage 2 · AGY zero double-storage full snapshot & AgyTranscriptWatche
         })
         expect(first[0]).toMatchObject({ type: 'assistant_delta', mode: 'replace', fullText: 'Hello', delta: 'Hello' })
         expect(second[0]).toMatchObject({ type: 'assistant_delta', mode: 'replace', fullText: 'Hello world', delta: 'Hello world' })
-
-        const sent: Array<{ entry: { content?: string }; opts?: { live?: boolean; replace?: boolean; localId?: string } }> = []
-        const queue = new MessageQueue2<AgyMode>(() => 'default')
-        const driver = new AgyHeadlessDriver({
-            session: {
-                sessionId: '11111111-2222-4333-8444-555555555555',
-                path: process.cwd(),
-                logPath: path.join(os.tmpdir(), 'agy-s2.log'),
-                startedBy: 'terminal',
-                thinking: false,
-                queue,
-                client: {
-                    sessionId: 'hub-s2',
-                    rpcHandlerManager: { registerHandler() {}, unregisterHandler() {} },
-                    getMetadata: () => ({ sessionOrigin: 'local-gui' }),
-                    updateMetadata: () => {},
-                    emitMessagesConsumed: () => {},
-                    sendSessionEvent: () => {},
-                    emitSessionReady: () => {},
-                    sendAgySessionMessage: async (entry: { content?: string }, _cid?: string, _tc?: unknown, opts?: { live?: boolean; replace?: boolean; localId?: string }) => {
-                        sent.push({ entry, opts })
-                    },
-                },
-                onThinkingChange: () => {},
-                onSessionFound: () => {},
-                setKillHandler: () => {},
-                sendUserMessage: () => {},
-                cancelRetryDelivery: null,
-            } as never,
-            cdpBridge: null,
-        })
-
-        // Simulate active turn receiving 3 growing full snapshots then finishing
-        let resolved = false
-        ;(driver as unknown as Record<string, unknown>).desktopTurnState = {
-            turnKey: 'tk1',
-            liveTextByStreamId: new Map<string, string>(),
-            sawThinking: true,
-            sawDelta: false,
-            settleTimer: null,
-            maxTimer: null,
-            resolve: () => { resolved = true },
-            settled: false,
-        }
-        const handleEv = (driver as unknown as { handleDesktopBridgeEvent: (e: unknown) => void }).handleDesktopBridgeEvent.bind(driver)
-        handleEv({ type: 'assistant_delta', sessionId: 'hub-s2', channel: 'text', delta: '1. 第一项', fullText: '1. 第一项', mode: 'replace', streamId: 'agy-cdp-0', timestamp: 1 })
-        handleEv({ type: 'assistant_delta', sessionId: 'hub-s2', channel: 'text', delta: '1. 第一项\n2. 第二项', fullText: '1. 第一项\n2. 第二项', mode: 'replace', streamId: 'agy-cdp-0', timestamp: 2 })
-        ;(driver as unknown as { finishDesktopTurn: () => void }).finishDesktopTurn()
-
-        expect(resolved).toBe(true)
-        expect(sent).toHaveLength(2)
-        expect(sent[0]?.entry.content).toBe('1. 第一项')
-        expect(sent[1]?.entry.content).toBe('1. 第一项\n2. 第二项')
-        // RL-3: EVERY CDP frame must be live: true & replace: true (zero live: false SQLite double-storage)
-        expect(sent.every(s => s.opts?.live === true && s.opts?.replace === true)).toBe(true)
     })
 
     it('AgyTranscriptWatcher tails transcript.jsonl by byte offset and parses PLANNER_RESPONSE + UPDATE_STEPS', async () => {

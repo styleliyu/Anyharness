@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { logger } from '@/ui/logger';
+import { AgyCdpBridge } from '@/connectors/agy/agyCdpBridge';
+import { resolveAgyDesktopTranscriptPath } from '@/connectors/agy/agyTranscriptWatcher';
+import type { ConnectorRealtimeEvent } from '@/connectors/types';
 import { buildAgyHeadlessArgs, AgyHeadlessDriver } from './agyHeadlessDriver';
 import { AgySession } from '../session';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
@@ -68,7 +74,7 @@ function scriptableFakeChild(chunks: string[], exitCode = 0): ChildProcessWithou
 }
 
 function createSession(clientOverrides: Record<string, unknown> = {}) {
-    const sent: unknown[] = [];
+    const sent: unknown[][] = [];
     const client = {
         sendAgySessionMessage: (...args: unknown[]) => { sent.push(args); },
         emitMessagesConsumed: vi.fn(),
@@ -164,6 +170,91 @@ describe('buildAgyHeadlessArgs', () => {
 });
 
 describe('AgyHeadlessDriver', () => {
+    it('adopts a new desktop conversation and replaces its live preview with the native transcript', async () => {
+        const homeDir = await mkdtemp(join(tmpdir(), 'hapi-agy-desktop-'));
+        const conversationId = '11111111-2222-4333-8444-555555555555';
+        const transcriptPath = resolveAgyDesktopTranscriptPath(conversationId, homeDir);
+        await mkdir(dirname(transcriptPath), { recursive: true });
+
+        const { session, queue, client, sent } = createSession();
+        const bridge = new AgyCdpBridge({ port: 9333, homeDir });
+        const bus = new EventEmitter();
+        const emit = (event: ConnectorRealtimeEvent) => bus.emit('bridge', event);
+        vi.spyOn(bridge.transport, 'isConnected', 'get').mockReturnValue(true);
+        vi.spyOn(bridge.transport, 'readActiveModelLabel').mockResolvedValue(null);
+        vi.spyOn(bridge.transport, 'readTurnBusyState').mockResolvedValue({
+            thinking: false, approvalVisible: false, composerReady: true, userMessageCount: 1,
+        });
+        vi.spyOn(bridge, 'readDesktopPermissionMode').mockResolvedValue({ mode: null, label: null });
+        vi.spyOn(bridge, 'connectWithFallback').mockResolvedValue({
+            mode: 'electron-cdp',
+            bridgeChannel: 'desktop-bridge',
+            fallbackUsed: false,
+            capabilities: bridge.getCapabilities('electron-cdp'),
+            discovery: { ok: true, host: '127.0.0.1', port: 9333 },
+        });
+        vi.spyOn(bridge, 'subscribe').mockImplementation((listener) => {
+            bus.on('bridge', listener);
+            return () => { bus.off('bridge', listener); };
+        });
+        const create = vi.spyOn(bridge, 'createConversationFromMobile').mockResolvedValue({
+            ok: true, conversationId, initialThinking: true,
+        });
+        const disconnect = vi.spyOn(bridge, 'disconnect').mockResolvedValue(undefined);
+        const spawnAgy = vi.fn(() => { throw new Error('The desktop turn must not spawn agy'); });
+        const driver = new AgyHeadlessDriver({
+            session, spawnAgy, cdpBridge: bridge, desktopTurnSettleMs: 10, homeDir,
+        });
+        const launch = driver.launch();
+        try {
+            queue.push('desktop prompt', { permissionMode: 'request-review' }, 'local-1');
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledExactlyOnceWith(['local-1']));
+            expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                prompt: 'desktop prompt', localId: 'local-1',
+            }));
+            expect(session.sessionId).toBe(conversationId);
+            expect(client.emitSessionReady).toHaveBeenCalledOnce();
+
+            const preview: ConnectorRealtimeEvent = {
+                type: 'assistant_delta', sessionId: 'hub-session', channel: 'text',
+                delta: 'preview', fullText: 'live preview', timestamp: 1,
+            };
+            emit(preview);
+            emit(preview);
+            const previewOptions = sent[0][3];
+            emit({ ...preview, delta: ' grows', fullText: 'live preview grows', timestamp: 2 });
+            expect(sent).toEqual([
+                [
+                    expect.objectContaining({ content: 'live preview', status: 'ACTIVE' }),
+                    conversationId, undefined,
+                    { localId: expect.any(String), live: true, replace: true },
+                ],
+                [
+                    expect.objectContaining({ content: 'live preview grows', status: 'ACTIVE' }),
+                    conversationId, undefined, previewOptions,
+                ],
+            ]);
+
+            await writeFile(transcriptPath, JSON.stringify({
+                step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', content: '**Native answer**',
+            }) + '\n');
+            emit({ type: 'turn_state', sessionId: 'hub-session', state: 'completed', timestamp: 3 });
+            await vi.waitFor(() => expect(sent[2]).toEqual([
+                expect.objectContaining({ content: '**Native answer**', status: 'DONE' }),
+                conversationId, undefined, previewOptions,
+            ]));
+            await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+            expect(sent).toHaveLength(3);
+            expect(spawnAgy).not.toHaveBeenCalled();
+        } finally {
+            await session.kill();
+            await launch;
+            await rm(homeDir, { recursive: true, force: true });
+        }
+        expect(disconnect).toHaveBeenCalled();
+        expect(bus.listenerCount('bridge')).toBe(0);
+    });
+
     it('restores a conflicting legacy selection without spawning or retrying', async () => {
         const { session, queue, client } = createSession();
         const spawnAgy = vi.fn();
