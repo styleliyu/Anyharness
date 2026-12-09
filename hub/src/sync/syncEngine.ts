@@ -292,6 +292,9 @@ export class SyncEngine {
     stop(): void {
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
+        this.capabilitiesCache.clear()
+        this.capabilitiesSwrInFlight.clear()
+        this.machineCapabilitiesCatalog.clear()
         if (this.inactivityTimer) {
             clearInterval(this.inactivityTimer)
             this.inactivityTimer = null
@@ -1860,6 +1863,19 @@ export class SyncEngine {
     }
 
     private readonly capabilitiesCache = new Map<string, { response: import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse; fetchedAt: number }>()
+    private readonly capabilitiesSwrInFlight = new Map<string, Promise<void>>()
+
+    private setCapabilitiesCache(key: string, response: import('@hapi/protocol/apiTypes').SessionCapabilitiesResponse): void {
+        if (this.capabilitiesCache.has(key)) {
+            this.capabilitiesCache.delete(key)
+        }
+        this.capabilitiesCache.set(key, { response, fetchedAt: Date.now() })
+        while (this.capabilitiesCache.size > 256) {
+            const oldest = this.capabilitiesCache.keys().next().value
+            if (oldest === undefined) break
+            this.capabilitiesCache.delete(oldest)
+        }
+    }
 
     async getSessionCapabilities(
         sessionId: string,
@@ -1893,7 +1909,7 @@ export class SyncEngine {
             try {
                 const res = hydrateCurrent(await this.rpcGateway.getAgentCapabilitiesForSession(sessionId, options))
                 if (res.success && res.capabilities) {
-                    this.capabilitiesCache.set(cacheKey, { response: res, fetchedAt: Date.now() })
+                    this.setCapabilitiesCache(cacheKey, res)
                 }
                 return res
             } catch (error) {
@@ -1910,25 +1926,32 @@ export class SyncEngine {
             const cachedFlavor = existingSlot?.catalog[flavor]
             if (!options?.refresh && cachedFlavor?.success && cachedFlavor.capabilities) {
                 if (existingSlot && Date.now() - existingSlot.fetchedAt > 60_000) {
-                    void this.rpcGateway.getAgentCapabilitiesForMachine(machineId, flavor, { refresh: true })
-                        .then((fresh) => {
-                            if (fresh.success && fresh.capabilities) {
-                                const slot = this.machineCapabilitiesCatalog.get(machineId) ?? { fetchedAt: Date.now(), catalog: {} }
-                                slot.catalog[flavor] = fresh
-                                slot.fetchedAt = Date.now()
-                                this.machineCapabilitiesCatalog.set(machineId, slot)
-                            }
-                        })
-                        .catch(() => {})
+                    const swrKey = `${machineId}|${flavor}`
+                    if (!this.capabilitiesSwrInFlight.has(swrKey)) {
+                        const refreshPromise = this.rpcGateway.getAgentCapabilitiesForMachine(machineId, flavor, { refresh: true })
+                            .then((fresh) => {
+                                if (fresh.success && fresh.capabilities) {
+                                    const slot = this.machineCapabilitiesCatalog.get(machineId) ?? { fetchedAt: Date.now(), catalog: {} }
+                                    slot.catalog[flavor] = fresh
+                                    slot.fetchedAt = Date.now()
+                                    this.machineCapabilitiesCatalog.set(machineId, slot)
+                                }
+                            })
+                            .catch(() => {})
+                            .finally(() => {
+                                this.capabilitiesSwrInFlight.delete(swrKey)
+                            })
+                        this.capabilitiesSwrInFlight.set(swrKey, refreshPromise)
+                    }
                 }
                 const hydrated = hydrateCurrent(cachedFlavor)
-                this.capabilitiesCache.set(cacheKey, { response: hydrated, fetchedAt: Date.now() })
+                this.setCapabilitiesCache(cacheKey, hydrated)
                 return hydrated
             }
             try {
                 const res = hydrateCurrent(await this.rpcGateway.getAgentCapabilitiesForMachine(machineId, flavor, options))
                 if (res.success && res.capabilities) {
-                    this.capabilitiesCache.set(cacheKey, { response: res, fetchedAt: Date.now() })
+                    this.setCapabilitiesCache(cacheKey, res)
                     // Refresh machine-level catalog slot so dormant sessions reuse it immediately.
                     const slot = this.machineCapabilitiesCatalog.get(machineId) ?? { fetchedAt: Date.now(), catalog: {} }
                     slot.catalog[flavor] = res

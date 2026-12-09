@@ -112,6 +112,8 @@ export class SSEManager {
         visibility?: VisibilityState
         /** Last event id the client saw; enables replay instead of resync. */
         resumeFrom?: string | null
+        /** Queue live broadcasts until caller writes initial handshake and calls drainPending(). */
+        queueUntilDrain?: boolean
         send: (event: SyncEvent, eventId?: string) => void | Promise<void>
         sendHeartbeat: () => void | Promise<void>
         close?: () => void
@@ -136,9 +138,9 @@ export class SSEManager {
         if (options.resumeFrom) {
             this.diagnostics.recordSseResume(resume)
         }
-        if (replay.length > 0) {
-            // Live broadcasts must not overtake the replay the caller is about
-            // to write; queue them until drainPending.
+        if (options.queueUntilDrain || replay.length > 0) {
+            // Live broadcasts must not overtake the handshake or replay the caller
+            // is about to write; queue them until drainPending().
             subscription.pending = []
         }
 
@@ -181,6 +183,9 @@ export class SSEManager {
                 break
             }
             for (const item of batch) {
+                if (!this.connections.has(connection.id)) {
+                    return
+                }
                 try {
                     await connection.send(item.event, item.eventId)
                 } catch {
@@ -236,9 +241,9 @@ export class SSEManager {
         return { resume: 'ok', replay }
     }
 
-    private recordEvent(event: SyncEvent): number {
+    private recordEvent(event: SyncEvent, serializedLength?: number): number {
         const seq = this.nextSeq++
-        const bytes = JSON.stringify(event).length
+        const bytes = serializedLength ?? JSON.stringify(event).length
         // Streaming upsert frames share the same (sessionId, message.id): coalesce
         // superseded snapshots in place so live streaming never floods the 256-entry
         // / 2 MiB replay ring or triggers false reconnect gaps.
@@ -322,8 +327,9 @@ export class SSEManager {
     }
 
     broadcast(event: SyncEvent): void {
-        const seq = this.recordEvent(event)
-        const eventBytes = JSON.stringify(event).length * 2
+        const serializedLen = JSON.stringify(event).length
+        const seq = this.recordEvent(event, serializedLen)
+        const eventBytes = serializedLen * 2
         for (const connection of this.connections.values()) {
             if (!this.shouldSend(connection, event)) {
                 continue

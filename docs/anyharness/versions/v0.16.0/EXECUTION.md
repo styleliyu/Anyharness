@@ -2,7 +2,7 @@
 
 - **文档角色**：`v0.16.0` 第一实现权威、阶段门禁与跨窗口交接总控表（**前置：`v0.15.1` 已发布归档 @ `b5e24c98`**）
 - **触发口令**：**「开始 v0.16.0」** 或 **「按 v0.16.0 EXECUTION.md 执行 Stage X」**
-- **状态**：In Progress（Stage 0–2B Done · 推进 Stage 2C–2D）
+- **状态**：In Progress（Stage 0–2C Done · 推进 Stage 2D）
 - **最近更新**：2026-12-09
 - **渐进式披露铁律**：进入任一 Stage 前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（**始终必读 `DESIGN.md#rl-all`**）。禁止一次性预载全部 Stage 详情。
 
@@ -31,7 +31,7 @@
 | **Stage 1** | 全栈 P0 安全边界与协议不变量封堵（Hub RPC 命名空间隔离、鉴权/限流/SVG XSS、版本单调性、Desktop 秘密/RL-1、Android SSE RL-7） | [PRD#fr-stage1](PRD.md#fr-stage1) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage1](DESIGN.md#arch-stage1) | Done |
 | **Stage 2A** | Android 稳定性、FGS 解耦与性能（F1 死锁 / F2 闪烁、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴、缓存与 1440px 预览器） | [PRD#fr-stage2a](PRD.md#fr-stage2a) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2a](DESIGN.md#arch-stage2a) | Done |
 | **Stage 2B** | CLI `hapi host` 事件循环解阻与三连接器稳态（消灭 `spawn.sync`、热重载白名单、F3/F4/F5 + CDP 并发、`AcpSdkBackend`、Codex、`apiSession`） | [PRD#fr-stage2b](PRD.md#fr-stage2b) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2b](DESIGN.md#arch-stage2b) | Done |
-| **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Pending |
+| **Stage 2C** | Hub 存储 v41（删 3 张死表）、6 处内存泄漏封堵、消灭 `opencode` 全表扫描、SSE 排序与单飞锁 | [PRD#fr-stage2c](PRD.md#fr-stage2c) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2c](DESIGN.md#arch-stage2c) | Done |
 | **Stage 2D** | Desktop 热更 `.bak` 回滚与 `hot-sync --ui` 打包修复、Tailscale VPN 3 处断链、打包态 `dshBridgeInstaller` 与缓存防投毒 | [PRD#fr-stage2d](PRD.md#fr-stage2d) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage2d](DESIGN.md#arch-stage2d) | Pending |
 | **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Pending |
 | **Stage 4** | 五端测试套件全面翻绿（`shared` / `hub` 30→0 / `desktop` 52/52 含 D4 / `cli` `test:win` 86→0 / `android` 4→0） | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Pending |
@@ -151,7 +151,16 @@
 - **Stage Exit Gate**：
   - `migration-v41` & `stage1NativeFirst`（逻辑表 `<=13`、原生发信 0 FTS 写入）、200 会话生命周期后 `liveStreamBuffer.activeSessions === 0`、5 并发 SWR 仅 1 RPC、SSE 首连顺序、原生导出单测全绿；
   - `hub` `tsc --noEmit` 通过，本地提交并写 Handoff Snapshot。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**：
+  - **完成时间**：2026-12-09
+  - **关键变更**：
+    - **FR-2C.1（SQLite v41 与原生优先一致性）**：`hub/src/store/index.ts` 升级 `SCHEMA_VERSION` 至 `41`，`v40→v41` 删除死表 `event_links`/`events`/`users`（同步移除 `userStore.ts`/`users.ts`），将 `queue_operations` 纳入 `REQUIRED_TABLES`（逻辑表 ≤13），迁移循环每步包事务递增 `user_version`，修复 `v26` 双跑并在迁移后执行 `pruneStaleNativeSearchIndex()`；`store/messages.ts` 将 `MAX(seq)+1` 移入事务且对原生优先 Flavor（`codex`/`agy`/`dsh`）跳过 FTS5 写入；`store/messageStore.ts` `purgeLegacyNonQueuedMessages()` 改 200 行分页游标防 OOM。
+    - **FR-2C.2（内存泄漏与热路径死扫描封堵）**：删除 `isOpenCodeClearDeliveryGated()` 及 `messageService.ts` 5 处全表扫描与退役 `opencodeClear.test.ts`；`LiveStreamBuffer` 增加 128 会话 LRU + 1h TTL 淘汰；`usageService.ts` `fileUsageCache` 设 512 上限 LRU；`syncEngine.ts` `capabilitiesCache` 设 256 上限 LRU 并在 `stop()` 全量清理；`sessionCache.ts` 删除/合并补清 `runtimeConfigUpdatedAtBySessionId` 与 `interruptedTurnSessionIds`。
+    - **FR-2C.3（SSE 与同步并发）**：`sseManager.ts` + `routes/events.ts` 为首连开启 `queueUntilDrain: true` 保证 `connection-changed` 必先于实时广播、`drainPending` 跨 await 复检连接存活、广播单次 `JSON.stringify`；`syncEngine.ts` 为 SWR 刷新加 `capabilitiesSwrInFlight` 单飞锁；`localSessionSync.ts` `syncLocks` 键纳入 `flavors`/`limit` 并打印 RPC 告警。
+  - **Exit Gate 实测证据（先红后绿）**：
+    - 红测复现：`hub/src/stage2cStability.test.ts` 6/6 失败；
+    - 绿测通过：`bun test hub/src/stage2cStability.test.ts hub/src/sse/sseManager.test.ts` 23/23 pass；`bun run verify --fast` 10/10 pass（`tsc:hub` 0 errors）。
+  - **下一阶段入口**：读取 Stage 2D 切片（`PRD#fr-stage2d`、`DESIGN#arch-stage2d`）。
 
 ---
 

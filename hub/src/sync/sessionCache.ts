@@ -1543,6 +1543,8 @@ export class SessionCache {
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
+        this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
+        this.interruptedTurnSessionIds.delete(sessionId)
 
         this.publisher.emit({ type: 'session-removed', sessionId, namespace: session.namespace })
     }
@@ -1728,6 +1730,9 @@ export class SessionCache {
             }
             this.lastBroadcastAtBySessionId.delete(oldSessionId)
             this.todoBackfillAttemptedSessionIds.delete(oldSessionId)
+            this.pendingThinkingUntilBySessionId.delete(oldSessionId)
+            this.runtimeConfigUpdatedAtBySessionId.delete(oldSessionId)
+            this.interruptedTurnSessionIds.delete(oldSessionId)
             // The merged history is the new row's progress too — carry the
             // clock over so a resume-rotated id does not start out stale.
             const oldProgressAt = this.agentProgressAtBySessionId.get(oldSessionId)

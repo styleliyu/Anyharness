@@ -56,8 +56,21 @@ interface CachedFileUsage {
 }
 
 const fileUsageCache = new Map<string, CachedFileUsage>()
+const MAX_FILE_USAGE_CACHE_ENTRIES = 512
 const liveStreamingUsage: NativeUsageRecord[] = []
 const MAX_LIVE_STREAMING_USAGE = 2000
+
+function setFileUsageCacheEntry(file: string, entry: CachedFileUsage): void {
+    if (fileUsageCache.has(file)) {
+        fileUsageCache.delete(file)
+    }
+    fileUsageCache.set(file, entry)
+    while (fileUsageCache.size > MAX_FILE_USAGE_CACHE_ENTRIES) {
+        const oldest = fileUsageCache.keys().next().value
+        if (oldest === undefined) break
+        fileUsageCache.delete(oldest)
+    }
+}
 
 export function clearNativeUsageCache(): void {
     fileUsageCache.clear()
@@ -333,7 +346,7 @@ async function extractCodexFileUsage(file: string): Promise<CachedFileUsage | nu
     }
 
     const entry: CachedFileUsage = { mtimeMs, records, latestContextWindow, latestQuota }
-    fileUsageCache.set(file, entry)
+    setFileUsageCacheEntry(file, entry)
     return entry
 }
 
@@ -383,7 +396,7 @@ async function extractAgyFileUsage(file: string): Promise<CachedFileUsage | null
     }
 
     const entry: CachedFileUsage = { mtimeMs, records, latestContextWindow }
-    fileUsageCache.set(file, entry)
+    setFileUsageCacheEntry(file, entry)
     return entry
 }
 

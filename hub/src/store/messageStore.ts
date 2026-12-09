@@ -350,24 +350,34 @@ export class MessageStore {
      */
     purgeLegacyNonQueuedMessages(): { deletedMessages: number; remainingMessages: number } {
         const result = this.db.transaction(() => {
-            const rows = this.db.prepare(`
-                SELECT id, content, local_id, invoked_at, scheduled_at, delivery_state, queue_held
+            const batchStmt = this.db.prepare(`
+                SELECT rowid, id, content, local_id, invoked_at, scheduled_at, delivery_state, queue_held
                 FROM messages
-            `).all() as Array<{
-                id: string
-                content: string | Uint8Array
-                local_id: string | null
-                invoked_at: number | null
-                scheduled_at: number | null
-                delivery_state: string | null
-                queue_held: number
-            }>
+                WHERE rowid > ?
+                ORDER BY rowid ASC
+                LIMIT 200
+            `)
             const deleteStmt = this.db.prepare('DELETE FROM messages WHERE id = ?')
             let deletedMessages = 0
-            for (const row of rows) {
-                if (!this.isProtectedControlPlaneRow(row)) {
-                    deleteStmt.run(row.id)
-                    deletedMessages += 1
+            let lastRowId = 0
+            while (true) {
+                const batch = batchStmt.all(lastRowId) as Array<{
+                    rowid: number
+                    id: string
+                    content: string | Uint8Array
+                    local_id: string | null
+                    invoked_at: number | null
+                    scheduled_at: number | null
+                    delivery_state: string | null
+                    queue_held: number
+                }>
+                if (batch.length === 0) break
+                for (const row of batch) {
+                    lastRowId = row.rowid
+                    if (!this.isProtectedControlPlaneRow(row)) {
+                        deleteStmt.run(row.id)
+                        deletedMessages += 1
+                    }
                 }
             }
             // Clean orphaned derived search index rows (tables are lazily created on first search)

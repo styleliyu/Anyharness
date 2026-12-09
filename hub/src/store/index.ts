@@ -9,7 +9,6 @@ import { clearCachedStatements } from './statementCache'
 import { backfillLastUserMessageAt } from './sessionUserActivity'
 import type { StoredMessage } from './types'
 import { SessionStore } from './sessionStore'
-import { UserStore } from './userStore'
 import { TurnStore } from './turnStore'
 import { QueueControlStore } from './queueControlStore'
 import { createHarnessSchema, HarnessStore } from './harnessStore'
@@ -35,11 +34,10 @@ export type { CancelQueuedMessageResult, LookupQueuedMessageResult } from './mes
 export { MachineStore } from './machineStore'
 export { MessageStore } from './messageStore'
 export { SessionStore } from './sessionStore'
-export { UserStore } from './userStore'
 export { TurnStore } from './turnStore'
 export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 
-const SCHEMA_VERSION: number = 40
+const SCHEMA_VERSION: number = 41
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -48,9 +46,7 @@ const REQUIRED_TABLES = [
     'message_content_search_lookup',
     'message_content_search_short',
     'message_epochs',
-    'users',
-    'events',
-    'event_links',
+    'queue_operations',
     'session_turns',
     'harness_projects',
     'access_devices',
@@ -69,7 +65,6 @@ export class Store {
     readonly sessions: SessionStore
     readonly machines: MachineStore
     readonly messages: MessageStore
-    readonly users: UserStore
     readonly turns: TurnStore
 
     /**
@@ -120,7 +115,6 @@ export class Store {
         this.queueControls = new QueueControlStore(this.db)
         this.machines = new MachineStore(this.db)
         this.messages = new MessageStore(this.db)
-        this.users = new UserStore(this.db)
         this.turns = new TurnStore(this.db)
         this.harness = new HarnessStore(this.db)
         this.accessDevices = new AccessDeviceStore(this.db)
@@ -237,27 +231,6 @@ export class Store {
         })()
     }
 
-    /** Durable delivery gate for a preallocated replacement owned by an unfinished clear. */
-    isOpenCodeClearDeliveryGated(sessionId: string): boolean {
-        const target = this.db.prepare('SELECT namespace FROM sessions WHERE id = ?')
-            .get(sessionId) as { namespace: string } | undefined
-        if (!target) return false
-        const rows = this.db.prepare('SELECT metadata FROM sessions WHERE namespace = ? AND metadata IS NOT NULL')
-            .all(target.namespace) as Array<{ metadata: string }>
-        return rows.some((row) => {
-            try {
-                const operation = (JSON.parse(row.metadata) as {
-                    opencodeClearOperation?: { replacementSessionId?: string; state?: string }
-                }).opencodeClearOperation
-                return operation?.replacementSessionId === sessionId
-                    && operation.state !== 'completed'
-                    && operation.state !== 'aborted'
-            } catch {
-                return false
-            }
-        })
-    }
-
     abortOpenCodeClearOperation(
         sessionId: string,
         replacementSessionId: string,
@@ -365,6 +338,7 @@ export class Store {
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
             39: () => this.migrateFromV39ToV40(),
+            40: () => this.migrateFromV40ToV41(),
         })
 
         if (currentVersion === 0) {
@@ -399,28 +373,31 @@ export class Store {
         // Keep the individual steps below for databases that resume from an
         // intermediate schema version after an interrupted upgrade.
         if (currentVersion === 26) {
-            this.migrateFromV26ToV30()
-            this.migrateFromV29ToV30()
-            this.migrateFromV30ToV31()
-            this.migrateFromV31ToV32()
-            this.migrateFromV32ToV33()
-            this.migrateFromV33ToV34()
-            this.migrateFromV34ToV35()
-            createAccessDeviceSchema(this.db)
-            ensureAccessDeviceColumns(this.db)
-            this.migrateFromV37ToV38()
-            this.migrateFromV38ToV39()
-            this.migrateFromV39ToV40()
-            this.setUserVersion(SCHEMA_VERSION)
+            this.db.transaction(() => {
+                this.migrateFromV26ToV30()
+                this.setUserVersion(30)
+            })()
+            for (let v = 30; v < SCHEMA_VERSION; v++) {
+                const step = stepMigrations[v]
+                if (!step) throw this.buildSchemaMismatchError(v)
+                this.db.transaction(() => {
+                    step()
+                    this.setUserVersion(v + 1)
+                })()
+            }
+            this.pruneStaleNativeSearchIndex()
             return
         }
         if (currentVersion < SCHEMA_VERSION && stepMigrations[currentVersion]) {
             for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
                 const step = stepMigrations[v]
                 if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
+                this.db.transaction(() => {
+                    step()
+                    this.setUserVersion(v + 1)
+                })()
             }
-            this.setUserVersion(SCHEMA_VERSION)
+            this.pruneStaleNativeSearchIndex()
             return
         }
 
@@ -436,6 +413,21 @@ export class Store {
      * Clean legacy dead FTS rows (`message_content_search*`) belonging to native-first
      * sessions and checkpoint WAL so hapi.db-wal does not stay bloated (#49).
      */
+    private migrateFromV40ToV41(): void {
+        this.db.exec(`
+            DROP TABLE IF EXISTS event_links;
+            DROP TABLE IF EXISTS events;
+            DROP TABLE IF EXISTS users;
+            CREATE TABLE IF NOT EXISTS queue_operations (
+                session_id TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                request TEXT NOT NULL,
+                PRIMARY KEY (session_id, operation_id),
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+        `)
+    }
+
     private pruneStaleNativeSearchIndex(): void {
         if (this._dbPath === ':memory:' || this._dbPath.startsWith('file::memory:')) return
         try {
@@ -574,66 +566,6 @@ export class Store {
                 PRIMARY KEY (session_id, operation_id),
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
-
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                platform TEXT NOT NULL,
-                platform_user_id TEXT NOT NULL,
-                namespace TEXT NOT NULL DEFAULT 'default',
-                created_at INTEGER NOT NULL,
-                UNIQUE(platform, platform_user_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_users_platform ON users(platform);
-            CREATE INDEX IF NOT EXISTS idx_users_platform_namespace ON users(platform, namespace);
-
-            CREATE TABLE IF NOT EXISTS events (
-                id TEXT PRIMARY KEY,
-                ts INTEGER NOT NULL,
-                source_kind TEXT NOT NULL,
-                source_ref TEXT NOT NULL,
-                sink_kind TEXT,
-                sink_ref TEXT,
-                event_type TEXT NOT NULL,
-                summary TEXT,
-                payload_json TEXT,
-                artifact_refs TEXT NOT NULL DEFAULT '[]',
-                tags TEXT NOT NULL DEFAULT '[]',
-                related_session_id TEXT,
-                related_event_id TEXT,
-                provenance TEXT,
-                idempotency_key TEXT,
-                dedupe_key TEXT,
-                confidence REAL,
-                severity TEXT,
-                expires_at INTEGER,
-                namespace TEXT NOT NULL,
-                principal_json TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_events_namespace_ts
-                ON events(namespace, ts DESC);
-            CREATE INDEX IF NOT EXISTS idx_events_namespace_related_session
-                ON events(namespace, related_session_id, ts DESC);
-            CREATE INDEX IF NOT EXISTS idx_events_namespace_expires
-                ON events(namespace, expires_at);
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_events_namespace_idempotency
-                ON events(namespace, idempotency_key)
-                WHERE idempotency_key IS NOT NULL;
-
-            CREATE TABLE IF NOT EXISTS event_links (
-                id TEXT PRIMARY KEY,
-                from_event_id TEXT NOT NULL,
-                to_event_id TEXT NOT NULL,
-                relation_type TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                metadata_json TEXT,
-                namespace TEXT NOT NULL,
-                FOREIGN KEY (from_event_id) REFERENCES events(id) ON DELETE CASCADE,
-                FOREIGN KEY (to_event_id) REFERENCES events(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_event_links_namespace_from
-                ON event_links(namespace, from_event_id);
-            CREATE INDEX IF NOT EXISTS idx_event_links_namespace_to
-                ON event_links(namespace, to_event_id);
 
             CREATE TABLE IF NOT EXISTS session_turns (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

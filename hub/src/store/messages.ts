@@ -167,11 +167,6 @@ export function addMessage(
         }
     }
 
-    const msgSeqRow = prepareCached(db,
-        'SELECT COALESCE(MAX(seq), 0) + 1 AS nextSeq FROM messages WHERE session_id = ?'
-    ).get(sessionId) as { nextSeq: number }
-    const msgSeq = msgSeqRow.nextSeq
-
     const id = randomUUID()
     const canonicalContent = truncateOversizedMessageContent(content)
     const encoded = encodeMessageContent(canonicalContent)
@@ -185,6 +180,11 @@ export function addMessage(
     const invokedAt = localId ? null : stampedAt
 
     return db.transaction(() => {
+        const msgSeqRow = prepareCached(db,
+            'SELECT COALESCE(MAX(seq), 0) + 1 AS nextSeq FROM messages WHERE session_id = ?'
+        ).get(sessionId) as { nextSeq: number }
+        const msgSeq = msgSeqRow.nextSeq
+
         const previousHead = getNewestMessagePosition(db, sessionId)
         prepareCached(db, `
             INSERT INTO messages (
@@ -202,14 +202,21 @@ export function addMessage(
             invoked_at: invokedAt,
             scheduled_at: scheduledAt ?? null
         })
-        indexMessageContent(db, {
-            id,
-            sessionId,
-            content: canonicalContent,
-            seq: msgSeq,
-            createdAt: stampedAt,
-            invokedAt
-        })
+
+        const flavorRow = prepareCached(db,
+            `SELECT json_extract(metadata, '$.flavor') AS flavor FROM sessions WHERE id = ?`
+        ).get(sessionId) as { flavor?: string | null } | undefined
+        const isNativeFirst = flavorRow?.flavor === 'codex' || flavorRow?.flavor === 'agy' || flavorRow?.flavor === 'dsh'
+        if (!isNativeFirst) {
+            indexMessageContent(db, {
+                id,
+                sessionId,
+                content: canonicalContent,
+                seq: msgSeq,
+                createdAt: stampedAt,
+                invokedAt
+            })
+        }
 
         if (hasUnreadMessageContent(content)) {
             prepareCached(db, 'UPDATE sessions SET content_revision = content_revision + 1 WHERE id = ?').run(sessionId)

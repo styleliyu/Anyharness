@@ -110,6 +110,7 @@ export function createEventsRoutes(
                 deviceId: deviceId ?? null,
                 visibility,
                 resumeFrom,
+                queueUntilDrain: true,
                 send: (event, eventId) => stream.writeSSE({ data: JSON.stringify(event), id: eventId }),
                 close: () => stream.abort(),
                 sendHeartbeat: async () => {

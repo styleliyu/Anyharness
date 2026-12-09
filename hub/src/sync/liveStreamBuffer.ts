@@ -15,6 +15,8 @@ export interface TranscriptMessage {
 export const DEFAULT_LIVE_STREAM_BUFFER_CAPACITY = 500
 export const DEFAULT_DISK_GRACE_MS = 15_000
 export const DEFAULT_ANTI_ECHO_TTL_MS = 30_000
+export const DEFAULT_LIVE_STREAM_MAX_SESSIONS = 128
+export const DEFAULT_LIVE_STREAM_IDLE_TTL_MS = 60 * 60 * 1000
 
 export interface LiveBufferMessage {
     id: string
@@ -109,25 +111,50 @@ export class LiveStreamBuffer {
     constructor(
         private readonly capacity: number = DEFAULT_LIVE_STREAM_BUFFER_CAPACITY,
         private readonly diskGraceMs: number = DEFAULT_DISK_GRACE_MS,
-        antiEchoTtlMs: number = DEFAULT_ANTI_ECHO_TTL_MS
+        antiEchoTtlMs: number = DEFAULT_ANTI_ECHO_TTL_MS,
+        private readonly maxSessions: number = DEFAULT_LIVE_STREAM_MAX_SESSIONS,
+        private readonly idleTtlMs: number = DEFAULT_LIVE_STREAM_IDLE_TTL_MS
     ) {
         this.antiEcho = new AntiEchoCache(antiEchoTtlMs)
     }
 
+    private pruneSessions(now: number): void {
+        if (this.sessions.size <= this.maxSessions) return
+        for (const [sid, state] of this.sessions) {
+            if (now - state.lastWriteAt > this.idleTtlMs) {
+                this.sessions.delete(sid)
+                this.antiEcho.clearSession(sid)
+            }
+        }
+        while (this.sessions.size > this.maxSessions) {
+            const oldestKey = this.sessions.keys().next().value
+            if (oldestKey === undefined) break
+            this.sessions.delete(oldestKey)
+            this.antiEcho.clearSession(oldestKey)
+        }
+    }
+
     private ensureSession(sessionId: string, initialSeqFloor: number = 0): SessionRingState {
+        const now = Date.now()
         let state = this.sessions.get(sessionId)
         if (!state) {
             state = {
                 items: [],
                 nextSeq: Math.max(0, initialSeqFloor),
                 droppedCount: 0,
-                lastWriteAt: Date.now(),
+                lastWriteAt: now,
                 nativeSessionId: null,
                 diskConfirmedAt: null
             }
             this.sessions.set(sessionId, state)
-        } else if (initialSeqFloor > state.nextSeq) {
-            state.nextSeq = initialSeqFloor
+            this.pruneSessions(now)
+        } else {
+            // Refresh LRU order on active write
+            this.sessions.delete(sessionId)
+            this.sessions.set(sessionId, state)
+            if (initialSeqFloor > state.nextSeq) {
+                state.nextSeq = initialSeqFloor
+            }
         }
         return state
     }

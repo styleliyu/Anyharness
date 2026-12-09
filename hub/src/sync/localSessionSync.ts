@@ -124,7 +124,11 @@ export class LocalSessionSynchronizer {
         namespace: string,
         options?: { flavors?: LocalAgentSessionFlavor[]; limit?: number }
     ): Promise<LocalSessionSyncResult> {
-        const lockKey = `${namespace}:${machineId}`
+        const flavorsKey = options?.flavors && options.flavors.length > 0
+            ? [...options.flavors].sort().join(',')
+            : 'all'
+        const limitKey = options?.limit ?? 'default'
+        const lockKey = `${namespace}:${machineId}:${flavorsKey}:${limitKey}`
         const inflight = this.syncLocks.get(lockKey)
         if (inflight) return inflight
 
@@ -152,7 +156,8 @@ export class LocalSessionSynchronizer {
         let response: ListLocalAgentSessionsRpcResponse
         try {
             response = await host.listLocalAgentSessionsForMachine(machineId, options)
-        } catch {
+        } catch (err) {
+            console.warn('[LocalSessionSync] listLocalAgentSessionsForMachine RPC failed:', err instanceof Error ? err.message : String(err))
             return { synced: 0, created: 0, updated: 0, skipped: 0 }
         }
         if (!response.success) {

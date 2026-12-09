@@ -826,7 +826,7 @@ export class MessageService {
         try {
         const roomName = `session:${sessionId}`
         const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
-        if (this.store.isOpenCodeClearDeliveryGated(sessionId) || cliCount !== 1) {
+        if (cliCount !== 1) {
             return { status: 'retry-unavailable', localId: lookup.localId }
         }
 
@@ -1082,7 +1082,7 @@ export class MessageService {
         // the pre-insert `now` capture could misclassify a borderline scheduledAt
         // as future when it has already become past by the time we check.
         const isFutureScheduled = msg.scheduledAt !== null && msg.scheduledAt > Date.now()
-        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)) {
+        if (shouldEmitToCli && !isFutureScheduled) {
             this.noteDispatch(actualSessionId, msg)
             const update = {
                 id: msg.id,
@@ -1164,7 +1164,7 @@ export class MessageService {
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId).filter(msg => this.canDeliver(sessionId, msg))
-        if (queued.length === 0 || this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+        if (queued.length === 0) return 0
         for (const msg of queued) {
             this.noteDispatch(sessionId, msg)
             const update = {
@@ -1191,7 +1191,6 @@ export class MessageService {
 
     /** Release a completed clear handoff in finalized seq order. */
     releaseDeliverableQueuedMessages(sessionId: string, now: number = Date.now()): number {
-        if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
             .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
             .filter(msg => this.canDeliver(sessionId, msg))
@@ -1240,7 +1239,7 @@ export class MessageService {
             if (!this.canDeliver(msg.sessionId, msg)) continue
             let deliveryGated = deliveryGateBySession.get(msg.sessionId)
             if (deliveryGated === undefined) {
-                deliveryGated = this.store.isOpenCodeClearDeliveryGated(msg.sessionId)
+                deliveryGated = false
                 deliveryGateBySession.set(msg.sessionId, deliveryGated)
             }
             if (skipSessionIds?.has(msg.sessionId) || deliveryGated) {
