@@ -2,7 +2,7 @@
 
 - **文档角色**：`v0.16.0` 第一实现权威、阶段门禁与跨窗口交接总控表（**前置：`v0.15.1` 已发布归档 @ `b5e24c98`**）
 - **触发口令**：**「开始 v0.16.0」** 或 **「按 v0.16.0 EXECUTION.md 执行 Stage X」**
-- **状态**：In Progress（Stage 0–5 Done · Stage 6 待交付）
+- **状态**：Delivered · Read-Only（Stage 0–6 Done · 本地标签 `anyharness/v0.16.0`）
 - **最近更新**：2026-12-09
 - **渐进式披露铁律**：进入任一 Stage 前，**只读本文件对应 Stage 节**，并仅加载该 Stage 列出的 `PRD.md#anchor` 与 `DESIGN.md#anchor`（**始终必读 `DESIGN.md#rl-all`**）。禁止一次性预载全部 Stage 详情。
 
@@ -36,7 +36,7 @@
 | **Stage 3** | 1.5 万行死代码 + 72MB 废资产清仓（含 D1/D2/D3 + 8 个死 Flavor）、能力单一事实源、黄金样本 `modes.json` 与跨端协议对齐 | [PRD#fr-stage3](PRD.md#fr-stage3) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage3](DESIGN.md#arch-stage3) | Done |
 | **Stage 4** | 五端自动化测试 0 失败，含桌面 D4 双路径检查 | [PRD#fr-stage4](PRD.md#fr-stage4) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage4](DESIGN.md#arch-stage4) | Done |
 | **Stage 5** | 零行为变更巨石模块拆解（CDP / Sessions / AgyDriver / ChatScreen / Settings）、Android Release R8 验证与独立 `/no-comments` 治理 | [PRD#fr-stage5](PRD.md#fr-stage5) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage5](DESIGN.md#arch-stage5) | Done |
-| **Stage 6** | 落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身、`.agents/skills/verify-anyharness` 实跑验活与 `v0.16.0`（`versionCode = 17`）本地发版归档 | [PRD#fr-stage6](PRD.md#fr-stage6) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage6](DESIGN.md#arch-stage6) | Pending |
+| **Stage 6** | 落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身、`.agents/skills/verify-anyharness` 实跑验活与 `v0.16.0`（`versionCode = 17`）本地发版归档 | [PRD#fr-stage6](PRD.md#fr-stage6) · [PRD#nfr-all](PRD.md#nfr-all) · [DESIGN#rl-all](DESIGN.md#rl-all) · [DESIGN#arch-stage6](DESIGN.md#arch-stage6) | Done |
 
 ---
 
@@ -270,4 +270,12 @@
   - `verify-anyharness` 4 项真端到端验活全部 PASS 且退出后无残留进程/临时目录；
   - `bun run verify --full --android` 退出码 `0`；
   - `D:\Tools\AnyHarnessDesktop\AnyHarness.exe`、`D:\Tools\AnyHarnessDesktop\resources\updates\android.apk`、`android/app/build/outputs/apk/debug/app-debug.apk` 与 `Desktop\AnyHarness.lnk` 全部就绪，工作区无冗余产物，本地提交干净。
-- **Handoff Snapshot**：*(Pending)*
+- **Handoff Snapshot**
+  - 起点为 Stage 5 提交 `433a99c2`。版本检查先在 Desktop/Android 0.15.1、Android code 16 上退出 1。升级到两端 0.16.0、Android code 17 后退出 0。
+  - 交付回归先因新模块缺失退出 1。实际热更 UI 用例随后复现 ASAR 依赖解析失败，退出 1。修复后热更从已安装 ASAR 保留生产依赖，只替换应用源文件和包清单。交付回归共 5 项通过、0 失败。完整与热更入口的 `--dry-run` 均退出 0。热更实测作用于隔离 ASAR 样本。
+  - 首次 `bun run deliver` 完成双端构建后在 Windows 显式完整性标签写入处退出 1，原安装保留。复跑退出 0。安装目录、`AnyHarness.exe` 和 `resources/backend/hapi.exe` 的有效 Medium 完整性均经 Windows 安全描述符读取核对，快捷方式目标为 `D:/Tools/AnyHarnessDesktop/AnyHarness.exe`。
+  - Android SDK 从实际 APK 读取包名 `run.hapi.companion`、版本 `0.16.0`、`versionCode=17`，签名验证退出 0。构建 APK、归档 APK 和桌面 OTA 副本的 SHA-256 均为 `4a24db8e5ca08ad6da6bcadf4a6695cdd1e92e2b54d8b9f901b36ab38257d59e`。归档的 Windows 安装包为本地未签名 NSIS 构建。
+  - `bun run verify:anyharness` 退出 0。真实隔离 Hub 鉴权与 REST/SSE 命名空间边界通过，会话 SSE 实时事件和断线游标补发通过，Electron CDP 实际点击工作目录并切换页面通过，Android 协议/数据/App JVM 套件通过。验活后核对相关进程和临时目录，无残留。
+  - 复制 Windows 成品到临时目录，读取 ASAR 内版本为 `0.16.0`，成品 `--hidden-test` 退出 0。交付后的 `bun run verify --full --android` 退出 0，17/17 通过。门禁确认 `desktop/.runtime`、`desktop/dist`、`cli/dist-exe` 和 `.blockmap` 已清理。
+  - `AGENTS.md` 从 8,642 字节缩至 3,300 字节，保留阶段切片、人工判断和跨端约束。新增验活技能通过包结构校验。仓库仅创建本地版本标签并归档三件套。裸标签 `v0.16.0` 仍指向上游历史提交，由 `anyharness/v0.16.0` 定位本次交付。
+  - Windows 安装包和 Android APK 已归档至 `D:/Tools/AnyHarnessDesktop-Delivery/v0.16.0`。该目录的 `evidence` 保留两阶段的门禁、交付与产物复核日志。Android 验收覆盖 JVM 测试、构建与产物检查。真机交互留待设备验收。

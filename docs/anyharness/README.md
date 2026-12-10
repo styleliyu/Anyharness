@@ -1,12 +1,10 @@
 # AnyHarness 文档中心（README）
 
 - **最近更新**：2026-12-09
-- **仓库模式**：纯本地 Git 仓库（`main` 为当前开发主线；**当前活跃规划版本：`v0.16.0`（待新窗口执行）**；**最新已交付归档版本：`v0.15.1`**；`v0.11.0`–`v0.15.1` 及 `v0.10.0` / `v0.9.0` 均已完工发版并归档，`anyharness/v0.4.0` 为 `v0.4.0` 正式封版基线，`archive/v0.3.0-pi` 为旧版完整快照，`base/hapi-upstream` 为上游分叉基线）
+- **发布方式**：`main` 上进行本地构建与交付。
+- **最新归档**：Windows + Android `v0.16.0`（`versionCode = 17`）。查看 [阶段交接与验收](versions/v0.16.0/EXECUTION.md)。
 
-> **致开发者与协作 Agent（渐进式披露入口）**  
-> 本项目按 **「长期总领文档 + 分版本规格/归档目录」** 组织。  
-> **当前活跃规划版本**：**「开始 v0.16.0」** → [versions/v0.16.0/EXECUTION.md](versions/v0.16.0/EXECUTION.md)（全项目架构根治、P0 安全封口、1.5 万行死代码大清仓、五端测试翻绿、巨石拆解与一键交付/验证底座升级，共 Stage 0–6）。  
-> **最新已交付并归档版本**：**`v0.15.1`（全端 25 项体验与稳定性审计闭环 · Windows + Android `versionCode = 16` 已发布归档）**。
+版本实施从对应 `EXECUTION.md` 进入，只加载活动 Stage 列出的 PRD、DESIGN 切片与技术红线。
 
 ---
 
@@ -20,11 +18,11 @@
 
 ---
 
-## 2. 当前活跃规划与最新已发布版本（v0.16.0 Active · v0.15.1 / v0.14.0 Read-Only）
+## 2. 最新本地交付及历史归档
 
 | 触发口令 | 版本 | 核心范围 | 权威文档入口 |
 |---|---|---|---|
-| **「开始 v0.16.0」** *(Active · Planned)* | **v0.16.0（全项目架构根治、安全封口、大清仓与工程底座升级）** | 基于五端 10 万+ 行全栈深度审计（Stage 0–6）：<br>① **Stage 0–1（地基与 P0 安全封口）**：修 `shared` tsc、`bun.lock` 与 `verify-repo.ts`；封堵 Hub RPC 跨命名空间隔离、`reload-config` manager 鉴权、限流器 `X-Forwarded-For` 绕过、SVG XSS、版本单调性、Desktop 明文 token/RL-1 沙箱与 Android SSE RL-7；<br>② **Stage 2A–2D（四端稳态/内存/性能根治）**：Android F1/F2、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴与 1440px 预览器；CLI 消灭 `hapi host` `spawn.sync`、修热重载白名单、F3–F5/CDP 并发、`AcpSdkBackend`/Codex/`apiSession`；Hub SQLite v41 删 3 死表、6 处内存泄漏、清 `opencode` 全表扫描；Desktop 修 `.bak` 回滚、`hot-sync --ui`、Tailscale VPN 3 处断链与 `dshBridgeInstaller`；<br>③ **Stage 3–4（1.5 万行清仓、契约单源与全绿测试）**：清退 42 死文件 + 72MB 废资产 + D1/D2/D3 + 8 个已删 Flavor，收敛能力单源与 `modes.json` 黄金样本，清零五端全部失败测试；<br>④ **Stage 5–6（巨石拆解、R8 与一键交付/验证底座）**：拆解 CDP/Sessions/AgyDriver/ChatScreen/Settings、验证 R8、落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身与 `.agents/skills/verify-anyharness` 真端到端验活并交付 `v0.16.0`（`versionCode = 17`）。 | [EXECUTION](versions/v0.16.0/EXECUTION.md) · [PRD](versions/v0.16.0/PRD.md) · [DESIGN](versions/v0.16.0/DESIGN.md) |
+| **v0.16.0** *(本地交付 · Read-Only)* | **v0.16.0（全项目架构根治、安全封口、大清仓与工程底座升级）** | 基于五端 10 万+ 行全栈深度审计（Stage 0–6）：<br>① **Stage 0–1（地基与 P0 安全封口）**：修 `shared` tsc、`bun.lock` 与 `verify-repo.ts`；封堵 Hub RPC 跨命名空间隔离、`reload-config` manager 鉴权、限流器 `X-Forwarded-For` 绕过、SVG XSS、版本单调性、Desktop 明文 token/RL-1 沙箱与 Android SSE RL-7；<br>② **Stage 2A–2D（四端稳态/内存/性能根治）**：Android F1/F2、`SseEngine` 引用计数、关灵动岛不杀保活、Compose 重组风暴与 1440px 预览器；CLI 消灭 `hapi host` `spawn.sync`、修热重载白名单、F3–F5/CDP 并发、`AcpSdkBackend`/Codex/`apiSession`；Hub SQLite v41 删 3 死表、6 处内存泄漏、清 `opencode` 全表扫描；Desktop 修 `.bak` 回滚、`hot-sync --ui`、Tailscale VPN 3 处断链与 `dshBridgeInstaller`；<br>③ **Stage 3–4（1.5 万行清仓、契约单源与全绿测试）**：清退 42 死文件 + 72MB 废资产 + D1/D2/D3 + 8 个已删 Flavor，收敛能力单源与 `modes.json` 黄金样本，清零五端全部失败测试；<br>④ **Stage 5–6（巨石拆解、R8 与一键交付/验证底座）**：拆解 CDP/Sessions/AgyDriver/ChatScreen/Settings、验证 R8、落地 `scripts/deliver-local.ts`、`AGENTS.md` `no-prose` 瘦身与 `.agents/skills/verify-anyharness` 真端到端验活并交付 `v0.16.0`（`versionCode = 17`）。 | [EXECUTION](versions/v0.16.0/EXECUTION.md) · [PRD](versions/v0.16.0/PRD.md) · [DESIGN](versions/v0.16.0/DESIGN.md) |
 | **v0.15.1** *(已发布归档)* | **v0.15.1（已发布并归档 · 全端 25 项审计修复闭环）** | 完成 `B01`–`B25` 全链路修复并双端发版交付（`versionCode = 16`）：<br>① **Android 15 零崩与状态机**（`TaskWatchService` 零依赖前景化、`onTimeout`、灵动岛 `autoFollow`、空闲发信零闪烁与队列自愈）；<br>② **AGY CDP 桥接与 3 档权限**（Lexical 草稿隔离还原、多行 `Shift+Enter`、快传附件回滚、发送提交必检、双语 3 档权限与模型双向同步）；<br>③ **Hub 扫描、强删与用量核算**（AGY 归档与 CLI-only 归类自愈、`DELETE ?force=true`、AGY 缓存命中率修正、Codex 额度窗口与 DSH 近 7 日花费）；<br>④ **移动端体验精修**（1440px 输入框上方非阻塞图片预览器、定高防抖电脑目录浏览器、浅色底栏深色状态栏图标与全端暖赤陶统一配色、Diff 返回键与模型面板完全展开） | [AUDIT_AND_FIX_REPORT（已归档）](versions/v0.15.1/AUDIT_AND_FIX_REPORT.md) |
 | **「开始 v0.14.0」** *(已发布归档)* | **v0.14.0（已发布并归档 · 全链路稳态加固、干净双向同步与秒级热更新）** | 围绕「事前防错 + 无感自愈 + 秒级更新」完成 5 个 Stage 并双端发版交付（`versionCode = 14`）：<br>① **双通道与发信稳态**（共享探测连接池 + Wi-Fi 下 LAN 自动热升舱、SSE `20s` 心跳、休眠单请求原子唤醒与 `localId` 强幂等、`cloudflared` 绕行代理诊断）；<br>② **三大连接器防呆与远程自救**（AGY 桌面身份不可变锁 + 桌面新建窗口 + 手机端受控远程重挂 `9333` 端口、DSH ACP 抗噪与回合间续接、Codex `INDETERMINATE` `thread/read` 对账、宿主 RPC 假死探针与闲置 Runner 回收）；<br>③ **单一事实源同步与墓碑**（AGY 零双存全量快照 + `transcript.jsonl` 增量监听、剥离 AGY/DSH 系统提示词噪音、`deleted_local_sessions` 墓碑 `v39→v40`、DSH 分片缓存与 `workspace.json` 全窗口补齐）；<br>④ **秒级热更新与 UX 收口**（电脑 `hot-sync` 原子替换回滚、Android 私有局域网/公网同版 `sha256` OTA 与进度条、`update_steps` 步骤卡片、模型胶囊美化、筛选态 `+ 新窗口` 预选、设置页二级折叠） | [EXECUTION（已归档）](versions/v0.14.0/EXECUTION.md) · [PRD（已归档）](versions/v0.14.0/PRD.md) · [DESIGN（已归档）](versions/v0.14.0/DESIGN.md) |
 

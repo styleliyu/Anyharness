@@ -3,7 +3,7 @@
 - **文档角色**：`v0.16.0` 功能与非功能需求单一事实源（按 Stage 切片读取）
 - **基线版本**：`v0.15.1`（`main @ b5e24c98`，Windows + Android `versionCode = 16`）
 - **最近更新**：2026-12-09
-- **目标版本**：`v0.16.0`（Android `versionCode = 17`，完成后统一走本地发版交付）
+- **归档状态**：Read-Only。Windows 与 Android `v0.16.0` 已本地交付，Android `versionCode = 17`。
 
 ---
 

@@ -9,7 +9,7 @@
 - **项目宪章与职责边界**：[docs/anyharness/PRODUCT.md](docs/anyharness/PRODUCT.md)
 - **版本路线与治理规则**：[docs/anyharness/ROADMAP.md](docs/anyharness/ROADMAP.md)
 - **文档总索引**：[docs/anyharness/README.md](docs/anyharness/README.md)
-- **最近归档版本（`v0.6.0`）**：[EXECUTION.md](docs/anyharness/versions/v0.6.0/EXECUTION.md) · [PRD.md](docs/anyharness/versions/v0.6.0/PRD.md) · [DESIGN.md](docs/anyharness/versions/v0.6.0/DESIGN.md)
+- **最新本地交付版本 `v0.16.0`**：[EXECUTION.md](docs/anyharness/versions/v0.16.0/EXECUTION.md) · [PRD.md](docs/anyharness/versions/v0.16.0/PRD.md) · [DESIGN.md](docs/anyharness/versions/v0.16.0/DESIGN.md)
 
 ## 仓库目录结构
 
@@ -23,6 +23,8 @@
 | `docs/anyharness/` | 产品宪章、路线图及各版本 `PRD` / `DESIGN` / `EXECUTION` 文档 |
 
 ## 常用开发命令
+
+在仓库根目录运行 `bun run deliver` 完成本地双端交付。运行 `bun run verify:anyharness` 检查隔离 Hub、Electron 和 Android 协议。
 
 ```powershell
 # 桌面端单元测试（配置、工作区、双通道网络与健康监测）

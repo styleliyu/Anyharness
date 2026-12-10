@@ -1,4 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, cpSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, cpSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { PROTOCOL_VERSION } from '../../shared/src/index'
@@ -96,31 +98,24 @@ async function syncBackend(targetDir: string, skipBuild: boolean) {
 async function syncUi(targetDir: string) {
     const started = Date.now()
     const targetAsar = join(targetDir, 'resources', 'app.asar')
-    const stageRoot = join(root, 'desktop', '.runtime', 'hot-ui-stage')
-    rmSync(stageRoot, { recursive: true, force: true })
-    mkdirSync(stageRoot, { recursive: true })
-    cpSync(join(root, 'desktop', 'src'), join(stageRoot, 'src'), {
-        recursive: true,
-        filter: (src) => !/\.test\.[cm]?[jt]s$/i.test(src),
-    })
-    cpSync(join(root, 'desktop', 'package.json'), join(stageRoot, 'package.json'))
-    // Only bundle production dependency `qrcode` (never copy 250MB electron devDependencies).
-    const qrcodeCandidates = [
-        join(root, 'desktop', 'node_modules', 'qrcode'),
-        join(root, 'node_modules', 'qrcode'),
-    ]
-    const qrcodeSrc = qrcodeCandidates.find((p) => existsSync(p))
-    if (qrcodeSrc) {
-        mkdirSync(join(stageRoot, 'node_modules'), { recursive: true })
-        cpSync(qrcodeSrc, join(stageRoot, 'node_modules', 'qrcode'), { recursive: true, dereference: true })
+    const builderRequire = createRequire(require.resolve('electron-builder/package.json'))
+    const asar = createRequire(builderRequire.resolve('app-builder-lib/package.json'))('@electron/asar') as {
+        extractAll: (src: string, dest: string) => void
+        createPackage: (src: string, dest: string) => Promise<void>
     }
+    const stageRoot = mkdtempSync(join(tmpdir(), 'anyharness-hot-ui-'))
 
     const tmpAsar = `${targetAsar}.tmp`
     const bakAsar = `${targetAsar}.bak`
     let backedUp = false
     try {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const asar = require('@electron/asar') as { createPackage: (src: string, dest: string) => Promise<void> }
+        asar.extractAll(targetAsar, stageRoot)
+        rmSync(join(stageRoot, 'src'), { recursive: true, force: true })
+        cpSync(join(root, 'desktop', 'src'), join(stageRoot, 'src'), {
+            recursive: true,
+            filter: (src) => !/\.test\.[cm]?[jt]s$/i.test(src),
+        })
+        cpSync(join(root, 'desktop', 'package.json'), join(stageRoot, 'package.json'))
         await asar.createPackage(stageRoot, tmpAsar)
         if (existsSync(targetAsar)) {
             if (existsSync(bakAsar)) unlinkSync(bakAsar)

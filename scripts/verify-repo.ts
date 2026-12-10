@@ -287,6 +287,7 @@ function main(): void {
     }
 
     if (isFull) {
+        results.push(runCheck('test:deliver-local', () => checkSubprocessCommand('test:deliver-local', 'bun', ['test', './scripts/deliver-local.test.ts'])))
         results.push(runCheck('test:shared', () => checkSubprocessCommand('test:shared', 'bun', ['run', 'test:shared'])))
         results.push(runCheck('test:hub', () => checkSubprocessCommand('test:hub', 'bun', ['run', 'test:hub'])))
         results.push(runCheck('desktop:test', () => checkSubprocessCommand('desktop:test', 'bun', ['run', 'desktop:test'])))

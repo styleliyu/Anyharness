@@ -29,6 +29,9 @@
         "test:hub": "cd hub && bun run test",
         "test:shared": "cd shared && bun run test",
         "clean-session": "bun run hub/scripts/cleanup-sessions.ts",
-        "verify": "bun run scripts/verify-repo.ts"
+        "verify": "bun run scripts/verify-repo.ts",
+        "verify:anyharness": "bun run scripts/verify-anyharness.ts",
+        "deliver": "bun run scripts/deliver-local.ts",
+        "deliver:hot": "bun run scripts/deliver-local.ts --hot"
     }
 }
