@@ -245,6 +245,13 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
                     return document.querySelector('#page-${name}')?.classList.contains('active')
                 })()`) || undefined)
                 await Bun.sleep(850)
+                if (name === 'agents') {
+                    await evaluate(page.webSocketDebuggerUrl, `(() => {
+                        const style = document.createElement('style')
+                        style.textContent = '.agent-path-line { visibility: hidden !important }'
+                        document.head.appendChild(style)
+                    })()`)
+                }
                 const png = await evaluate<string>(page.webSocketDebuggerUrl, '', true)
                 writeFileSync(join(output, name + '.png'), Buffer.from(png, 'base64'))
             }
