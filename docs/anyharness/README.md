@@ -2,6 +2,7 @@
 
 - **最近更新**：2026-12-09
 - **发布方式**：`main` 上进行本地构建与交付。
+- **开发中** [v0.17.0 双端工作台](versions/v0.17.0/EXECUTION.md)
 - **最新归档**：Windows + Android `v0.16.0`（`versionCode = 17`）。查看 [阶段交接与验收](versions/v0.16.0/EXECUTION.md)。
 
 版本实施从对应 `EXECUTION.md` 进入，只加载活动 Stage 列出的 PRD、DESIGN 切片与技术红线。

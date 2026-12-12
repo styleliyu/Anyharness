@@ -136,3 +136,21 @@ describe('Stage 3 Desktop workspace consistency & scratch isolation', () => {
         fs.rmSync(outsideDir, { recursive: true, force: true });
     });
 });
+
+test('workspace includes late pending windows and uses the full request count instead of previews', async () => {
+    const sessions = Array.from({ length: 50 }, (_, id) => ({ id: String(id), pendingRequestsCount: 0 }));
+    sessions.push(
+        { id: 'ask', active: true, thinking: true, pendingRequestsCount: 6, pendingRequestKinds: ['input'], pendingRequests: Array(5) },
+        { id: 'old', active: false, pendingRequestsCount: 2, metadata: { lifecycleState: 'archived' } }
+    );
+    const service = new WorkspaceService({
+        home: os.tmpdir(), isRunning: () => true, hasAuth: () => true,
+        api: async route => {
+            const limit = new URL(route, 'http://localhost').searchParams.get('limit');
+            return { sessions: sessions.slice(0, limit ? Number(limit) : sessions.length) };
+        }
+    });
+    const { items } = await service.activeSessions();
+    expect(items[0]).toMatchObject({ id: 'ask', pendingCount: 6, pendingRequestKinds: ['input'] });
+    expect(items.find(item => item.id === 'old')).toMatchObject({ lifecycleState: 'archived', pendingCount: 0 });
+});

@@ -65,7 +65,7 @@ object WorkbenchSearchMerger {
                     return@filter false
                 }
             }
-            if (filter.onlyRunning && !(row.active && row.thinking)) {
+            if (filter.onlyRunning && !(row.active && row.thinking && row.pendingRequestsCount == 0)) {
                 return@filter false
             }
             if (filter.onlyPending && !(row.active && row.pendingRequestsCount > 0)) {

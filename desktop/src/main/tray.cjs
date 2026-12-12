@@ -88,7 +88,7 @@ class TrayManager {
 
     observeSessions(items = []) {
         const list = Array.isArray(items) ? items : [];
-        const running = list.filter(s => s.active && s.thinking).length;
+        const running = list.filter(s => s.active && s.thinking && !s.pendingCount).length;
         const pendingApprovals = list.reduce((sum, s) => sum + (s.active ? Number(s.pendingCount || 0) : 0), 0);
         this.counts.sessions = list.length;
         this.counts.running = running;
@@ -114,8 +114,8 @@ class TrayManager {
             if (item.active && curPending > (prev?.pendingCount || 0)) {
                 this.sendToast(
                     `approval:${item.id}:${curPending}`,
-                    'AnyHarness · 新的待审批请求',
-                    `${item.title || 'Agent 会话'} 需要你确认执行操作（待审批 ${curPending} 项）`
+                    'AnyHarness · 新的待处理请求',
+                    `${item.title || 'Agent 会话'} 需要你回应（待处理 ${curPending} 项）`
                 );
             } else if (item.active && prev?.thinking && !curThinking && curPending === 0) {
                 this.sendToast(
@@ -143,7 +143,7 @@ class TrayManager {
         const running = this.controller.phase === 'running';
         const portText = this.controller.port ? `:${this.controller.port}` : '';
         const pendingSuffix = this.counts.pendingApprovals > 0
-            ? ` · ${this.counts.pendingApprovals} 待批`
+            ? ` · ${this.counts.pendingApprovals} 待处理`
             : this.counts.running > 0
                 ? ` · ${this.counts.running} 运行中`
                 : '';
@@ -162,7 +162,7 @@ class TrayManager {
         this.tray.setContextMenu(Menu.buildFromTemplate([
             { label: statusLabel, enabled: false },
             ...(this.counts.pendingApprovals > 0
-                ? [{ label: `待审批请求：${this.counts.pendingApprovals} 项（点击查看）`, click: this.reveal }]
+                ? [{ label: `待处理请求：${this.counts.pendingApprovals} 项（点击查看）`, click: this.reveal }]
                 : []),
             { type: 'separator' },
             { label: '打开 AnyHarness 主界面', click: this.reveal },

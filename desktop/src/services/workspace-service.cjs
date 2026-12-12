@@ -287,19 +287,27 @@ class WorkspaceService {
 
     async activeSessions() {
         if (!this.isRunning() || !this.hasAuth()) return { items: [], offline: true };
-        const payload = await this.api('/api/sessions?limit=50');
+        if (!this.sessionsInFlight) {
+            this.sessionsInFlight = this.fetchSessions().finally(() => { this.sessionsInFlight = null; });
+        }
+        return this.sessionsInFlight;
+    }
+
+    async fetchSessions() {
+        const payload = await this.api('/api/sessions');
+        const scratchPaths = new Map();
         const sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
         const items = sessions.map(session => {
             const meta = session.metadata ?? {};
             const basePath = meta.worktree?.basePath || meta.path || '';
             const actualPath = meta.path || basePath;
-            const pendingCount = Object.keys(session.agentState?.requests ?? {}).length;
-            let inWorkspace = false;
-            if (actualPath) {
-                try { this.resolveAllowedDirectory(actualPath); inWorkspace = true; } catch { inWorkspace = false; }
+            const active = Boolean(session.active) && meta.lifecycleState !== 'archived';
+            const pendingCount = active ? session.pendingRequestsCount ?? 0 : 0;
+            if (!meta.workspaceKind && actualPath && !scratchPaths.has(actualPath)) {
+                scratchPaths.set(actualPath, this.isScratchPath(actualPath));
             }
             const rawTitle = (meta.name || meta.summary?.text || (basePath ? path.basename(basePath) : '') || session.id.slice(0, 8)).trim();
-            const workspaceKind = meta.workspaceKind || (!actualPath || this.isScratchPath(actualPath) ? 'scratch' : 'project');
+            const workspaceKind = meta.workspaceKind || (!actualPath || scratchPaths.get(actualPath) ? 'scratch' : 'project');
             return {
                 id: session.id,
                 title: rawTitle.length > 64 ? `${rawTitle.slice(0, 63)}…` : rawTitle,
@@ -307,11 +315,12 @@ class WorkspaceService {
                 path: actualPath,
                 basePath,
                 workspaceKind,
-                active: Boolean(session.active),
+                active,
                 thinking: Boolean(session.thinking),
                 pendingCount,
                 updatedAt: session.updatedAt ?? 0,
-                inWorkspace,
+                lifecycleState: meta.lifecycleState,
+                pendingRequestKinds: session.pendingRequestKinds ?? [],
                 origin: meta.sessionOrigin || 'remote',
                 agentSessionId: meta.agentSessionId || null,
                 bridgeChannel: meta.bridgeChannel || null,

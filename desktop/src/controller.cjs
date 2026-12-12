@@ -841,7 +841,7 @@ class Controller {
                 this.api('/api/machines'),
                 this.api('/api/access-devices'),
                 this.projects(),
-                this.api('/api/sessions?limit=50')
+                this.activeSessions()
             ]);
             const expectedRunnerRoots = this.workspaceService.runnerWorkspaceRoots(this.config);
             result.runner = machines.status === 'fulfilled' && machines.value.machines.some(machine =>
@@ -851,10 +851,10 @@ class Controller {
                 result.projects = projects.value.items.length;
                 result.unshared = this.previewProjects(projects.value.items.map(project => project.path)).filter(item => !item.shared).length;
             }
-            if (sessions.status === 'fulfilled' && Array.isArray(sessions.value?.sessions)) {
-                const list = sessions.value.sessions;
+            if (sessions.status === 'fulfilled' && !sessions.value.offline) {
+                const list = sessions.value.items;
                 result.activeSessions = list.filter(s => s.active).length;
-                result.pendingApprovals = list.reduce((sum, s) => sum + Object.keys(s.agentState?.requests ?? {}).length, 0);
+                result.pendingApprovals = list.reduce((sum, s) => sum + s.pendingCount, 0);
                 this.updatePowerGuard(result.activeSessions);
             }
             this._readinessCache = { ts: Date.now(), data: result };

@@ -47,6 +47,14 @@ class Stage1UxAndSearchTest {
     )
 
     @Test
+    fun `waiting for input takes precedence over running`() {
+        val waiting = session("ask", "Input", thinking = true, pending = 6)
+        val running = session("run", "Build", thinking = true)
+        val filter = WorkbenchFilterState(onlyRunning = true)
+        assertEquals(listOf(running), WorkbenchSearchMerger.applyFilters(listOf(waiting, running), filter, LastSeenState()))
+    }
+
+    @Test
     fun `archive partition separates archived sessions cleanly and supports filters`() {
         val s1 = session("s1", "Active Codex", flavor = "codex", active = true, thinking = true, updatedAt = 100_000L)
         val s2 = session("s2", "Archived Task", flavor = "agy", active = false, updatedAt = 90_000L, lifecycleState = "archived")
