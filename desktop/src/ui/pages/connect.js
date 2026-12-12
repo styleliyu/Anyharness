@@ -75,12 +75,13 @@ export function renderConnectPage(refreshPairing) {
 
     const visibleWsCount = state.workspaces.filter(w => w.visible).length;
     const openDirCount = visibleWsCount || snap.config?.workspaceRoots?.length || 0;
-    const sessionCount = state.sessionStatus === 'ready' ? state.sessions.length : '—';
-    $('metric-runner-dot').className = `status-dot ${runnerOk ? 'ok' : snap.reloadingRunner ? 'warn' : 'error'}`;
-    $('metric-runner-val').textContent = state.sessionStatus === 'ready' ? `${openDirCount} 目录 · ${sessionCount} 窗口` : `${openDirCount} 个开放目录`;
+    const synced = state.sessionStatus === 'ready';
+    $('metric-runner-dot').className = `status-dot ${runnerOk && synced ? 'ok' : snap.reloadingRunner ? 'warn' : 'error'}`;
+    $('metric-runner-val').textContent = synced ? `${openDirCount} 目录 · ${state.sessions.length} 窗口` : `${openDirCount} 个开放目录`;
     $('metric-runner-sub').textContent = snap.reloadingRunner
         ? '正在热更新开放目录（零重启、手机端不断连）…'
-        : runnerOk ? '已同步本机与手机窗口' : '等待后台服务就绪';
+        : state.sessionStatus === 'error' ? '窗口同步失败，稍后自动重试'
+        : runnerOk && synced ? '已同步本机与手机窗口' : '等待后台服务就绪';
 
     const net = snap.networkHealth;
     const hasPublic = Boolean(snap.publicUrl);

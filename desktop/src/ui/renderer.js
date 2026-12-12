@@ -260,14 +260,6 @@ function bindGlobalEvents() {
             return;
         }
         if (!target) {
-            const wsHeaderToggle = event.target.closest('[data-toggle-ws]');
-            if (wsHeaderToggle?.dataset.toggleWs) {
-                const set = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
-                if (set.has(wsHeaderToggle.dataset.toggleWs)) set.delete(wsHeaderToggle.dataset.toggleWs);
-                else set.add(wsHeaderToggle.dataset.toggleWs);
-                renderWorkspacesPage();
-                return;
-            }
             if (state.openAgentMenu) {
                 state.openAgentMenu = null;
                 syncAgentMenuState();
@@ -359,13 +351,6 @@ function bindGlobalEvents() {
             } catch (error) {
                 showToast(error.message || '复制路径失败', true);
             }
-            return;
-        }
-        if (target.dataset.toggleWs) {
-            const set = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
-            if (set.has(target.dataset.toggleWs)) set.delete(target.dataset.toggleWs);
-            else set.add(target.dataset.toggleWs);
-            renderWorkspacesPage();
             return;
         }
         if (target.dataset.toggleGroup) {

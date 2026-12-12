@@ -310,7 +310,7 @@ class WorkspaceService {
             const workspaceKind = meta.workspaceKind || (!actualPath || scratchPaths.get(actualPath) ? 'scratch' : 'project');
             return {
                 id: session.id,
-                title: rawTitle.length > 64 ? `${rawTitle.slice(0, 63)}…` : rawTitle,
+                title: rawTitle,
                 flavor: meta.flavor || 'unknown',
                 path: actualPath,
                 basePath,

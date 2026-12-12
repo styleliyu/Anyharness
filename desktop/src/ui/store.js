@@ -13,6 +13,10 @@ export const state = {
     agyBridgeStatus: null,
     workspaces: [],
     sessions: [],
+    sessionStatus: 'loading',
+    windowPhase: 'all',
+    collapsedMatches: new Set(),
+    expandedWorkspaces: new Set(),
     devices: [],
     pairing: null,
     healthExpanded: null, // null = auto (collapsed when all ok, expanded on warn/error)

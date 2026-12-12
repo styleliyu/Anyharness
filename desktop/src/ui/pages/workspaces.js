@@ -161,7 +161,7 @@ export function renderWorkspacesPage() {
     const scratchDir = state.snapshot?.scratchDir || '';
 
     const query = $('ws-search').value.trim().toLowerCase();
-    const phase = state.windowPhase ?? 'all';
+    const phase = state.windowPhase;
     const matches = ws => ws && [ws.name, ws.path].some(value => value?.toLowerCase().includes(query));
     const candidates = [];
     const owners = new Map();
@@ -196,11 +196,13 @@ export function renderWorkspacesPage() {
             : '暂未发现对手机开放的工作目录；可点击右上角「重新扫描」或「添加目录」。';
         setHtmlIfChanged(container, `<div class="empty-block">${escapeHtml(msg)}</div>`);
     } else {
-        const expandedWorkspaces = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
+        const expandedWorkspaces = state.expandedWorkspaces;
         const cards = filteredVisible.map(ws => {
             const matchedSessions = sessionsByWsKey.get(ws.key) ?? [];
             const runningCount = matchedSessions.filter(s => s.active && s.thinking && !s.pendingCount).length;
-            const isWsExpanded = expandedWorkspaces.has(ws.key);
+            const isWsExpanded = query || phase !== 'all'
+                ? !state.collapsedMatches.has(ws.key)
+                : expandedWorkspaces.has(ws.key);
             const pendingCount = matchedSessions.filter(s => s.pendingCount > 0).length;
             const sourcePills = (ws.sources ?? []).map(src =>
                 `<span class="pill pill-muted">${escapeHtml(agentShortLabel(src))}</span>`
@@ -288,12 +290,26 @@ export function renderWorkspacesPage() {
 }
 
 export function bindWorkspacesEvents({ switchPage, refreshWorkspacesAndSessions }) {
-    $('ws-search').addEventListener('input', renderWorkspacesPage);
+    function refreshMatches() {
+        state.collapsedMatches.clear();
+        renderWorkspacesPage();
+    }
+    $('workspace-tree').addEventListener('click', event => {
+        const toggle = event.target.closest('[data-toggle-ws]');
+        if (!toggle) return;
+        const key = toggle.dataset.toggleWs;
+        const set = $('ws-search').value.trim() || state.windowPhase !== 'all'
+            ? state.collapsedMatches : state.expandedWorkspaces;
+        if (set.has(key)) set.delete(key);
+        else set.add(key);
+        renderWorkspacesPage();
+    });
+    $('ws-search').addEventListener('input', refreshMatches);
     $('ws-status').addEventListener('click', event => {
         const button = event.target.closest('[data-phase]');
         if (!button) return;
         state.windowPhase = button.dataset.phase;
-        renderWorkspacesPage();
+        refreshMatches();
     });
     $('ws-agent-filter')?.addEventListener('click', event => {
         const btn = event.target?.closest?.('[data-flavor-chip]');
@@ -307,7 +323,7 @@ export function bindWorkspacesEvents({ switchPage, refreshWorkspacesAndSessions 
             else selected.add(flavor);
         }
         saveSelectedFlavors(selected);
-        renderWorkspacesPage();
+        refreshMatches();
     });
     $('goto-hidden-settings').addEventListener('click', () => switchPage('settings'));
     $('ws-rescan-btn').addEventListener('click', async () => {

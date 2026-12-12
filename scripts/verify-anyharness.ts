@@ -271,12 +271,11 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
                 { id: 'run', title: '同步会话列表', flavor: 'agy', path: root, active: true, thinking: true, pendingCount: 0 },
                 { id: 'free', title: '整理发布说明', flavor: 'dsh', workspaceKind: 'scratch', active: true, pendingCount: 0 }
             ]
-            state.expandedWorkspaces = new Set(state.workspaces.map(ws => ws.key))
             renderWorkspacesPage()
             const ids = () => Array.from(document.querySelectorAll('[data-session-id]'), el => el.dataset.sessionId).sort().join(',')
             const search = document.getElementById('ws-search')
             const type = value => { search.value = value; search.dispatchEvent(new Event('input')) }
-            if (ids() !== 'ask,free,run') return false
+            if (ids() !== 'free') return false
             document.querySelector('[data-phase="pending"]').click()
             if (ids() !== 'ask' || document.querySelector('.ws-name').textContent !== 'android') return false
             document.querySelector('[data-phase="running"]').click()
@@ -287,6 +286,11 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
             type('ANDROID')
             if (ids() !== 'ask') return false
             type('')
+            if (ids() !== 'free') return false
+            for (const ws of state.workspaces) {
+                const toggle = Array.from(document.querySelectorAll('button[data-toggle-ws]')).find(button => button.dataset.toggleWs === ws.key)
+                toggle.click()
+            }
             document.getElementById('sidebar-theme-btn').click()
             return document.documentElement.dataset.theme === 'dark' && ids() === 'ask,free,run'
         })()`)
