@@ -88,7 +88,7 @@
                 android:resource="@xml/attachment_file_paths" />
         </provider>
 
-        <provider android:name="androidx.core.content.FileProvider"
+        <provider android:name="app.hapi.companion.feature.update.UpdateFileProvider"
             android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_file_paths" />
         </provider>
