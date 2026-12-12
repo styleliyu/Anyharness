@@ -1,190 +1,41 @@
-# hapi CLI
+# AnyHarness CLI
 
-Choose a supported coding agent from your terminal and control its sessions remotely through the hapi hub. See the [supported agents](../docs/guide/agents.md).
+命令行程序名为 `hapi`。可用命令以 [命令注册表](src/commands/registry.ts) 和 `hapi --help` 为准。Windows 客户端已管理宿主时，通常无需再手动启动第二套服务。
 
-## What it does
+## 常用命令
 
-- Starts Claude Code sessions and registers them with hapi-hub.
-- Starts Codex mode for OpenAI-based sessions.
-- Starts Cursor Agent mode for Cursor CLI sessions.
-- Starts Grok Build locally or via ACP for remote sessions.
-- Starts OpenCode mode via ACP and its plugin hook system.
-- Starts DeepSeek Harness through an external ACP stdio server.
-- Provides an MCP stdio bridge for external tools.
-- Manages a background runner for long-running sessions.
-- Includes diagnostics and auth helpers.
+| 命令 | 用途 |
+| --- | --- |
+| `hapi` | 交互选择可用的 Agent |
+| `hapi agy`、`hapi codex`、`hapi dsh` | 分别启动 Antigravity、Codex、DeepSeek Harness |
+| `hapi host` | 同时托管 Hub 和 Runner |
+| `hapi hub`、`hapi server` | 单独启动 Hub |
+| `hapi runner status`、`hapi runner list`、`hapi runner logs` | 查看 Runner 状态、会话及日志位置 |
+| `hapi runner start`、`hapi runner start-sync` | 后台或前台运行 Runner，支持重复传入 `--workspace-root <路径>` |
+| `hapi runner stop-session <id>`、`hapi runner stop` | 分别停止指定会话或 Runner |
+| `hapi mcp` | 启动 MCP stdio 桥接 |
 
-## Typical flow
+手动启动时需让 CLI 与 [Hub](../hub/README.md) 使用匹配的 `CLI_API_TOKEN`，并检查 `HAPI_API_URL`、`HAPI_HOME`。Runner 按配置的根目录限制目录浏览和会话启动。不要在诊断日志或公开文档中写入真实凭据。
 
-1. Start the hub and set env vars (see ../hub/README.md).
-2. Set the same CLI_API_TOKEN on this machine or run `hapi auth login`.
-3. Run `hapi` to choose an agent, or `hapi <agent>` to start one directly.
-4. Use the web app or Telegram Mini App to monitor and control.
+## Session lifecycle invariants
 
-## Commands
+- [启动等待](src/runner/sessionStartup.ts) 默认给 Codex 30 秒，其他 Agent 15 秒。可通过 `HAPI_RUNNER_WEBHOOK_TIMEOUT_MS` 调整。Hub 为 Codex 预检和启动保留 60 秒 RPC 时间。
+- Codex 超时后仍可能收到回调。先确认 [进程记录](src/runner/sessionProcessManager.ts) 或显式停止原进程，避免重复创建同一任务。
+- 普通包装器在启动后提供 `HAPI_SESSION_ID`。共享 Codex 使用各自根会话的 MCP 桥和 `shell_environment_policy.set.HAPI_SESSION_ID`，禁止把某个根会话的 ID 写入共享服务环境。
+- 保留消息与状态版本的单调性。处理重连时先核实待处理请求和投递状态，避免重复执行。
 
-### Session commands
+## 连接器配置
 
-- `hapi` - Choose an agent interactively. Unavailable agents are shown with a reason and cannot be selected.
-- `hapi claude` - Start a Claude Code session (passes through Claude CLI flags).
-- `hapi codex` - Start Codex mode. See `src/codex/runCodex.ts`.
-- `hapi codex resume <native-thread-id>` - Resume a Codex conversation by its native thread ID. For a HAPI session ID, use `hapi resume <id>`.
-- `hapi cursor` - Start Cursor Agent mode. See `src/cursor/runCursor.ts`.
-  Supports `hapi cursor resume <chatId>`, `hapi cursor --continue`, `--mode plan|ask`, `--yolo`, `--model`.
-  Local and remote modes supported; new remote sessions use `agent acp`. Pre-ACP sessions retain the legacy `agent -p` stream-json resume path.
-- `hapi grok` - Start Grok Build mode. See `src/grok/runGrok.ts`.
-- `hapi copilot` - Start GitHub Copilot mode.
-- `hapi kimi` - Start Kimi mode.
-- `hapi agy` - Start Antigravity mode (remote-only).
-- `hapi pi` - Start Pi mode (remote-only).
-- `hapi opencode` - Start OpenCode mode via ACP. See `src/opencode/runOpencode.ts`.
-  Note: OpenCode supports local and remote modes; local mode streams via OpenCode plugins.
-- `hapi dsh` - Start DeepSeek Harness through ACP. See `src/dsh/runDsh.ts`.
-  DSH is remote-only and its ACP server must be configured separately.
-- `hapi resume [sessionId]` - List resumable sessions for this machine or resume one locally.
-- `hapi ping-peer <session-id-prefix> <message>` - Resume (if needed) and message another session. Prefer this or MCP `ping_peer` / `list_peers` over reinventing JWT+curl. Also `--message-file` / `--list`.
-- `hapi spawn-peer --dir PATH --name TITLE --message-file -` - Spawn a session and deliver a required first message. Optional `--machine ID|hostname` targets another runner (resolved via GET /api/machines); `--dir` must exist on the target. Machine spawn HTTP 200 is not a working peer; this command fails if the remit does not land. Prefer MCP `spawn_peer`.
-- `hapi usage [--since 24h|7d|<ISO>|<ms>] [--until …] [--json]` - When agents were working across every machine on the hub, from `GET /api/activity`. `--json` prints one `hapi.activity.v1` report for other tools (time trackers); errors go to stderr with exit codes 2 (arguments), 3 (no token or refused), 4 (hub too old), 1 (other).
-- `hapi inspect-peer <session-id-or-prefix>` - Read-only peer metadata + recent message text (no resume). Prefer this or MCP `inspect_peer` when a user cites `[title](/sessions/<id>)` or Copy-reference `See session "…" (/sessions/<id>) for context`. `/sessions/<id>` is a hub path, not a local file. Optional `--limit`.
-- `hapi set-mode <session-id-or-prefix> <mode>` - Change the permission mode of an existing session, like the web permission picker. Active sessions switch immediately; inactive ones use it on next resume. An invalid mode prints the modes allowed for that agent.
+- [Antigravity](src/agy/runAgy.ts) 的启动模式由本机能力与配置决定。桌面直连检查见 [Desktop](../desktop/README.md)。
+- [Codex](src/codex/runCodex.ts) 可用 `HAPI_CODEX_MODEL_CATALOG_JSON` 指定静态目录，支持绝对路径或 `~/`。启动参数中的 `model_catalog_json` 优先。更改后重启 Runner，并在现有服务安全退出后恢复会话。
+- [DeepSeek Harness](src/dsh/runDsh.ts) 默认使用 `dsh --profile acp`。可通过 `HAPI_DSH_ACP_COMMAND`、`HAPI_DSH_ACP_ARGS_JSON` 指定进程与参数。默认 CLI 使用 `--patch` 加载 `HAPI_DSH_ACP_CONFIG`，自定义服务器使用 `--config`。
 
-Peer messages default to `auto`: use the target's live state to steer an active
-Codex turn when steering is available; otherwise queue, resuming an inactive
-session if needed. Auto currently queues for all other agent flavors. Prefer
-auto for routine collaboration when queueing is an acceptable fallback.
-Use explicit `queue` for non-urgent updates that can wait. Use `steer` for
-important, time-sensitive findings the peer needs to know now, not after its
-current turn: a correction that invalidates its assumptions, a blocker, or a
-result that changes its next action. State why it matters now and what the peer
-should adjust. Steer requires insertion into an active Claude (remote), Pi, Codex, or Cursor ACP
-turn; it does not abort that turn or guarantee an immediate response. MCP `ping_peer` accepts
-the same optional `deliveryMode: "auto" | "queue" | "steer"` field. Auto is
-resolved by the peer sender; ordinary web/native chat delivery is unchanged.
+## 构建与检查
 
-```bash
-hapi ping-peer <session-id> 'The dependency is ready' --delivery-mode auto
-hapi ping-peer <session-id> 'Run the next check' --delivery-mode queue
-hapi ping-peer <session-id> 'Use the corrected input path' --delivery-mode steer
-```
+在仓库根目录运行 `bun run typecheck:cli`、`bun run --cwd cli test:win`。需要启动测试宿主时设置独立的 `HAPI_HOME` 和 `ANYHARNESS_DESKTOP_HOME`。单独构建使用 `bun run build:single-exe`。Windows 与 Android 联合交付见 [项目说明](../README.md)。
 
-Queue success reports `accepted` with a `ping-peer-` localId, not confirmed
-delivery. Delivery is shown in the recipient chat only after its runtime
-acknowledges consumption. Steer messages retain the same peer identity prefix.
-
-Steer rejects unsupported agents, idle targets, and inactive targets before
-sending. It reuses the queued-message Steer action: success reports `steered`,
-or `invoked` if the target consumed the message before the action arrived.
-Auto uses Codex's `steeringActive` state and control capabilities, not just
-`active` or `thinking`. If the turn changes after selection, auto uses the same
-safe error handling as explicit steer; it does not resend or silently retry.
-If steering fails after the message was accepted, the error includes its
-`localId`; it may still be queued or already consumed. Inspect the target
-before retrying; do not automatically resend the prompt. Steering does not
-abort the current turn.
-
-The picker lists agents alphabetically by command name. Use Up/Down and Enter
-to choose; Esc or Ctrl-C cancels. It appears on every bare invocation, even
-when only one agent is available. No default agent or selection is saved.
-
-Scripts and non-interactive shells must specify an agent. Old implicit-Claude
-commands such as `hapi --yolo`, `hapi --resume`, and `hapi "prompt"` now report
-an error; use `hapi claude --yolo`, `hapi claude --resume`, or
-`hapi claude "prompt"` instead.
-
-`hapi --help`, `hapi -h`, and `hapi help` show only HAPI's help, without starting
-a session or requiring an installed agent. `hapi --version` / `hapi -v` show
-HAPI's version. Flags after an agent name are handled by that agent's existing
-integration; supported flags vary by agent. HAPI does not translate or append
-agent help text.
-
-### Resume a remote session locally
-
-```bash
-hapi resume
-hapi resume <session-id>
-```
-
-`hapi resume` lists resumable sessions for the current machine. `hapi resume <session-id>` hands off an active remote session and opens the same HAPI session in the local terminal.
-
-For Codex, the terminal and Web stay usable at the same time. Closing the
-original terminal stops a terminal-started run, but its history remains
-resumable. Sessions started from the Web run under the Runner; closing a
-terminal attached later does not stop them. **End session** archives the
-selected conversation. See [Codex usage and limits](../docs/guide/codex-shared-sessions.md)
-for details.
-
-### Answer local Claude prompts from HAPI
-
-In a local Claude session started by `hapi claude`, main-session `AskUserQuestion`
-questions and tool permission prompts can also be answered from the web app.
-The terminal dialog stays usable; answering does not restart Claude or switch
-the session to remote mode. Claude arbitrates terminal/web races, and HAPI
-records the native result rather than assuming the web response won.
-
-The bridge uses Claude's `PermissionRequest` hook, not a blocking
-`PreToolUse` approval gate. An unanswered remote request expires after one
-hour; expiration, disconnection, or bridge failure leaves the native prompt
-available. Local answers/cancellation, session changes, and mode switches
-withdraw stale web controls. Cancellation detection may wait for the next
-transcript scan.
-
-Verified with Claude Code **2.1.221**. Background subagents, `ExitPlanMode`,
-and requests that cannot be unambiguously matched to a native tool call remain
-terminal-only. Earlier Claude versions have not been verified.
-
-### Authentication
-
-- `hapi auth status` - Show authentication configuration and token source.
-- `hapi auth login` - Interactively enter and save CLI_API_TOKEN.
-- `hapi auth logout` - Clear saved credentials.
-
-See `src/commands/auth.ts`.
-
-### Runner management
-
-- `hapi runner start` - Replace any existing runner and start a detached process with the supplied flags/environment.
-- `hapi runner stop` - Stop runner gracefully; agent sessions stay alive.
-- `hapi runner start-sync` - Run in the foreground (for a process supervisor).
-- `hapi runner status` - Show runner diagnostics.
-- `hapi runner list` - List active sessions managed by runner.
-- `hapi runner stop-session <sessionId>` - Terminate specific session.
-- `hapi runner logs` - Print path to latest runner log file.
-
-Both `start` and `start-sync` accept repeatable `--workspace-root <path>` (or `--workspace-root=<path>`). When set:
-
-- The web `/browse` page surfaces scoped file trees rooted at those paths.
-- The runner refuses `list-directory` and `spawn-session` requests for paths outside the configured roots.
-- The runner can serve read-only file, Git, and ripgrep requests for inactive
-  sessions through its machine-scoped `workspace-file-access` capability.
-- `~` and `~/foo` are expanded.
-
-Omitting the flag keeps manual session spawning unrestricted and leaves the
-web `/browse` feature disabled. Machine directory lookups used by session
-autocomplete and native pickers are still available, but are limited to the
-runner's home directory.
-
-See `src/runner/run.ts`.
-
-### Diagnostics
-
-- `hapi doctor` - Show full diagnostics (version, runner status, logs, processes).
-- `hapi doctor clean` - Kill runaway HAPI processes.
-
-See `src/ui/doctor.ts`.
-
-### Other
-
-- `hapi mcp` - Start MCP stdio bridge. See `src/codex/happyMcpStdioBridge.ts`.
-- `hapi hub` - Start the bundled hub (single binary workflow).
-- `hapi server` - Alias for `hapi hub`.
-
-### Codex round timing
-
-Completed live Codex turns persist their duration in the message stream, so Web
-and PWA response details keep the same Round duration after refresh or a cached
-tail reload. Local transcript timing uses the original start and completion
-timestamps; imported history and turns without an observed live start do not
-receive a new duration.
+<details>
+<summary>Codex 共享服务、MCP 与大线程恢复</summary>
 
 ### Codex model catalog
 
@@ -226,139 +77,6 @@ Secret and network variables still need to be listed in the MCP entry's
 `env_vars` (or supplied through `env`); HAPI does not forward the whole host
 environment automatically.
 
-## Configuration
-
-See `src/configuration.ts` for all options.
-
-DeepSeek Harness ACP uses the official `dsh` CLI with `--profile acp` by default
-(the ACP profile ships with `@deepseek-ai/dsh` since 0.2.0). Override the
-executable or its arguments without shell parsing:
-
-```bash
-export HAPI_DSH_ACP_COMMAND=dsh-acp-demo
-export HAPI_DSH_ACP_CONFIG=/path/to/deepseek-harness/examples/acp-agent/cordis.yml
-hapi dsh
-```
-
-`HAPI_DSH_ACP_CONFIG` maps to `--config` for the configured server. Without
-`HAPI_DSH_ACP_COMMAND` it instead applies to the official CLI, which has no
-`--config` flag — the path is passed as a `--patch` overlay on top of
-`--profile acp`.
-
-For a source checkout, use JSON arguments:
-
-```bash
-export HAPI_DSH_ACP_COMMAND=pnpm
-export HAPI_DSH_ACP_ARGS_JSON='["--dir", "/path/to/deepseek-harness", "run", "demo:acp"]'
-```
-
-The DSH ACP profile can restore native context through `session/resume` when
-advertised; Hub history remains the transcript source. A legacy server may
-fall back to a fresh session with a visible notice. Model catalogs are exposed
-through `ListDshModels` and selected per turn via `session/set_config_option`.
-DSH owns MCP injection, live tool/reasoning telemetry and permission policy.
-
-### Required
-
-- `CLI_API_TOKEN` - Shared secret; must match the hub. Can be set via env or `~/.hapi/settings.json` (env wins).
-
-### Optional
-
-- `HAPI_API_URL` - Hub base URL (default: http://localhost:3006; also configurable as `apiUrl` in settings).
-- `HAPI_HOME` - Config/data directory (default: ~/.hapi).
-- `HAPI_EXPERIMENTAL` - Enable experimental features (true/1/yes).
-- `HAPI_EXTRA_HEADERS_JSON` - JSON object of extra headers to send on CLI → hub requests, e.g. `{"Cookie":"CF_Authorization=..."}`. Can also be set as the `extraHeaders` object in `~/.hapi/settings.json` (environment variable wins).
-- `HAPI_CLAUDE_PATH` - Path to a specific `claude` executable.
-- `HAPI_DSH_ACP_COMMAND` - ACP server executable for `hapi dsh` (default: `dsh` with `--profile acp`).
-- `HAPI_DSH_ACP_CONFIG` - Optional config path for the configured DSH ACP server (`--config` with `HAPI_DSH_ACP_COMMAND`, `--patch` overlay on the default official CLI).
-- `HAPI_DSH_ACP_ARGS_JSON` - Optional JSON array of ACP server arguments.
-- `HAPI_HTTP_MCP_URL` - Default MCP target for `hapi mcp`.
-
-### Runner
-
-- `HAPI_RUNNER_HEARTBEAT_INTERVAL` - Heartbeat interval in ms (default: 60000).
-- `HAPI_RUNNER_HTTP_TIMEOUT` - HTTP timeout for runner control in ms (default: 10000).
-- `HAPI_RUNNER_WEBHOOK_TIMEOUT_MS` - Session-start webhook timeout in ms (default: 15000); raise for slow agent startup/resume.
-- `HAPI_DISABLE_VERSION_HANDOFF` - Set to `1` to disable automatic runner replacement on CLI binary changes.
-- `HAPI_RUNNER_SUPERVISED` - Set to `1` only when a supervisor restarts the runner after exit; enables the web Restart control's supervised path.
-
-### Worktree (set by runner)
-
-- `HAPI_WORKTREE_BASE_PATH` - Base repository path.
-- `HAPI_WORKTREE_BRANCH` - Current branch name.
-- `HAPI_WORKTREE_NAME` - Worktree name.
-- `HAPI_WORKTREE_PATH` - Full worktree path.
-- `HAPI_WORKTREE_CREATED_AT` - Creation timestamp (ms).
-
-### Set for the wrapped agent
-
-- `HAPI_SESSION_ID` - The current HAPI session ID, available inside agent shells. Use it in scripts that target the current conversation without listing sessions.
-- An explicitly configured `HAPI_API_URL` is also made available to agent shells. HAPI does not copy settings-backed `CLI_API_TOKEN` secrets into the agent environment; credentials already present in the parent environment may still be inherited. Web Terminal PTYs (session Terminal button) strip hub secrets and agent-context markers (`HAPI_AGENT_CONTEXT`, `CURSOR_AGENT`, …) and set `HAPI_USER_TERMINAL=1` so operator tools treat that shell as human-facing.
-
-For peer discovery and messaging, use the session's MCP `list_peers`,
-`inspect_peer`, and `ping_peer` tools, or the corresponding CLI commands.
-To create a new peer with work attached, use MCP `spawn_peer` or `hapi spawn-peer`.
-The first message is required and verified in the transcript before success;
-machine-spawn HTTP 200 alone does not prove the task was delivered. In-session
-spawns add a Parent `[title](/sessions/<uuid>)` citation so parent renames do not
-change its identity.
-On a remote runner host, configure the matching hub URL and token so shell
-commands reach the same hub (`hapi auth login` saves the token).
-
-For example, this source-checkout helper displays an image in the current
-session when MCP is unavailable:
-
-```bash
-bun scripts/tooling/hapi-display-image.mjs /absolute/path/to/image.png "optional title"
-```
-
-## Session lifecycle invariants
-
-- Runner waits up to 30 seconds for Codex startup (15 seconds for other agents),
-  overridable with `HAPI_RUNNER_WEBHOOK_TIMEOUT_MS`. A Codex startup deadline
-  returns an unconfirmed result and keeps its process tracked; a late webhook
-  completes the same session. Wait for that row or explicitly stop it rather
-  than creating duplicates. Process exit and explicit stop still clean up the
-  child. The Hub gives Codex spawn RPCs 60 seconds for preflight plus startup.
-
-When changing agent bootstrap, handoff, or shared-session plumbing:
-
-- Handoff-capable integrations use `local` (terminal) and `remote` (web-controlled) ownership modes. Codex instead supports concurrent clients without ownership switching; see [Codex shared sessions](../docs/guide/codex-shared-sessions.md).
-- Ordinary wrappers export `HAPI_SESSION_ID` after bootstrap. Shared Codex uses a per-root MCP bridge and `shell_environment_policy.set.HAPI_SESSION_ID`; never put one root's ID into the shared app-server environment. Implementation: `src/codex/shared/root.ts`, `src/codex/shared/runtime.ts`.
-- Gemini remains a historical wire flavor, not a launchable integration. Use the [supported-agent guide](../docs/guide/agents.md) for the launchable set.
-
-## Storage
-
-Data is stored in `~/.hapi/` (or `$HAPI_HOME`):
-
-- `settings.json` - User settings (machineId, token, onboarding flag). See `src/persistence.ts`.
-- `runner.state.json` - Runner state (pid, port, version, heartbeat).
-- `logs/` - Log files.
-
-## Requirements
-
-- Install and authenticate the agent you want to use. Claude CLI (`claude` on PATH) is required only for `hapi claude`.
-- Cursor Agent CLI installed (`agent` on PATH) for `hapi cursor`. Install: `curl https://cursor.com/install -fsS | bash` (macOS/Linux), `irm 'https://cursor.com/install?win32=true' | iex` (Windows).
-- Grok Build CLI installed (`grok` on PATH) for `hapi grok`. Authenticate with `grok login --device-auth` on headless runner machines, or set `XAI_API_KEY`.
-- OpenCode CLI installed (`opencode` on PATH).
-- Bun 1.4.4 for building from source.
-
-## Build from source
-
-From the repo root:
-
-```bash
-bun install
-bun run build:cli                 # Type-check the CLI; no executable output
-bun run --cwd cli build:exe       # Host-platform executable in cli/dist-exe/<target>/
-```
-
-For an all-in-one binary that also embeds the web app:
-
-```bash
-bun run build:single-exe
-```
-
 ## Large Codex thread recovery
 
 Cold resumes and established internal subscriptions exclude inline turns; HAPI
@@ -383,42 +101,4 @@ still read complete history when the message-to-turn mapping is already known;
 older messages without that mapping cannot be forked through the Hub. A single
 turn can still be large, so this is a turn limit rather than a byte limit.
 
-## Source structure
-
-- `src/api/` - Hub communication (Socket.IO + REST).
-- `src/claude/` - Claude Code integration.
-- `src/codex/` - Codex mode integration.
-- `src/cursor/` - Cursor Agent integration.
-- `src/grok/` - Grok Build native TUI + ACP integration.
-- `src/agent/` - Shared support for ACP-compatible agents.
-- `src/opencode/` - OpenCode ACP + hook integration.
-- `src/runner/` - Background service.
-- `src/commands/` - CLI command handlers.
-- `src/ui/` - User interface and diagnostics.
-- `src/modules/` - Tool implementations (ripgrep, difftastic, git).
-
-## Releasing
-
-From the repository root, `bun run release-all <version>` updates the CLI package,
-shared app version, iOS `MARKETING_VERSION` (app and notification extension, all
-configurations), and Android's default `versionName`, then commits, tags `v<version>`,
-and pushes. It requires a clean working tree on `main`. Use `--dry-run` to preview
-without changing files. Native build numbers (`CURRENT_PROJECT_VERSION` / `versionCode`)
-remain managed separately; Android's `-PhapiVersionName` override is preserved.
-
-The pushed tag triggers `.github/workflows/release.yml`, which builds all binaries,
-runs `bun run --cwd cli publish-npm`, and creates the GitHub Release. npm publishing
-uses [Trusted Publishing](https://docs.npmjs.com/trusted-publishers) (OIDC), so no npm
-token is involved; each `@twsxtd/hapi*` package must list `tiann/hapi` /
-`release.yml` as its trusted publisher on npmjs.com. Packages already on npm are
-skipped, so a failed release can be retried by re-running the workflow.
-
-`setup-bun` reads the build version from the root `package.json`'s `packageManager`.
-Keep local release builds on that version too. Bun 1.4.0 produces invalid
-darwin-arm64 signatures that macOS 27 rejects with `SIGKILL`; Bun 1.4.4 includes
-the [upstream signing fix](https://github.com/oven-sh/bun/pull/39837).
-
-## Related docs
-
-- `../hub/README.md`
-- `../web/README.md`
+</details>

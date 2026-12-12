@@ -1,44 +1,50 @@
 # AnyHarness
 
-**AnyHarness** 是一套「电脑研发主体 + 现代桌面 Agent GUI 手机化适配」双端工作台系统（基于 HAPI 底层同步引擎演进）：
-- **Windows 电脑底座**（[desktop/](desktop/README.md)）：Electron 五层模块化托盘底座（`runtime/`、`network/`、`health/`、`services/`、`main/`、`ui/`），托管本地 Hub 与 Runner，自动发现本机 `Antigravity (agy)` / `Codex` / `DeepSeek Harness (dsh)` 与工作目录，默认开箱提供「同 Wi-Fi 局域网直连 + 离网内置中继」双通道（支持 `cloudflared` 托管自愈隧道与自定义固定 HTTPS 域名）以及统一 RTT 延迟分级健康监测。
-- **Android 原生客户端**（[android/](android/README.md)）：基于 Kotlin + Jetpack Compose 打造，采用 Claude Editorial 视觉体系，提供工作台/工作目录三栏导航、双地址自动竞速无感切网、每窗口本地输入保留、「5h 限流迷你续跑」便携小插件、独立 `feature/diff/` 改动面板以及五态炭墨毛玻璃灵动岛。
+在 Windows 上运行 Antigravity、Codex 和 DeepSeek Harness，在 Android 上查看进度、回复消息和处理审批。项目文件、开发工具和执行进程留在电脑上。
 
-## 项目文档导航
+**v0.17.0** · Android 版本码 18 · [截图对照](docs/anyharness/versions/v0.17.0/SCREENSHOTS.md) · [本地交付与验收](docs/anyharness/versions/v0.17.0/EXECUTION.md) · [全部文档](docs/anyharness/README.md)
 
-- **项目宪章与职责边界**：[docs/anyharness/PRODUCT.md](docs/anyharness/PRODUCT.md)
-- **版本路线与治理规则**：[docs/anyharness/ROADMAP.md](docs/anyharness/ROADMAP.md)
-- **文档总索引**：[docs/anyharness/README.md](docs/anyharness/README.md)
-- **最新本地交付版本 `v0.16.0`**：[EXECUTION.md](docs/anyharness/versions/v0.16.0/EXECUTION.md) · [PRD.md](docs/anyharness/versions/v0.16.0/PRD.md) · [DESIGN.md](docs/anyharness/versions/v0.16.0/DESIGN.md)
+| Android 工作台 | Windows 工作目录 |
+| --- | --- |
+| <img src="docs/anyharness/versions/v0.17.0/screenshots/workbench-dark.png" width="210" alt="工作台上的待处理请求与运行窗口"> | <img src="docs/anyharness/versions/v0.17.0/screenshots/directory-dark.png" width="640" alt="按状态、Agent 和路径筛选目录"> |
 
-## 仓库目录结构
+## 第一次连接
 
-| 目录 | 说明 |
-|---|---|
-| `android/` | Android 原生客户端（Kotlin + Jetpack Compose + Gradle） |
-| `desktop/` | Windows 桌面控制底座（Electron 五层模块化架构） |
-| `cli/` | 多 CLI 适配层与 Runner（打包为单文件 `hapi.exe`） |
-| `hub/` | 本地无网页 Hub 服务端（REST + SSE + Socket.IO + SQLite） |
-| `shared/` | 共享协议 Schema（`@hapi/protocol`）与 Android 协议一致性静态样本 `fixtures/` |
-| `docs/anyharness/` | 产品宪章、路线图及各版本 `PRD` / `DESIGN` / `EXECUTION` 文档 |
+1. 在 Windows 打开 AnyHarness，进入「连接与设备」并启动服务。
+2. 在「Agent 环境」确认本机工具可用，在「工作目录」选择允许手机访问的项目。
+3. 安装同版本的 Android APK。手机与电脑连接同一网络后，用应用扫描电脑上的配对二维码，或选择「手动输入」。请勿公开配对码或二维码。
+4. 打开手机「工作台」，通过「待处理」查看请求。新建窗口前先核对目录、Agent 和权限模式。
 
-## 常用开发命令
+电脑已配置配套 APK 时，可在可信的局域网或 HTTPS 服务地址后加上 `/anyharness/update` 下载。源码仓库不包含安装包和个人配置。
 
-在仓库根目录运行 `bun run deliver` 完成本地双端交付。运行 `bun run verify:anyharness` 检查隔离 Hub、Electron 和 Android 协议。
+## 从源码运行检查
+
+使用 Windows、Bun 1.4.4、Node.js、JDK 17 和 Android SDK 36。在仓库根目录运行以下命令。
 
 ```powershell
-# 桌面端单元测试（配置、工作区、双通道网络与健康监测）
-bun test desktop/src/config.test.cjs desktop/src/network.test.cjs
-
-# Android 核心测试
-cd android
-.\gradlew.bat :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest --tests "app.hapi.companion.feature.chat.*"
-
-# 构建双端（Windows 底座 + Android Debug APK）
-cd android; .\gradlew.bat :app:assembleDebug
-cd ..\desktop; bun scripts/prepare.ts; node scripts/package.cjs
+bun install --frozen-lockfile
+bun run verify --fast
+bun run verify:anyharness
 ```
 
-## 开源致谢
+单独构建手机包可运行以下命令，输出为 `android/app/build/outputs/apk/debug/app-debug.apk`。
 
-底层协议与本地会话同步框架基于 [HAPI](LICENSE)（AGPL-3.0）演进。
+```powershell
+Push-Location android
+.\gradlew.bat :app:assembleDebug
+Pop-Location
+```
+
+`bun run deliver --dry-run` 可预览版本和安装目标。**`bun run deliver` 会替换本机 Windows 安装目录和桌面快捷方式**，同时刷新配套 APK。请先查看 [Windows 交付说明](desktop/README.md)。
+
+## 开发入口
+
+| 模块 | 负责内容 |
+| --- | --- |
+| [Desktop](desktop/README.md) | Electron 工作台、托盘、网络和主机管理 |
+| [Android](android/README.md) | Compose 页面、配对、消息与更新 |
+| [CLI](cli/README.md) | Agent 适配、Runner 与会话生命周期 |
+| [Hub](hub/README.md) | REST、SSE、Socket.IO、设备授权与存储 |
+| [Shared](shared/src/schemas.ts) | 通信契约和 [跨端一致性样本](shared/fixtures/) |
+
+AnyHarness 基于 HAPI 演进，使用 [AGPL-3.0 许可证](LICENSE)。

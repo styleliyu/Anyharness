@@ -1,5 +1,7 @@
 # 双端工作台
 
+**v0.17.0 已在本机交付并归档。** 最新安装结果见 [交付与归档](#delivery)。阶段 1、2 的安装状态仅描述当时的测试环境。
+
 ## 摘要修复记录
 
 桌面列表不再截断，托盘按请求数提醒。手机运行中排除待处理。阶段验收和交接快照如下。
@@ -50,7 +52,7 @@
 
 ## Stage 2 深色模式复核
 
-沿用 [主流程](PRD.md#focus)、[配色](DESIGN.md#focus) 和 [技术红线](DESIGN.md#rl-all)。基线为 `5a814bfa`。
+沿用 [主流程](PRD.md#focus)、[配色](DESIGN.md#focus) 和 [技术红线](DESIGN.md#rl-all)。基线为 `fb7991a2`。
 
 ### Exit Gate
 
@@ -66,3 +68,35 @@
 - `bun run desktop:package` 和解包后的 `AnyHarness.exe --hidden-test` 均退出 0。内置 OTA、模拟器与调试 APK 的 SHA-256 一致。
 
 本次测试包与校验文件另存于 `D:/Tools/AnyHarnessAcceptance/ui-refresh/dark-review/v0.17.0`。Windows 安装包未签名。沿用工作区原有的 Android 更新提供程序改动，未纳入本次提交。未更新用户安装和在用 OTA，未打标签或推送。
+
+## delivery
+
+### Stage 3 交付与归档
+
+范围见 [交付需求](PRD.md#交付范围)、[安装设计](DESIGN.md#delivery) 和 [技术红线](DESIGN.md#rl-all)。
+
+### Exit Gate
+
+核对版本、安装目录和快捷方式。运行 Android 文件提供程序测试、双端完整交付与隔离验收。检查清单、构建包、交付副本、模拟器安装包和 HTTP 下载的 SHA-256。复查 Git 差异、文档链接及截图。
+
+### Handoff Snapshot
+
+Windows 与 Android 已在本机交付 0.17.0，版本码 18。深色主题见 `55ddafc5`，此前构建中已有的更新文件提供程序及测试已单独纳入 `62e1976d`。公开截图隐藏本机程序路径，截图工具修订见 `bbfbe26e`。
+
+| 检查 | 退出码 | 结果 |
+| --- | --- | --- |
+| `bun run deliver` | 0 | 完整检查 17/17 通过，替换本机 Windows 安装和快捷方式并归档双端包 |
+| `bun run verify:anyharness` | 0 | Hub 鉴权、SSE、Electron、Android 一致性及清理通过 |
+| `bun run verify:anyharness --only desktop-workbench-ui` | 0 | 复拍桌面管理页，隐藏 Agent 路径后复核 |
+| `bun run verify --fast` | 0 | 清理与文档更新后 10/10 通过，另核对 14 份 Markdown 的 143 个本地引用 |
+| Android 目录下 `./gradlew.bat :app:assembleDebugAndroidTest` | 0 | 构建测试 APK |
+| `adb shell am instrument` 指定 `UpdateFileProviderTest` | 0 | API 35 模拟器读取附件与更新包，1 项通过 |
+| 快捷方式目标 `AnyHarness.exe --hidden-test` | 0 | 使用独立目录启动已安装程序 |
+| 安装目录的 `hapi.exe hub --no-relay` | 0（验证脚本） | 回环更新页及 APK 均返回 HTTP 200，下载内容与清单匹配 |
+
+安装目录为 `D:/Tools/AnyHarnessDesktop`。当前用户桌面 `AnyHarness.lnk` 指向其中的 `AnyHarness.exe`。LAN 和 HTTPS 共用 `resources/updates/android.apk`。安装包与校验文件保存在 `D:/Tools/AnyHarnessDesktop-Delivery/v0.17.0/`。
+
+- Android 调试 APK 的 SHA-256 为 `35f72b32203a4ce826e8e26e3b7d0790053ad300c3a93264cb4909f11a327d1e`。
+- Windows 安装程序未签名。显式设置完整性标签时系统拒绝写入，交付脚本核对暂存目录、程序和后端的有效完整性等级均为 Medium 后完成切换。
+- 交付脚本清理桌面打包中间文件。另移除了 Android 构建目录中遗留的 0.16.0 未签名 APK 和对应元数据。保留历史版本归档与调试符号。
+- 验证范围限于 Windows 本机和 Android 模拟器。未验证真机扫码、跨网下载、系统安装确认及实际 Agent 审批。前一阶段的配对深链未复验。

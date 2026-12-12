@@ -2,8 +2,7 @@
 
 - **文档角色**：长期产品宪章（Long-term Charter & System Boundaries）
 - **状态**：Active · Canonical
-- **最近更新**：2026-12-05
-- **单一事实源声明**：本文仅定义跨版本不变的产品使命、端职责边界与核心权衡原则；具体版本排期与范围见 [ROADMAP.md](ROADMAP.md)，最新已发布基线见 [v0.10.0 EXECUTION.md](versions/v0.10.0/EXECUTION.md)，当前活跃三轮演进规划见 `v0.11.0`–`v0.13.0`。
+本文定义长期产品职责与边界。当前交付和历史记录见 [文档索引](README.md)，版本流程与暂缓范围见 [版本管理](ROADMAP.md)。
 
 ---
 

@@ -10,7 +10,7 @@ Start at the [docs index](docs/anyharness/README.md) and [roadmap](docs/anyharne
 
 Pass the active Stage's Exit Gate and record commands, exit codes, known limits, and the Handoff Snapshot in `EXECUTION.md`. On sign-off, archive the PRD, DESIGN, and EXECUTION files read-only. Use concise Chinese for live step lists and focus labels.
 
-Latest local release handoff: [v0.16.0 EXECUTION](docs/anyharness/versions/v0.16.0/EXECUTION.md).
+Latest local release handoff: [v0.17.0 EXECUTION](docs/anyharness/versions/v0.17.0/EXECUTION.md).
 
 ## Task boundaries
 

@@ -1,141 +1,44 @@
-# hapi-hub
+# AnyHarness Hub
 
-Telegram bot + HTTP API + realtime updates for hapi hub.
+Windows 宿主运行 Hub，通过 HTTP 接收 Android 请求，通过 SSE 分发会话变化。CLI 使用 Socket.IO 的 `/cli` 命名空间。入口见 [startHub.ts](src/startHub.ts) 和 [路由注册](src/web/server.ts)。
 
-## What it does
+## 本地检查
 
-- Telegram bot for notifications and the Mini App entrypoint.
-- HTTP API for sessions, messages, permissions, machines, and files.
-- Server-Sent Events stream for live updates in web and native clients.
-- Socket.IO channel for CLI connections.
-- Serves the web app from `web/dist` or embedded assets in the single binary; network-relay mode uses the separately hosted official web app.
-- Persists state in SQLite via `bun:sqlite`.
+从仓库根目录运行 `bun run test:hub`。需要真实 HTTP、鉴权和 SSE 测试时，使用 `bun run verify:anyharness`，运行器会创建隔离目录和回环监听器。开发时请将 `HAPI_HOME` 和 `DB_PATH` 指向测试目录。
 
-## Configuration
+| 配置 | 用途 |
+| --- | --- |
+| `HAPI_LISTEN_HOST`、`HAPI_LISTEN_PORT` | 业务监听地址和端口 |
+| `HAPI_PUBLIC_URL` | 对外连接地址 |
+| `HAPI_HOME`、`DB_PATH` | 配置目录和 SQLite 数据文件 |
+| `CLI_API_TOKEN` | CLI 身份凭据，按命名空间隔离 |
+| `HAPI_MANAGER_PORT`、`HAPI_MANAGER_TOKEN` | 桌面管理端专用，仅限本机回环 |
+| `ANYHARNESS_UPDATE_DIR` | 配套 APK 与更新清单所在目录 |
 
-See `src/configuration.ts` for all options.
+## 请求和事件
 
-### Required
+| 路径或模块 | 职责 |
+| --- | --- |
+| [认证](src/web/routes/auth.ts) | `POST /api/auth` 交换访问凭据，业务请求使用 Bearer JWT |
+| [设备](src/web/routes/accessDevices.ts) | 本机管理端创建配对授权、管理设备。普通设备只读取自身记录 |
+| [会话](src/web/routes/sessions.ts) | `GET /api/sessions` 返回窗口摘要，详情按 ID 读取。恢复或重新打开后采用响应中的会话 ID |
+| [消息](src/web/routes/messages.ts) | 分页、发送、排队和投递状态确认。结果不明时禁止自动重放 |
+| [审批](src/web/routes/permissions.ts) | 按窗口和请求 ID 允许或拒绝 |
+| [事件](src/web/routes/events.ts) | `GET /api/events` 订阅变化，断线后通过 `Last-Event-ID` 恢复 |
+| [CLI](src/socket/handlers/cli/) | 心跳、版本化的元数据与状态更新、RPC |
+| [文件和 Git](src/web/routes/git.ts) | 在允许的目录内按需读取文件和变更 |
+| [更新](src/web/routes/updates.ts) | `/anyharness/update` 页面、`/.well-known/anyharness-update.json` 清单和 `/anyharness/android.apk` 安装包 |
 
-- `CLI_API_TOKEN` - Base shared secret used by CLI, web login and native pairing. Clients append `:<namespace>` for isolation. Auto-generated on first run if not set.
+配对授权和设备管理只挂载在独立的管理监听器。普通 REST 和 SSE 必须使用相同的命名空间和归属校验。更新路由独立于任务鉴权，更新目录只能包含可分发的安装文件。
 
-### Optional (Telegram)
+## 会话生命周期
 
-- `TELEGRAM_BOT_TOKEN` - Token from @BotFather.
-- `HAPI_PUBLIC_URL` - Public HTTPS URL for Telegram Mini App access. Also used to derive default CORS origins for the web app.
+[会话缓存](src/sync/sessionCache.ts) 区分连接状态和 Agent 状态。心跳只表明 CLI 可达，`metadata.lifecycleState` 描述运行、空闲或归档。待处理窗口与请求数量分别计算。连接中断时应保留尚未确认的请求。
 
-### Optional (Voice)
+归档和进程清理可能不同步。清理超时后应重新查询状态，避免重复创建窗口。消息和会话持久化见 [store](src/store/)，类型及运行时校验见 [Shared](../shared/src/schemas.ts)。
 
-Dictation and voice-assistant provider keys can also be added from **Settings → Voice** (stored in `settings.json` under `providerCredentials`; env vars still win when set at process start).
-
-- `ELEVENLABS_API_KEY` - ElevenLabs API key for voice assistant + dictation.
-- `ELEVENLABS_AGENT_ID` - Custom ElevenLabs agent ID (auto-created if not set).
-- `GEMINI_API_KEY` / `GOOGLE_API_KEY` - Gemini Live voice assistant.
-- `DASHSCOPE_API_KEY` / `QWEN_API_KEY` - Qwen Realtime voice assistant.
-- `VOICE_BACKEND` - Default assistant backend (`elevenlabs`, `gemini-live`, or `qwen-realtime`).
-- `OPENAI_API_KEY` - OpenAI dictation (`gpt-transcribe` / `gpt-live-transcribe`).
-- `DEEPGRAM_API_KEY` - Deepgram dictation (`nova-3`, standard and realtime).
-- `GROQ_API_KEY` - Groq dictation (`whisper-large-v3`).
-- `TRANSCRIPTION_BASE_URL` and `TRANSCRIPTION_MODEL` - OpenAI-compatible/local transcription endpoint and model.
-- `TRANSCRIPTION_API_KEY` - Optional bearer token for the OpenAI-compatible endpoint.
-
-### Optional (automatic session titles)
-
-When the configured OpenAI-compatible title provider is available, the Hub
-performs one best-effort automatic title suggestion after the first completed
-turn when the session has no manual name or existing summary. Automatic
-failures are silent and never block the agent conversation. The manual
-**Generate** action remains available.
-
-Configure `HAPI_TITLE_PROVIDER_BASE_URL`, `HAPI_TITLE_PROVIDER_API_KEY`, and
-`HAPI_TITLE_PROVIDER_MODEL` on the Hub. The attempt is persisted across restarts;
-manual or Agent titles arriving during generation are preserved. No automatic
-request is made without a configured provider.
-
-### Optional
-
-- `HAPI_LISTEN_HOST` - HTTP bind address (default: 127.0.0.1).
-- `HAPI_LISTEN_PORT` - HTTP port (default: 3006).
-- `CORS_ORIGINS` - Comma-separated origins, or `*`.
-- `HAPI_HOME` - Data directory (default: ~/.hapi).
-- `DB_PATH` - SQLite database path (default: HAPI_HOME/hapi.db).
-- `TELEGRAM_NOTIFICATION` - Enable/disable Telegram notifications (default: true).
-- `HAPI_RELAY_API` - Relay API domain (default: relay.hapi.run).
-- `HAPI_RELAY_AUTH` - Explicit relay auth key. By default the hub obtains and persists an individually revocable key from the relay. A persisted key rejected with HTTP 403 is discarded and reissued once; an explicitly configured environment key must be updated manually.
-- `HAPI_RELAY_FORCE_TCP` - Force TCP relay mode (true/1).
-- `VAPID_SUBJECT` - Contact email/URL for Web Push.
-- `HAPI_ANDROID_PUSH` - `auto` (default: direct FCM when credentials are configured, otherwise relay), `relay`, `fcm`, or `off`.
-- `FCM_SERVICE_ACCOUNT_PATH` - Service-account JSON for private Firebase builds; the app must use the same project. Invalid configured credentials disable Android push instead of switching projects.
-- `HAPI_IOS_PUSH` - `relay` (default), `apns`, or `off`.
-- `HAPI_PUSH_RELAY_URL` - Shared Android/iOS push relay (default: `https://push.hapi.run`; persisted as `iosPushRelayUrl`). Independent of the `--relay` network tunnel.
-- `HAPI_SESSION_IDLE_TIMEOUT_MS` - Keep-alive-idle window in ms (default: 43200000 / 12 h; `0` disables). See "Session liveness" below.
-
-Official native apps register their encryption keys automatically; no push
-provider setup is needed on a fresh hub. See the [native companion push
-contract](../docs/api/native-companion-contract.md).
-
-## Running
-
-Binary (single executable):
-
-```bash
-export TELEGRAM_BOT_TOKEN="..."
-export CLI_API_TOKEN="shared-secret"
-export HAPI_PUBLIC_URL="https://your-domain.example"
-
-hapi hub
-```
-
-`hapi server` remains supported as an alias.
-
-For web/native clients + CLI, you can omit TELEGRAM_BOT_TOKEN.
-To enable Telegram, set TELEGRAM_BOT_TOKEN and HAPI_PUBLIC_URL, start the hub, open `/app`
-in the bot chat, and bind the Mini App with `CLI_API_TOKEN:<namespace>` when prompted.
-
-From source:
-
-```bash
-bun install
-bun run dev:hub
-```
-
-## HTTP API
-
-The following is an overview. See the [client contract](../docs/api/client-contract/index.md)
-for request/response shapes and error semantics, and `src/web/routes/` for all endpoints.
-
-### Authentication (`src/web/routes/auth.ts`, `src/web/routes/bind.ts`)
-
-- `POST /api/auth` - Get JWT token (Telegram initData or `CLI_API_TOKEN[:namespace]`).
-- `POST /api/bind` - Bind a Telegram account using initData + `CLI_API_TOKEN:<namespace>`.
-
-### Sessions (`src/web/routes/sessions.ts`)
-
-- `GET /api/sessions` - List all sessions. The default order is global-pinned, project-pinned, then `lastUserMessageAt ?? createdAt` descending (creation time and ID break ties); `?order=updatedAt` requests pure recency. Each summary includes `hasConversationContent`, derived from stored conversation messages (not titles or lifecycle events); full session SSE updates carry changes to this flag. See the [client contract](../docs/api/client-contract/rest.md) for the wire-level ordering rules.
-- `GET /api/sessions/:id` - Get session details.
-- `POST /api/sessions/:id/abort` - Abort session.
-- `POST /api/sessions/:id/queue-control` - Stop and retain, or explicitly resume, a controlled DSH queue; see the client contract for operation identities and confirmation states.
-- `POST /api/sessions/:id/switch` - Hand off session control to the web.
-- `POST /api/sessions/:id/resume` - Resume inactive session.
-- `POST /api/sessions/:id/reopen` - Reopen a session; follow the returned session ID.
-- `POST /api/sessions/:id/clear` - Start a fresh conversation when supported.
-- `POST /api/sessions/:id/upload` - Upload file (base64, max 50MB).
-- `POST /api/sessions/:id/upload/delete` - Delete uploaded file.
-- `POST /api/sessions/:id/archive` - Archive active session.
-  Runner-owned sessions wait for verified cleanup, including retries after an
-  early inactive/archived update. Concurrent requests join the same operation.
-  Cleanup confirmation has a 90-second budget; failure returns a structured
-  `archive-cleanup-unconfirmed` (409), `archive-cleanup-unavailable` (503), or
-  `archive-cleanup-timeout` (504) error. A timeout does not cancel Runner cleanup
-  or prove the process is still alive; retry to verify the final result.
-- `PATCH /api/sessions/:id` - Rename session.
-- `DELETE /api/sessions/:id` - Delete inactive session.
-- `GET /api/sessions/:id/slash-commands` - List slash commands.
-- `GET /api/sessions/:id/skills` - List skills.
-- `POST /api/sessions/:id/permission-mode` - Set permission mode.
-- `POST /api/sessions/:id/model` - Set model preference.
-- `POST /api/sessions/:id/effort` - Set effort for Claude, Grok, or Pi; other config controls are flavor/capability-gated (see the client contract).
-- `GET/POST /api/sessions/:id/scratchlist` - Read/create Hub-persisted scratchlist entries; update/delete and attachment routes share this prefix.
+<details>
+<summary>消息、权限、机器和文件接口速查</summary>
 
 ### Messages (`src/web/routes/messages.ts`)
 
@@ -167,7 +70,7 @@ for request/response shapes and error semantics, and `src/web/routes/` for all e
 
 ### Activity (`src/web/routes/activity.ts`)
 
-- `GET /api/activity` - When agents in the caller's namespace were working (`since`/`until` epoch ms, default last 24 h, max 31 days): each session's turns from the `session_turns` table, plus the permission prompts and questions it waited on. Used by `hapi usage`.
+- `GET /api/activity` - When agents in the caller's namespace were working (`since`/`until` epoch ms, default last 24 h, max 31 days): each session's turns from the `session_turns` table, plus the permission prompts and questions it waited on.
 
 ### Storage (`src/web/routes/storage.ts`)
 
@@ -191,120 +94,10 @@ copy or snapshot files during archive.
 - `GET /api/events` - SSE stream for live updates.
 - `POST /api/visibility` - Report client visibility state.
 
-### Voice (`src/web/routes/voice.ts`)
+</details>
 
-- `POST /api/voice/token` - Get ElevenLabs conversation token.
-- `GET /api/voice/backend` - Discover configured assistant backends.
-- `GET /api/voice/voices` - List voices for the selected backend.
-- `GET/PUT /api/voice/transcription/credentials` - Read masked provider settings or update credentials (owner-only).
-- `GET /api/voice/transcription/providers` - List configured providers and supported modes.
-- `POST /api/voice/transcription` - Transcribe a bounded recording.
-- `POST /api/voice/transcription/realtime-token` - Mint a short-lived OpenAI, ElevenLabs, or Deepgram credential.
-
-### Push Notifications (`src/web/routes/push.ts`)
-
-- `GET /api/push/vapid-public-key` - Get VAPID public key.
-- `POST /api/push/subscribe` - Subscribe to push notifications.
-- `DELETE /api/push/subscribe` - Unsubscribe.
-
-Native Android/iOS registration uses `POST`/`DELETE /api/devices/register`
-(`src/web/routes/devices.ts`); see the [native push contract](../docs/api/native-companion-contract.md).
-
-### CLI (`src/web/routes/cli.ts`)
-
-- `POST /cli/sessions` - Create/load session.
-- `GET /cli/sessions/:id` - Get session by ID.
-- `POST /cli/machines` - Create/load machine.
-- `GET /cli/machines/:id` - Get machine by ID.
-
-## Socket.IO
-
-See `src/socket/handlers/cli/index.ts` and `src/socket/handlers/terminal.ts` for event handlers.
-
-Namespaces: `/cli` (raw CLI access token) and `/terminal` (client JWT).
-Ordinary web/native session updates use SSE, not the CLI Socket.IO namespace.
-
-### Client events (CLI to hub)
-
-- `message` - Send message to session.
-- `update-metadata` - Update session metadata.
-- `update-state` - Update agent state.
-- `session-alive` - Keep session active.
-- `session-ready` - Cursor ACP `session/load` (or `newSession`) succeeded; hub defers merge/dedup until this arrives on reopen.
-- `session-end` - Mark session ended.
-- `machine-alive` - Keep machine online.
-- `rpc-register` - Register RPC handler.
-- `rpc-unregister` - Unregister RPC handler.
-
-### Terminal events (web to hub, `/terminal`)
-
-- `terminal:create` - Open terminal for session.
-- `terminal:write` - Send input.
-- `terminal:resize` - Resize dimensions.
-- `terminal:close` - Close terminal.
-- `agent-terminal:subscribe` / `agent-terminal:unsubscribe` - Attach/detach the wrapped agent's terminal stream.
-- `agent-terminal:input` / `agent-terminal:resize` - Interact with that terminal when supported.
-
-### Hub events (hub to CLI clients, `/cli`)
-
-- `update` - Broadcast session/message updates.
-- `rpc-request` - Incoming RPC call.
-
-See `src/socket/rpcRegistry.ts` for RPC routing.
-
-## Telegram Bot
-
-See `src/telegram/bot.ts` for bot implementation.
-
-### Commands
-
-- `/start` - Welcome message with Mini App link.
-- `/app` - Open Mini App.
-
-### Features
-
-- Permission request notifications with approve/deny buttons.
-- Session ready notifications.
-- Deep links to Mini App sessions.
-
-See `src/telegram/callbacks.ts` for button handlers.
-
-## Core Logic
-
-See `src/sync/syncEngine.ts` for the main session/message manager:
-
-- In-memory session cache with versioning.
-- Message pagination and retrieval.
-- Permission approval/denial.
-- RPC method routing via Socket.IO.
-- Event publishing to SSE and Telegram.
-- Git operations and file search.
-- Activity tracking and timeouts.
-
-### Session liveness
-
-Two separate signals, deliberately (tiann/hapi#1820):
-
-- **`active` / `activeAt`** - transport. The CLI socket is connected; `session-alive` refreshes it every ~2 s. `sessionCache.expireInactive` drops `active` after 30 s of silence.
-- **`metadata.lifecycleState`** - agent health. `running` -> `idle` -> `running`, plus `archived`.
-
-Keep-alives prove a socket, not an agent. A session can therefore heartbeat for days with no messages, no thinking and no background tasks - `active: true` forever, which `expireInactive` can never catch. `sessionCache.reconcileKeepaliveIdle` (same 5 s tick) closes that gap: after `HAPI_SESSION_IDLE_TIMEOUT_MS` with no agent progress it moves `lifecycleState` `running` -> `idle`.
-
-- `active` is left alone on purpose. The CLI really is reachable, and flipping it would let `resumeSession` spawn a second agent against a live process, and unlock dedup-merge / delete on it.
-- Progress means a message in either direction, a queued prompt, or a background task - never a keep-alive. Sessions that are thinking, running background tasks or holding a pending permission request are never marked.
-- `idle` reverts to `running` on the next progress, within one tick.
-- `metadata.idleReconcileExempt: true` opts a session out entirely.
-
-## Storage
-
-See `src/store/index.ts` for SQLite persistence:
-
-- Sessions with metadata and agent state.
-- Messages with pagination support.
-- Machines with runner state.
-- Todo extraction from messages.
-- Users table for Telegram bindings (includes namespace).
-- Scratchlist entries/attachments, usage, work graph, and push registrations.
+<details>
+<summary>会话心跳与 SQLite 维护</summary>
 
 Message content is stored via `src/store/contentCodec.ts`: oversized strings
 inside agent messages (giant tool output) are head+tail truncated at ingest,
@@ -319,49 +112,4 @@ Maintenance scripts (run with the hub stopped before swapping files):
 - `scripts/cleanup-sessions.ts` — bulk-delete sessions by message count, path
   glob, or first-message pattern.
 
-## Source structure
-
-- `src/web/` - HTTP service and routes.
-- `src/socket/` - Socket.IO setup and handlers.
-- `src/socket/handlers/cli/` - Modular CLI handlers.
-- `src/telegram/` - Telegram bot.
-- `src/sync/` - Core session/message logic.
-- `src/store/` - SQLite persistence.
-- `src/sse/` - Server-Sent Events.
-- `src/config/` - Configuration loading and generation.
-- `src/notifications/` - Push and Telegram notifications.
-- `src/visibility/` - Client visibility tracking.
-
-## Security model
-
-Access is controlled by:
-- Telegram initData verification plus bound Telegram users (bound via `CLI_API_TOKEN:<namespace>`).
-- `CLI_API_TOKEN` base secret for CLI and browser access (namespace is appended by clients).
-
-Transport security depends on HTTPS in front of the hub.
-
-## Build for deployment
-
-From the repo root:
-
-```bash
-bun run build:hub
-bun run build:web
-```
-
-The hub build output is `hub/dist/index.js`, and the web assets are in `web/dist`.
-
-## Networking notes
-
-- Telegram Mini Apps require HTTPS and a public URL. If the hub has no public IP, use Cloudflare Tunnel or Tailscale and set `HAPI_PUBLIC_URL` to the HTTPS endpoint.
-- If the web app is hosted on a different origin, set `CORS_ORIGINS` (or `HAPI_PUBLIC_URL`) to include that static host origin.
-
-## Standalone web hosting
-
-The web UI can be hosted separately from the hub (for example on GitHub Pages or Cloudflare Pages):
-
-1. Build and deploy `web/dist` from the repo root.
-2. Set `CORS_ORIGINS` (or `HAPI_PUBLIC_URL`) to the static host origin.
-3. Open the static site, click the Hub button on the login screen, and enter the hapi hub origin.
-
-Leaving the hub override empty preserves the default same-origin behavior when the hub serves the web assets directly.
+</details>
