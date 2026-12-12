@@ -2,3 +2,10 @@ ts	phase	decision	why	evidence	result
 2026-12-12T03:10:52.1000512Z	设计	采用任务优先方案并保留目录检索	手机旧版将待审批挤出首屏，目录优先会增加查找步骤	D:/Tools/AnyHarnessAcceptance/ui-refresh/before-pair.png	独立只读评审推荐任务优先
 2026-12-12T03:13:43.7555335Z	摘要	就绪检查与目录共用会话摘要，待处理优先于运行中	旧版漏掉第 51 个窗口，手机把同时思考的待处理窗口列为运行中	desktop/src/workspace-consistency.test.cjs	桌面和 Android 回归测试先失败，修改后通过
 2026-12-12T03:18:32.6929198Z	桌面	使用可见 Electron 拍摄四页，隐藏模式只做交互检查	隐藏窗口连续截图超时，清理时 Windows 文件锁也曾使整次检查失败	scripts/verify-anyharness.ts	重新运行退出 0，临时目录已删除
+2026-12-12T03:29:49.1247456Z	回归	排除批量清理时仍有待处理请求的失联窗口，保留列表查看	失联时可同时保留请求与历史，删除前需读当前状态	android/app/src/test/kotlin/app/hapi/companion/feature/home/Stage1UxAndSearchTest.kt	通过
+2026-12-12T03:29:50.2165053Z	搜索	保留完整窗口标题，筛选时自动展开命中目录	主进程截断标题导致尾部无法搜索	D:/Tools/AnyHarnessAcceptance/ui-refresh/title-red.log, desktop-final.log	桌面回归退出 0
+2026-12-12T03:29:51.3538588Z	验证	复核早期摘要回归与桌面清理结果	补充桌面和手机两侧运行证据	D:/Tools/AnyHarnessAcceptance/ui-refresh/{red.log,desktop1.log,android-red.log,android-green.log,acceptance.log}	回归由失败转通过，隔离验收退出 0
+2026-12-12T03:31:22.2381559Z	版本	采用 0.17.0 和 Android 版本码 18	交付预检拒绝带 dev 后缀的版本，保留现有数字版本校验	scripts/deliver-local.ts	bun run deliver --dry-run 退出 0，未激活
+2026-12-12T03:31:23.4229644Z	手机	新窗口固定到底栏，待处理和运行中分离	避免浮钮遮挡操作，状态入口常驻第一行	D:/Tools/AnyHarnessAcceptance/ui-refresh/app-ui.log	模拟器七项交互检查通过
+2026-12-12T03:31:24.5975506Z	打包	使用独立目录生成安装包并核对 Android 更新文件	保留现有安装与已安装 OTA	D:/Tools/AnyHarnessAcceptance/ui-refresh/package-check.log	解包程序启动退出 0，模拟器和内置 OTA 均匹配 APK
+2026-12-12T03:31:25.7473516Z	验收	打包后移出生成的开发后端再复跑全套验收	隔离 Electron 不应自动启动实际宿主	D:/Tools/AnyHarnessAcceptance/ui-refresh/final-acceptance.log	四个场景与清理通过，退出 0

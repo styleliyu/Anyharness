@@ -31,4 +31,19 @@
 
 ### Handoff Snapshot
 
-进行中。
+本机源码与测试构建为 `0.17.0`，Android 版本码为 18。以 `821d6713` 为改版前基线。摘要修复见 `ab2eda4a`，桌面主界面见 `0902ea30`，桌面搜索复核见 `dcd89766`，Android 主流程见 `0b7bb9ce`。
+
+| 验收 | 退出码 | 结果 |
+| --- | --- | --- |
+| `bun run --cwd desktop test` | 0 | 目录与摘要、完整标题、状态和桌面既有回归通过 |
+| `bun test scripts/deliver-local.test.ts` | 0 | 版本和 OTA 文件校验通过 |
+| 在 android 运行 `./gradlew.bat :app:assembleDebug :app:testDebugUnitTest` | 0 | 生成调试 APK，断连请求保留和清理边界通过 |
+| `bun run verify:anyharness` | 0 | 真实 Hub 鉴权与隔离、SSE 恢复、Electron 筛选、Android 协议与应用测试，含清理 |
+| `bun run deliver --dry-run` | 0 | 数字版本一致。此前预检拒绝开发后缀 |
+| `bun run desktop:package` | 0 | Windows x64 安装包已生成。解包后运行 `AnyHarness.exe --hidden-test` 退出 0 |
+
+模拟器使用 API 35、只读实例和 adb reverse，连接本次隔离 Hub。通过配对链接重新绑定，使用 CLI 测试会话查看聊天及审批预览。完成状态、Agent 交叉筛选、空结果恢复和目录详情检查。另看过 130% 字号、明暗主题以及 920 像素宽桌面。截图见 [双端对照](SCREENSHOTS.md)。
+
+本机留档位于 `D:/Tools/AnyHarnessAcceptance/ui-refresh/v0.17.0`，含安装包、APK 和 SHA256.txt。打包目录的更新清单、内置 OTA、模拟器安装包与调试 APK 哈希一致。安装程序未签名。APK 构建包含工作区原有 Android 更新提供程序改动，它们不在本轮提交中。重建同一份 APK 时需同时保留这些改动。
+
+未运行安装向导，未切换现有安装或 OTA，未发版、打标签或推送。现有 `D:/Tools/AnyHarnessDesktop/resources/updates/manifest.json` 仍为 0.16.0，版本码 17。未在实体手机验证扫码、跨网连接、真实 Agent 审批执行与升级。模拟器没有接入真实执行器。

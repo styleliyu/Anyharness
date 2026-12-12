@@ -44,7 +44,7 @@
     },
     "desktop": {
       "name": "anyharness-desktop",
-      "version": "0.16.0",
+      "version": "0.17.0",
       "dependencies": {
         "qrcode": "^1.5.4",
       },
