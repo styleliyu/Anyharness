@@ -347,9 +347,12 @@ describe('persistent desktop configuration', () => {
         expect(html).toContain('type="module"');
         expect(mainCjs).toContain("titleBarStyle: 'hidden'");
         expect(mainCjs).toContain('titleBarOverlay');
-        expect(css).toContain('#F5EFE6');
-        expect(css).toContain('#191816');
-        expect(css).toContain('#B85C3D');
+        for (const theme of ['light', 'dark']) {
+            const palette = css.split(`html[data-theme="${theme}"] {`)[1].split('}')[0];
+            const background = palette.match(/--bg: (#[a-f0-9]{6})/i)[1];
+            expect(mainCjs).toContain(`${theme}: { bg: '${background}'`);
+            expect(palette).toContain('--terracotta:');
+        }
         expect(html).not.toContain('<textarea');
         expect(html).not.toContain('<details');
         expect(html + js + controllerCjs + probeCjs).not.toContain('still-fantasy.com');

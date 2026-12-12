@@ -8,6 +8,13 @@
 - 在 android 运行 `./gradlew.bat :app:testDebugUnitTest --tests '*Stage1UxAndSearchTest'`，先退出 1，修复后退出 0。
 - 当前局限为全量摘要仍随工作台刷新获取，尚未做超大历史压力测试。
 
+## 桌面阶段交接
+
+基线 `ab2eda4a`。桌面四页、搜索、状态筛选与外观切换已接通。增加 `ANYHARNESS_UI_CAPTURE` 目录选项，开启后显示隔离窗口并保存截图。关闭时保持后台验活。窗口测试用例使用合成会话，服务状态仍来自隔离宿主。
+
+- `bun run --cwd desktop test` 退出 0。旧断言固定色值，现校验原生窗口与渲染页主题背景一致。
+- `bun run verify:anyharness --only desktop-workbench-ui` 早期因隐藏窗口连续截图和文件锁退出 1。改用可见窗口截图和有界清理重试后退出 0。
+
 ## Stage 1
 
 范围见 [需求](PRD.md#focus)、[设计](DESIGN.md#focus) 和 [技术红线](DESIGN.md#rl-all)。[决策记录](decisions.tsv) 保存取舍和证据。

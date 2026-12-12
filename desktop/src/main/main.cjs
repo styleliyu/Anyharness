@@ -29,8 +29,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const THEME_CHROME = {
-    light: { bg: '#F5EFE6', overlayColor: '#EDE5D8', symbolColor: '#1F2E28' },
-    dark: { bg: '#191816', overlayColor: '#141311', symbolColor: '#F2ECE1' }
+    light: { bg: '#F8F8F5', overlayColor: '#202C29', symbolColor: '#FAF9F4' },
+    dark: { bg: '#171B1A', overlayColor: '#202C29', symbolColor: '#FAF9F4' }
 };
 
 const MIME_BY_EXT = {

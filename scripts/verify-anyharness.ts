@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -198,7 +198,7 @@ async function stop({ child, closed }: { child: ChildProcess; closed: Promise<nu
     await poll(`PID ${pid} process tree cleanup`, async () => owned.some(pidAlive) ? undefined : true)
 }
 
-async function evaluate<T>(wsUrl: string, expression: string): Promise<T> {
+async function evaluate<T>(wsUrl: string, expression: string, capture = false): Promise<T> {
     return await new Promise<T>((done, fail) => {
         const ws = new WebSocket(wsUrl)
         const timer = setTimeout(() => finish(new Error('Electron CDP evaluation timed out')), 5000)
@@ -209,25 +209,26 @@ async function evaluate<T>(wsUrl: string, expression: string): Promise<T> {
             else done(value as T)
         }
         ws.addEventListener('error', () => finish(new Error('Electron CDP WebSocket failed')), { once: true })
-        ws.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })), { once: true })
+        ws.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method: capture ? 'Page.captureScreenshot' : 'Runtime.evaluate', params: capture ? {} : { expression, returnByValue: true, awaitPromise: true } })), { once: true })
         ws.addEventListener('message', event => {
             const reply = JSON.parse(String(event.data))
             if (reply.id !== 1) return
             if (reply.error || reply.result?.exceptionDetails) finish(new Error('Electron CDP expression failed'))
-            else finish(null, reply.result?.result?.value)
+            else finish(null, capture ? reply.result.data : reply.result?.result?.value)
         })
     })
 }
 
 async function checkDesktop(runtime: Runtime): Promise<string> {
     const desktop = join(root, 'desktop')
+    assert(!existsSync(join(root, 'cli/dist-exe/bun-windows-x64/hapi.exe')), 'Remove packaging artifacts before isolated Electron checks')
     const localRequire = createRequire(join(desktop, 'package.json'))
     const electron = localRequire('electron') as string
     const executable = join(runtime.scratch, 'electron', process.platform === 'win32' ? 'electron.exe' : 'electron')
     cpSync(dirname(electron), dirname(executable), { recursive: true })
     const port = await freePort()
     const base = `http://127.0.0.1:${port}`
-    const app = launch(executable, [desktop, '--hidden', `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1'], runtime)
+    const app = launch(executable, [desktop, ...(process.env.ANYHARNESS_UI_CAPTURE ? [] : ['--hidden']), `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1'], runtime)
     try {
         const page = await poll('Electron workbench CDP target', async () => {
             const response = await request(base, '/json/list')
@@ -235,6 +236,19 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
             const pages = await response.json() as { url: string; webSocketDebuggerUrl: string }[]
             return pages.find(item => item.url === 'anyharness://workbench/index.html')
         })
+        const output = process.env.ANYHARNESS_UI_CAPTURE
+        if (output) {
+            mkdirSync(output, { recursive: true })
+            for (const name of ['connect', 'workspaces', 'agents', 'settings']) {
+                await poll(name, async () => await evaluate<boolean>(page.webSocketDebuggerUrl, `(() => {
+                    document.querySelector('.nav-item[data-page="${name}"]')?.click()
+                    return document.querySelector('#page-${name}')?.classList.contains('active')
+                })()`) || undefined)
+                await Bun.sleep(850)
+                const png = await evaluate<string>(page.webSocketDebuggerUrl, '', true)
+                writeFileSync(join(output, name + '.png'), Buffer.from(png, 'base64'))
+            }
+        }
         await poll('Desktop workbench navigation', async () => {
             const success = await evaluate<boolean>(page.webSocketDebuggerUrl, `(() => {
                 const link = document.querySelector('.nav-item[data-page="workspaces"]');
@@ -244,10 +258,48 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
             })()`)
             return success ? true : undefined
         })
+        const checked = await evaluate<boolean>(page.webSocketDebuggerUrl, `(async () => {
+            const { state } = await import('./store.js')
+            const { renderWorkspacesPage } = await import('./pages/workspaces.js')
+            const root = 'D:/Projects/AnyHarness'
+            state.sessionStatus = 'ready'
+            state.workspaces = [root, root + '/android'].map(path => ({
+                key: path, name: path.split('/').pop(), path, visible: true, sources: ['codex']
+            }))
+            state.sessions = [
+                { id: 'ask', title: '检查工作区变更', flavor: 'codex', path: root + '/android', pendingCount: 6, active: true, thinking: true },
+                { id: 'run', title: '同步会话列表', flavor: 'agy', path: root, active: true, thinking: true, pendingCount: 0 },
+                { id: 'free', title: '整理发布说明', flavor: 'dsh', workspaceKind: 'scratch', active: true, pendingCount: 0 }
+            ]
+            state.expandedWorkspaces = new Set(state.workspaces.map(ws => ws.key))
+            renderWorkspacesPage()
+            const ids = () => Array.from(document.querySelectorAll('[data-session-id]'), el => el.dataset.sessionId).sort().join(',')
+            const search = document.getElementById('ws-search')
+            const type = value => { search.value = value; search.dispatchEvent(new Event('input')) }
+            if (ids() !== 'ask,free,run') return false
+            document.querySelector('[data-phase="pending"]').click()
+            if (ids() !== 'ask' || document.querySelector('.ws-name').textContent !== 'android') return false
+            document.querySelector('[data-phase="running"]').click()
+            if (ids() !== 'run') return false
+            document.querySelector('[data-phase="all"]').click()
+            type('发布')
+            if (ids() !== 'free') return false
+            type('ANDROID')
+            if (ids() !== 'ask') return false
+            type('')
+            document.getElementById('sidebar-theme-btn').click()
+            return document.documentElement.dataset.theme === 'dark' && ids() === 'ask,free,run'
+        })()`)
+        assert(checked, 'workspace status, search, nested workspace, scratch and theme')
+        if (output) {
+            await Bun.sleep(180)
+            const png = await evaluate<string>(page.webSocketDebuggerUrl, '', true)
+            writeFileSync(join(output, 'sessions-dark.png'), Buffer.from(png, 'base64'))
+        }
     } finally {
         await stop(app, true)
     }
-    return '隔离 Electron 加载 workbench，CDP 读到四个导航项并点击工作目录验证页面切换，进程树已退出'
+    return '隔离 Electron 加载 workbench，检查四项导航、窗口状态、目录搜索、自由对话和主题，进程树已退出'
 }
 
 async function checkAndroid(runtime: Runtime): Promise<string> {
@@ -307,7 +359,15 @@ async function main(args: string[]): Promise<void> {
         await check('android-protocol-conformance', () => checkAndroid(runtime))
     } finally {
         assert.equal(dirname(scratch), resolve(tmpdir()))
-        rmSync(scratch, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 })
+        await poll('scratch cleanup', async () => {
+            try {
+                rmSync(scratch, { recursive: true, force: true })
+                return true
+            } catch (error) {
+                if (!['EPERM', 'EBUSY', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+                return undefined
+            }
+        })
         assert(!existsSync(scratch), 'smoke data remains')
         console.log('[PASS] cleanup 临时目录已删除')
     }

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
     deviceDisplayName,
     healthSummary,
+    filterWindows,
     pairingMode,
     sanitizeDeviceModel,
     sessionDisplayStatus
@@ -37,4 +38,13 @@ describe('desktop ui/logic pure helpers (v0.10.0)', () => {
         expect(sessionDisplayStatus({ active: false, thinking: false }).label).toBe('休眠（可续聊）');
         expect(sessionDisplayStatus({ active: true, pendingRequestsCount: 2 }).label).toBe('等待审批');
     });
+});
+
+test('a thinking window with several prompts counts as one waiting window', () => {
+    const ask = { active: true, thinking: true, pendingCount: 6 };
+    const run = { active: true, thinking: true, pendingCount: 0 };
+    const sessions = [ask, run, { active: false, thinking: true, pendingCount: 0 }];
+    expect(filterWindows(sessions, 'pending')).toEqual({ counts: { all: 3, pending: 1, running: 1 }, rows: [ask] });
+    expect(filterWindows(sessions, 'running').rows).toEqual([run]);
+    expect(sessionDisplayStatus({ pendingRequestsCount: 1, pendingRequestKinds: ['input'] }).label).toBe('等待回答');
 });

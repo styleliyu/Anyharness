@@ -64,6 +64,9 @@ export function sessionDisplayStatus(session) {
         return { key: 'archived', label: '已归档', tone: 'muted' };
     }
     if ((session?.pendingRequestsCount ?? 0) > 0) {
+        if (session.pendingRequestKinds?.includes('input')) {
+            return { key: 'needs_input', label: session.pendingRequestKinds.includes('permission') ? '待处理' : '等待回答', tone: 'warn' };
+        }
         return { key: 'needs_approval', label: '等待审批', tone: 'warn' };
     }
     if (session?.active && session?.thinking) {
@@ -73,4 +76,16 @@ export function sessionDisplayStatus(session) {
         return { key: 'completed', label: '已完成', tone: 'ok' };
     }
     return { key: 'dormant', label: '休眠（可续聊）', tone: 'muted' };
+}
+
+export function filterWindows(sessions, phase) {
+    const counts = { all: sessions.length, pending: 0, running: 0 };
+    const rows = sessions.filter(session => {
+        const pending = session.active && session.pendingCount > 0;
+        const running = session.active && session.thinking && !pending;
+        if (pending) counts.pending++;
+        if (running) counts.running++;
+        return phase === 'all' || (phase === 'pending' ? pending : running);
+    });
+    return { counts, rows };
 }

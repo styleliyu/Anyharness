@@ -62,12 +62,15 @@ function renderActivePage() {
 function switchPage(pageName) {
     if (state.page === pageName) return;
     state.page = pageName;
+    document.querySelector('.canvas').scrollTop = 0;
     if (state.openAgentMenu) {
         state.openAgentMenu = null;
         syncAgentMenuState();
     }
     for (const btn of document.querySelectorAll('.nav-item[data-page]')) {
         btn.classList.toggle('active', btn.dataset.page === pageName);
+        if (btn.dataset.page === pageName) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
     }
     for (const sec of document.querySelectorAll('.page')) {
         sec.classList.toggle('active', sec.id === `page-${pageName}`);
@@ -117,13 +120,18 @@ async function refreshPairing(force = false) {
     if (state.page === 'connect') renderConnectPage(refreshPairing);
 }
 
+function updateSessions(result) {
+    state.sessionStatus = result.status === 'rejected' ? 'error' : result.value?.offline ? 'offline' : 'ready';
+    state.sessions = state.sessionStatus === 'ready' ? result.value.items : [];
+}
+
 async function refreshWorkspacesAndSessions(options = {}) {
     const [ws, sess] = await Promise.allSettled([api.workspaces(options), api['active-sessions']()]);
     if (ws.status === 'fulfilled') {
         state.workspaces = ws.value ?? [];
         state.lastFetched.workspaces = Date.now();
     }
-    if (sess.status === 'fulfilled') state.sessions = sess.value?.items ?? [];
+    updateSessions(sess);
     renderActivePage();
 }
 
@@ -145,7 +153,7 @@ async function refreshLight() {
         const results = await Promise.allSettled(tasks);
         if (results[0].status === 'fulfilled') state.snapshot = results[0].value;
         if (results[1].status === 'fulfilled') state.readiness = results[1].value;
-        if (results[2].status === 'fulfilled') state.sessions = results[2].value?.items ?? [];
+        updateSessions(results[2]);
         if (needDevices && results[3]?.status === 'fulfilled') {
             state.devices = results[3].value?.items ?? [];
             state.lastFetched.devices = Date.now();
@@ -171,7 +179,7 @@ async function refreshAll(options = {}) {
         state.workspaces = ws.value ?? [];
         state.lastFetched.workspaces = Date.now();
     }
-    if (sess.status === 'fulfilled') state.sessions = sess.value?.items ?? [];
+    updateSessions(sess);
     if (devs.status === 'fulfilled') {
         state.devices = devs.value?.items ?? [];
         state.lastFetched.devices = Date.now();
@@ -182,6 +190,13 @@ async function refreshAll(options = {}) {
 }
 
 function bindGlobalEvents() {
+    for (const button of document.querySelectorAll('[data-setting]')) {
+        button.addEventListener('click', () => {
+            const card = $('setting-' + button.dataset.setting);
+            card.focus({ preventScroll: true });
+            card.scrollIntoView({ block: 'start' });
+        });
+    }
     for (const btn of document.querySelectorAll('.nav-item[data-page]')) {
         btn.addEventListener('click', () => switchPage(btn.dataset.page));
     }
@@ -209,6 +224,10 @@ function bindGlobalEvents() {
         btn.addEventListener('click', () => void switchThemeInstant(btn.dataset.themeChoice));
     }
 
+    $('host-action').addEventListener('click', () => {
+        if (state.snapshot?.phase === 'running') switchPage('workspaces');
+        else $('service-toggle-btn').click();
+    });
     $('service-toggle-btn').addEventListener('click', async () => {
         const running = state.snapshot?.phase === 'running';
         try {
@@ -231,6 +250,15 @@ function bindGlobalEvents() {
 
     document.addEventListener('click', async event => {
         const target = event.target.closest('button');
+        if (target?.dataset.sessionId) {
+            try {
+                await api['copy-text'](target.dataset.sessionId);
+                showToast('已复制会话 ID');
+            } catch (error) {
+                showToast(error.message || '复制失败', true);
+            }
+            return;
+        }
         if (!target) {
             const wsHeaderToggle = event.target.closest('[data-toggle-ws]');
             if (wsHeaderToggle?.dataset.toggleWs) {

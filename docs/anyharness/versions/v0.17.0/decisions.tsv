@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 2026-12-12T03:10:52.1000512Z	设计	采用任务优先方案并保留目录检索	手机旧版将待审批挤出首屏，目录优先会增加查找步骤	D:/Tools/AnyHarnessAcceptance/ui-refresh/before-pair.png	独立只读评审推荐任务优先
 2026-12-12T03:13:43.7555335Z	摘要	就绪检查与目录共用会话摘要，待处理优先于运行中	旧版漏掉第 51 个窗口，手机把同时思考的待处理窗口列为运行中	desktop/src/workspace-consistency.test.cjs	桌面和 Android 回归测试先失败，修改后通过
+2026-12-12T03:18:32.6929198Z	桌面	使用可见 Electron 拍摄四页，隐藏模式只做交互检查	隐藏窗口连续截图超时，清理时 Windows 文件锁也曾使整次检查失败	scripts/verify-anyharness.ts	重新运行退出 0，临时目录已删除

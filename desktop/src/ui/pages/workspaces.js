@@ -10,7 +10,7 @@ import {
     agentShortLabel,
     originLabel
 } from '../store.js';
-import { sessionDisplayStatus } from '../logic.js';
+import { sessionDisplayStatus, filterWindows } from '../logic.js';
 
 const BUILTIN_FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
 const FILTER_STORAGE_KEY = 'anyharness.desktop.selectedFlavors.v1';
@@ -104,6 +104,7 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
                     active: sess.active,
                     thinking: sess.thinking,
                     pendingRequestsCount: sess.pendingCount,
+                    pendingRequestKinds: sess.pendingRequestKinds,
                     metadata: { lifecycleState: sess.lifecycleState }
                 });
                 const dotCls = status.tone === 'warn' ? 'error' : status.tone === 'ok' ? 'ok' : '';
@@ -111,18 +112,18 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
                     ? `<span class="origin-tag" style="color:var(--sage);border-color:var(--sage);" title="与桌面应用双向实时同步">桌面实时同步</span>`
                     : (sess.active ? `<span class="origin-tag" title="后台无头 CLI 运行">后台运行</span>` : '');
                 return `
-                    <div class="session-item" data-session-id="${escapeHtml(sess.id)}" title="点击复制会话 ID：${escapeHtml(sess.id)}">
+                    <button type="button" class="session-item" data-session-id="${escapeHtml(sess.id)}" title="点击复制会话 ID：${escapeHtml(sess.id)}">
                         <span class="status-dot ${dotCls}" style="margin-top:5px"></span>
-                        <div class="session-item-main">
-                            <div class="session-item-title">${escapeHtml(sess.title)}</div>
-                            <div class="session-item-meta">
+                        <span class="session-item-main">
+                            <span class="session-item-title">${escapeHtml(sess.title)}</span>
+                            <span class="session-item-meta">
                                 <span class="origin-tag">${escapeHtml(originLabel(sess.origin))}</span>
                                 ${syncBadge}
                                 <span>${escapeHtml(status.label)}</span>
                                 <span>${escapeHtml(formatRelativeTime(sess.updatedAt))}</span>
-                            </div>
-                        </div>
-                    </div>
+                            </span>
+                        </span>
+                    </button>
                 `;
             }).join('')}
             ${toggleHtml}
@@ -159,30 +160,38 @@ export function renderWorkspacesPage() {
     const container = $('workspace-tree');
     const scratchDir = state.snapshot?.scratchDir || '';
 
-    const sessionsByWsKey = new Map();
-    const scratchSessions = [];
-    for (const sess of state.sessions) {
-        const flavor = String(sess.flavor || '').toLowerCase();
-        if (hasFilter && !selectedFlavors.has(flavor)) continue;
-        const owner = resolveOwnerWorkspace(visible, sess);
-        if (!owner) {
-            scratchSessions.push(sess);
-        } else {
-            if (!sessionsByWsKey.has(owner.key)) sessionsByWsKey.set(owner.key, []);
-            sessionsByWsKey.get(owner.key).push(sess);
-        }
+    const query = $('ws-search').value.trim().toLowerCase();
+    const phase = state.windowPhase ?? 'all';
+    const matches = ws => ws && [ws.name, ws.path].some(value => value?.toLowerCase().includes(query));
+    const candidates = [];
+    const owners = new Map();
+    for (const session of state.sessions) {
+        if (hasFilter && !selectedFlavors.has(session.flavor?.toLowerCase())) continue;
+        const owner = resolveOwnerWorkspace(visible, session);
+        if (query && !matches(owner) && ![session.title, session.path, owner ? '' : '自由对话'].some(value => value?.toLowerCase().includes(query))) continue;
+        candidates.push(session);
+        owners.set(session.id, owner);
     }
-
-    const filteredVisible = hasFilter
-        ? visible.filter(ws => {
-            const matchedSessions = sessionsByWsKey.get(ws.key) ?? [];
-            const wsSources = (ws.sources ?? []).map(s => String(s).toLowerCase());
-            return matchedSessions.length > 0 || wsSources.some(src => selectedFlavors.has(src));
-        })
-        : visible;
+    const { counts, rows } = filterWindows(candidates, phase);
+    const online = state.sessionStatus === 'ready';
+    const notice = $('ws-notice');
+    notice.classList.toggle('hidden', online);
+    notice.textContent = state.sessionStatus === 'error' ? '读取窗口失败，正在等待下次刷新。'
+        : state.sessionStatus === 'offline' ? '服务已停止，仅显示本机目录。' : '正在同步窗口…';
+    setHtmlIfChanged($('ws-status'), Object.entries({ all: '全部窗口', pending: '待处理', running: '运行中' })
+        .map(([key, label]) => `<button type="button" data-phase="${key}" aria-pressed="${phase === key}">${label} <b>${online ? counts[key] : '—'}</b></button>`).join(''));
+    const sessionsByWsKey = new Map();
+    for (const session of rows) {
+        const key = owners.get(session.id)?.key;
+        if (!sessionsByWsKey.has(key)) sessionsByWsKey.set(key, []);
+        sessionsByWsKey.get(key).push(session);
+    }
+    const scratchSessions = sessionsByWsKey.get(undefined) ?? [];
+    const filteredVisible = visible.filter(ws => sessionsByWsKey.has(ws.key) ||
+        (phase === 'all' && matches(ws) && (!hasFilter || ws.sources?.some(src => selectedFlavors.has(src.toLowerCase())))));
 
     if (!filteredVisible.length && !scratchSessions.length) {
-        const msg = hasFilter
+        const msg = query || phase !== 'all' ? '没有匹配的窗口，请调整状态、Agent 或搜索词。' : hasFilter
             ? '当前筛选的 Agent 暂无匹配的工作目录或窗口，可点击「全部 Agent」恢复查看。'
             : '暂未发现对手机开放的工作目录；可点击右上角「重新扫描」或「添加目录」。';
         setHtmlIfChanged(container, `<div class="empty-block">${escapeHtml(msg)}</div>`);
@@ -190,15 +199,16 @@ export function renderWorkspacesPage() {
         const expandedWorkspaces = state.expandedWorkspaces || (state.expandedWorkspaces = new Set());
         const cards = filteredVisible.map(ws => {
             const matchedSessions = sessionsByWsKey.get(ws.key) ?? [];
-            const runningCount = matchedSessions.filter(s => s.active && s.thinking).length;
+            const runningCount = matchedSessions.filter(s => s.active && s.thinking && !s.pendingCount).length;
             const isWsExpanded = expandedWorkspaces.has(ws.key);
+            const pendingCount = matchedSessions.filter(s => s.pendingCount > 0).length;
             const sourcePills = (ws.sources ?? []).map(src =>
                 `<span class="pill pill-muted">${escapeHtml(agentShortLabel(src))}</span>`
             ).join('') + (ws.manual ? '<span class="pill pill-terra">手动补充</span>' : '');
             const branchPill = ws.gitBranch
                 ? `<span class="pill pill-sage">${escapeHtml(ws.gitBranch)}</span>`
                 : '';
-            const countPill = runningCount > 0
+            const countPill = !online ? '' : runningCount > 0
                 ? `<span class="pill pill-sage">${runningCount} 运行中 · 共 ${matchedSessions.length} 窗口</span>`
                 : `<span class="pill pill-muted">${matchedSessions.length} 窗口</span>`;
 
@@ -220,12 +230,13 @@ export function renderWorkspacesPage() {
                                 <span class="ws-name">${escapeHtml(ws.name)}</span>
                                 ${branchPill}
                                 ${countPill}
+                                ${pendingCount ? `<span class="pill pill-warn">${pendingCount} 待处理</span>` : ''}
                                 ${sourcePills}
                             </div>
                             <div class="ws-path">${escapeHtml(ws.path)}</div>
                         </div>
                         <div class="ws-controls">
-                            <button type="button" class="btn btn-secondary btn-xs" data-toggle-ws="${escapeHtml(ws.key)}">${isWsExpanded ? '收起窗口 ▴' : '展开窗口 ▾'}</button>
+                            <button type="button" class="btn btn-secondary btn-xs" aria-expanded="${isWsExpanded}" data-toggle-ws="${escapeHtml(ws.key)}">${isWsExpanded ? '收起窗口 ▴' : '展开窗口 ▾'}</button>
                             <label class="switch-label">
                                 <span>对手机开放</span>
                                 <button type="button" class="switch" role="switch" aria-checked="true" data-ws-toggle="${escapeHtml(ws.path)}" data-next-visible="false"><span class="switch-thumb"></span></button>
@@ -277,6 +288,13 @@ export function renderWorkspacesPage() {
 }
 
 export function bindWorkspacesEvents({ switchPage, refreshWorkspacesAndSessions }) {
+    $('ws-search').addEventListener('input', renderWorkspacesPage);
+    $('ws-status').addEventListener('click', event => {
+        const button = event.target.closest('[data-phase]');
+        if (!button) return;
+        state.windowPhase = button.dataset.phase;
+        renderWorkspacesPage();
+    });
     $('ws-agent-filter')?.addEventListener('click', event => {
         const btn = event.target?.closest?.('[data-flavor-chip]');
         if (!btn) return;

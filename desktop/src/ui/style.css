@@ -1,27 +1,25 @@
-/* AnyHarness v0.5.0 — Claude Editorial Desktop Design System */
-
 :root,
 html[data-theme="light"] {
-    --bg: #F5EFE6;
-    --sidebar: #EDE5D8;
-    --card: #FBF8F3;
-    --card-alt: #EFE8DC;
-    --border: #DDD3C4;
-    --border-strong: #CBBFA9;
-    --ink: #1F2E28;
-    --muted: #6E6A61;
-    --faint: #8D877C;
-    --terracotta: #B85C3D;
-    --terracotta-bg: #F4E4DC;
+    --bg: #F8F8F5;
+    --sidebar: #EFEFEA;
+    --card: #FFFFFF;
+    --card-alt: #F4F4EF;
+    --border: #E1E2DA;
+    --border-strong: #CDD0C6;
+    --ink: #202C29;
+    --muted: #5E6964;
+    --faint: #67726D;
+    --terracotta: #B34728;
+    --terracotta-bg: #FBEAE2;
     --terracotta-border: #E2BCA9;
-    --sage: #5E7763;
+    --sage: #26735B;
     --sage-bg: #E3ECE4;
     --sage-border: #C1D4C4;
     --warn: #A86A28;
     --warn-bg: #F6ECD9;
     --warn-border: #E2C89D;
-    --primary-bg: #1F2E28;
-    --primary-fg: #F5EFE6;
+    --primary-bg: #202C29;
+    --primary-fg: #F8F8F5;
     --primary-hover: #2C4038;
     --danger: #A63D2F;
     --danger-bg: #F7E4E1;
@@ -31,16 +29,16 @@ html[data-theme="light"] {
 }
 
 html[data-theme="dark"] {
-    --bg: #191816;
-    --sidebar: #141311;
-    --card: #22201D;
-    --card-alt: #2A2723;
-    --border: #34312B;
-    --border-strong: #46423A;
-    --ink: #F2ECE1;
-    --muted: #9C9589;
-    --faint: #787267;
-    --terracotta: #D67A59;
+    --bg: #171B1A;
+    --sidebar: #111514;
+    --card: #202624;
+    --card-alt: #282F2C;
+    --border: #353E3A;
+    --border-strong: #49534E;
+    --ink: #F3F3ED;
+    --muted: #B9C2BA;
+    --faint: #A3ADA6;
+    --terracotta: #F39570;
     --terracotta-bg: #33231D;
     --terracotta-border: #57382D;
     --sage: #86AB8C;
@@ -49,8 +47,8 @@ html[data-theme="dark"] {
     --warn: #D7A055;
     --warn-bg: #30271B;
     --warn-border: #524129;
-    --primary-bg: #D67A59;
-    --primary-fg: #191816;
+    --primary-bg: #F39570;
+    --primary-fg: #171B1A;
     --primary-hover: #E28A6B;
     --danger: #DF7467;
     --danger-bg: #35211F;
@@ -86,8 +84,8 @@ html, body {
     align-items: center;
     justify-content: space-between;
     padding: 0 16px;
-    background: var(--sidebar);
-    border-bottom: 1px solid var(--border);
+    background: #202C29;
+    color: #FAF9F4;
     -webkit-app-region: drag;
 }
 
@@ -105,7 +103,7 @@ html, body {
 }
 
 .titlebar-wordmark {
-    font-family: Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+    font-family: inherit;
     font-weight: 700;
     font-size: 14.5px;
     letter-spacing: -0.01em;
@@ -115,12 +113,11 @@ html, body {
 
 .titlebar-ver {
     font-size: 10.5px;
-    color: var(--faint);
+    color: #D5DCD6;
     letter-spacing: 0.06em;
     padding: 1px 6px;
     border-radius: 999px;
-    background: var(--card-alt);
-    border: 1px solid var(--border);
+    background: #34423E;
 }
 
 .titlebar-status {
@@ -128,9 +125,8 @@ html, body {
     align-items: center;
     gap: 7px;
     font-size: 12px;
-    color: var(--muted);
-    background: var(--card);
-    border: 1px solid var(--border);
+    color: #F7F8F4;
+    background: #34423E;
     border-radius: 999px;
     padding: 3px 11px;
     -webkit-app-region: no-drag;
@@ -144,7 +140,7 @@ html, body {
 /* App Shell */
 .shell {
     display: grid;
-    grid-template-columns: 236px 1fr;
+    grid-template-columns: 226px minmax(0, 1fr);
     height: calc(100vh - 42px);
 }
 
@@ -154,7 +150,7 @@ html, body {
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    padding: 18px 14px 14px;
+    padding: 26px 14px 14px;
     gap: 12px;
 }
 
@@ -173,8 +169,8 @@ html, body {
 }
 
 .brand-name {
-    font-family: Georgia, "Noto Serif SC", "Source Han Serif SC", serif;
-    font-size: 19px;
+    font-family: inherit;
+    font-size: 18px;
     font-weight: 700;
     line-height: 1.15;
     letter-spacing: -0.01em;
@@ -190,7 +186,7 @@ html, body {
 .nav-primary {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 7px;
     flex: 1;
 }
 
@@ -199,7 +195,7 @@ html, body {
     align-items: center;
     gap: 10px;
     width: 100%;
-    padding: 9px 11px;
+    padding: 12px 14px;
     border-radius: 10px;
     border: 1px solid transparent;
     background: transparent;
@@ -217,22 +213,10 @@ html, body {
 }
 
 .nav-item.active {
-    background: var(--card);
-    color: var(--ink);
-    border-color: var(--border);
+    background: var(--primary-bg);
+    color: var(--primary-fg);
     box-shadow: var(--shadow-sm);
     font-weight: 600;
-}
-
-.nav-index {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 10.5px;
-    color: var(--faint);
-    width: 18px;
-}
-
-.nav-item.active .nav-index {
-    color: var(--terracotta);
 }
 
 .nav-label { flex: 1; }
@@ -343,7 +327,7 @@ html, body {
 .canvas {
     position: relative;
     overflow-y: auto;
-    padding: 28px 34px 44px;
+    padding: 28px clamp(20px, 3vw, 50px) 50px;
     background: var(--bg);
 }
 
@@ -399,9 +383,9 @@ html, body {
     margin-bottom: 2px;
 }
 
-.serif-title {
-    font-family: Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
-    font-size: 28px;
+.page-title {
+    font-family: inherit;
+    font-size: 26px;
     font-weight: 700;
     letter-spacing: -0.015em;
     line-height: 1.2;
@@ -529,11 +513,11 @@ html, body {
 .metrics-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
-    margin-bottom: 18px;
+    border-top: 1px solid var(--border);
+    padding: 18px 0;
 }
 
-.metric-card, .card {
+.host-panel, .card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 16px;
@@ -541,7 +525,8 @@ html, body {
 }
 
 .metric-card {
-    padding: 15px 17px;
+    padding: 0 22px;
+    overflow-wrap: anywhere;
 }
 
 .metric-top {
@@ -552,15 +537,15 @@ html, body {
 }
 
 .metric-kicker {
-    font-size: 10.5px;
-    font-weight: 600;
-    letter-spacing: 0.1em;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.03em;
     color: var(--faint);
 }
 
 .metric-val {
-    font-family: Georgia, "Noto Serif SC", serif;
-    font-size: 19px;
+    font-family: inherit;
+    font-size: 18px;
     font-weight: 700;
     line-height: 1.25;
 }
@@ -588,7 +573,7 @@ html, body {
 }
 
 .card-title {
-    font-family: Georgia, "Noto Serif SC", serif;
+    font-family: inherit;
     font-size: 17px;
     font-weight: 700;
 }
@@ -602,7 +587,7 @@ html, body {
 /* Connect Page Grid */
 .connect-grid {
     display: grid;
-    grid-template-columns: 1.25fr 1fr;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
     gap: 16px;
 }
 
@@ -617,7 +602,7 @@ html, body {
     height: 176px;
     flex-shrink: 0;
     border-radius: 14px;
-    background: #FBF8F3;
+    background: var(--card-alt);
     border: 1px solid var(--border-strong);
     display: flex;
     align-items: center;
@@ -634,7 +619,7 @@ html, body {
 
 .qr-placeholder {
     font-size: 12px;
-    color: #6E6A61;
+    color: var(--muted);
     text-align: center;
     padding: 12px;
 }
@@ -743,7 +728,7 @@ html, body {
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    background: #FBF8F3;
+    background: #FFFFFF;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
     transition: transform 160ms ease;
 }
@@ -769,7 +754,7 @@ html, body {
 
 .ws-head {
     display: flex;
-    align-items: center;
+    flex-direction: column;
     justify-content: space-between;
     gap: 12px;
 }
@@ -782,7 +767,7 @@ html, body {
 }
 
 .ws-name {
-    font-family: Georgia, "Noto Serif SC", serif;
+    font-family: inherit;
     font-size: 16.5px;
     font-weight: 700;
 }
@@ -797,8 +782,9 @@ html, body {
 
 .ws-controls {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     flex-shrink: 0;
 }
 
@@ -839,6 +825,11 @@ html, body {
 }
 
 .session-item {
+    width: 100%;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
     display: flex;
     align-items: flex-start;
     gap: 8px;
@@ -853,6 +844,7 @@ html, body {
 .session-item-main { flex: 1; min-width: 0; }
 
 .session-item-title {
+    display: block;
     font-size: 12.5px;
     font-weight: 600;
     white-space: nowrap;
@@ -861,6 +853,7 @@ html, body {
 }
 
 .session-item-meta {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1013,7 +1006,7 @@ html, body {
 .agent-monogram.codex { background: var(--sage-bg); border-color: var(--sage-border); color: var(--sage); }
 
 .agent-name {
-    font-family: Georgia, "Noto Serif SC", serif;
+    font-family: inherit;
     font-size: 16px;
     font-weight: 700;
     line-height: 1.2;
@@ -1334,4 +1327,68 @@ html, body {
 .status-dot.muted {
     background: var(--muted, #9a948a);
     opacity: 0.65;
+}
+
+:focus-visible { outline: 2px solid var(--terracotta); outline-offset: 3px; }
+.brand-star { width: 30px; height: 30px; }
+.host-panel { margin-bottom: 20px; overflow: hidden; }
+.host-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(105deg, var(--card), var(--sage-bg));
+    padding: 24px 28px;
+}
+.host-summary h2 { font-size: 22px; letter-spacing: -.02em; }
+.host-summary p { color: var(--muted); margin: 5px 0 18px; }
+.host-art { width: 30%; max-width: 240px; color: var(--sage); margin-right: 3%; }
+#host-action { background: var(--terracotta); color: var(--card); padding-inline: 22px; }
+#host-action:hover { filter: brightness(1.08); }
+.metric-card + .metric-card { border-left: 1px solid var(--border); }
+.metric-sub, .ws-path, .ws-name, .device-name, .pref-sub { overflow-wrap: anywhere; }
+.metric-sub button { flex-shrink: 0; }
+.settings-nav, .workspace-toolbar, .window-tabs, .filter-chip-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.settings-nav {
+    position: sticky;
+    top: -28px;
+    padding: 12px 0;
+    background: var(--bg);
+    margin-bottom: 6px;
+    z-index: 3;
+}
+.setting-card { scroll-margin-top: 76px; }
+.workspace-toolbar { justify-content: space-between; }
+.window-tabs { background: var(--card-alt); border-radius: 11px; }
+.window-tabs { border: 1px solid var(--border); padding: 4px; gap: 2px; }
+.window-tabs button, .settings-nav button {
+    padding: 8px 13px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-weight: 600;
+    border: 0;
+    border-radius: 8px;
+    cursor: pointer;
+}
+.window-tabs b { margin-left: 5px; font-variant-numeric: tabular-nums; }
+.window-tabs button[aria-pressed="true"], .settings-nav button:hover, .settings-nav button:focus {
+    background: var(--card);
+    box-shadow: var(--shadow-sm);
+    color: var(--terracotta);
+}
+#ws-search { width: clamp(200px, 28%, 320px); }
+.filter-chip-row { margin: 14px 0 20px; }
+.filter-chip-row button { border-radius: 18px; padding: 6px 14px; }
+.session-item:hover { border-color: var(--terracotta); }
+.ws-controls .switch-label { margin-right: auto; }
+@media (max-width: 1120px) {
+    .connect-grid { grid-template-columns: minmax(0, 1fr); }
+    .agent-primary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .metric-card { padding-inline: 14px; }
+    .metric-val { font-size: 16px; }
 }

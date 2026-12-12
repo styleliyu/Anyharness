@@ -54,31 +54,33 @@ export function renderConnectPage(refreshPairing) {
     const ready = state.readiness;
     if (!snap) return;
 
-    const hubOk = Boolean(ready?.hub);
-    const runnerOk = Boolean(ready?.runner);
+    const running = snap.phase === 'running';
+    const starting = snap.phase === 'starting' || snap.reloadingRunner;
+    const hubOk = running && Boolean(ready?.hub);
+    const runnerOk = running && Boolean(ready?.runner);
     const hostReady = hubOk && runnerOk;
     $('metric-hub-dot').className = `status-dot ${hostReady ? 'ok' : hubOk || snap.phase === 'starting' ? 'warn' : 'error'}`;
     $('metric-hub-val').textContent = hostReady
-        ? '单进程宿主在线'
+        ? '服务在线'
         : hubOk
             ? '服务就绪中'
             : snap.phase === 'starting'
                 ? '启动中'
                 : '已停止';
     $('metric-hub-sub').textContent = hostReady
-        ? `PID ${snap.hostPid ?? snap.hubPid ?? '—'} · 原生存储优先模式`
+        ? `PID ${snap.hostPid ?? snap.hubPid ?? '—'} · 本机宿主`
         : hubOk
             ? '正在注册本机工作区与 Agent 能力…'
-            : (snap.error || '点击左下角「启动服务」上线');
+            : (snap.error || '尚未连接手机');
 
     const visibleWsCount = state.workspaces.filter(w => w.visible).length;
     const openDirCount = visibleWsCount || snap.config?.workspaceRoots?.length || 0;
-    const sessionCount = state.sessions.length;
+    const sessionCount = state.sessionStatus === 'ready' ? state.sessions.length : '—';
     $('metric-runner-dot').className = `status-dot ${runnerOk ? 'ok' : snap.reloadingRunner ? 'warn' : 'error'}`;
-    $('metric-runner-val').textContent = `${openDirCount} 目录 · ${sessionCount} 窗口`;
+    $('metric-runner-val').textContent = state.sessionStatus === 'ready' ? `${openDirCount} 目录 · ${sessionCount} 窗口` : `${openDirCount} 个开放目录`;
     $('metric-runner-sub').textContent = snap.reloadingRunner
         ? '正在热更新开放目录（零重启、手机端不断连）…'
-        : runnerOk ? '已聚合本机 CLI/GUI 与手机窗口' : '等待后台服务就绪';
+        : runnerOk ? '已同步本机与手机窗口' : '等待后台服务就绪';
 
     const net = snap.networkHealth;
     const hasPublic = Boolean(snap.publicUrl);
@@ -109,12 +111,28 @@ export function renderConnectPage(refreshPairing) {
     if (hasPublic) channelBits.push(snap.publicUrl.replace(/^https:\/\//, ''));
     $('metric-remote-sub').textContent = channelBits.length
         ? channelBits.join(' · ')
-        : '可在设置中切换公网通道或局域网直连';
+        : '尚无可用地址';
 
     const activeDevices = getActiveDevices(state.devices);
     const mode = pairingMode(state.devices, state.showPairingQr);
     const isPairedCollapsed = mode === 'paired';
 
+    const onlineCount = activeDevices.filter(device => device.online).length;
+    const pending = state.sessions.filter(session => session.pendingCount > 0).length;
+    $('host-title').textContent = starting ? '正在准备工作台'
+        : !running ? '启动服务，连接手机'
+        : !hostReady ? '正在连接本机工作区'
+        : onlineCount ? `${onlineCount} 台手机在线`
+        : activeDevices.length ? '等待手机连接' : '工作台已就绪';
+    $('host-detail').textContent = !running ? '服务运行后，手机就能访问你开放的目录。'
+        : pending ? `${pending} 个窗口等待处理，请在手机上查看。`
+        : activeDevices.length ? '在工作目录中管理手机可访问的项目。' : '打开手机端 AnyHarness，扫码配对这台电脑。';
+    $('host-action').disabled = Boolean(starting);
+    $('host-action').textContent = running ? '查看工作目录' : '启动服务';
+    $('pair-title').textContent = isPairedCollapsed ? '手机访问地址' : '连接 Android 手机';
+    $('pair-desc').textContent = isPairedCollapsed ? '新增设备时再生成一次性二维码。' : '用手机端 AnyHarness 扫描下方二维码。';
+    $('qr-frame').classList.toggle('hidden', isPairedCollapsed);
+    $('qr-note').classList.toggle('hidden', isPairedCollapsed || !state.pairing);
     const qrImg = $('qr-img');
     const qrPlaceholder = $('qr-placeholder');
     const displayEndpoint = hasPublic && hasLan
@@ -127,8 +145,8 @@ export function renderConnectPage(refreshPairing) {
 
     if (isPairedCollapsed) {
         qrImg.classList.add('hidden');
-        qrPlaceholder.classList.remove('hidden');
-        setTextIfChanged(qrPlaceholder, `已配对 ${activeDevices.length} 台手机（二维码已自动停用）\n点击下方「添加新手机」可展开新配对码`);
+        qrImg.removeAttribute('src');
+        delete qrImg.dataset.lastSrc;
     } else if (state.pairing?.qrDataUrl) {
         if (qrImg.dataset.lastSrc !== state.pairing.qrDataUrl) {
             qrImg.src = state.pairing.qrDataUrl;

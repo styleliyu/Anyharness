@@ -10,7 +10,7 @@
 <body>
     <div class="titlebar-drag">
         <div class="titlebar-brand">
-            <span class="titlebar-ver" id="app-version">v—</span>
+            <span>AnyHarness</span><span class="titlebar-ver" id="app-version">v—</span>
         </div>
         <div class="titlebar-status" id="titlebar-status">
             <span class="status-dot" id="title-dot"></span>
@@ -26,25 +26,22 @@
                     <svg class="brand-star" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/></svg>
                     <div>
                         <div class="brand-name">AnyHarness<span class="dot">.</span></div>
-                        <div class="brand-sub">WINDOWS 电脑底座</div>
+                        <div class="brand-sub">本机工作台</div>
                     </div>
                 </div>
             </div>
 
             <nav class="nav-primary" aria-label="主导航">
-                <button type="button" class="nav-item active" data-page="connect">
-                    <span class="nav-index">01</span>
+                <button type="button" class="nav-item active" data-page="connect" aria-current="page">
                     <svg class="ico" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/><path d="M3.5 8.5a9 9 0 0 0 0 7"/><path d="M20.5 8.5a9 9 0 0 1 0 7"/></svg>
                     <span class="nav-label">连接与设备</span>
                 </button>
                 <button type="button" class="nav-item" data-page="workspaces">
-                    <span class="nav-index">02</span>
                     <svg class="ico" viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4.2l2 2.2H18.5a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V6.5z"/></svg>
                     <span class="nav-label" style="white-space:nowrap">工作目录</span>
                     <span class="nav-badge" id="nav-ws-count">0</span>
                 </button>
                 <button type="button" class="nav-item" data-page="agents">
-                    <span class="nav-index">03</span>
                     <svg class="ico" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 10l2.5 2-2.5 2"/><path d="M12.5 14h4"/></svg>
                     <span class="nav-label">Agent 环境</span>
                     <span class="nav-dot-indicator" id="nav-diag-dot"></span>
@@ -53,7 +50,6 @@
 
             <div class="sidebar-footer">
                 <button type="button" class="nav-item nav-settings" data-page="settings">
-                    <span class="nav-index">04</span>
                     <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
                     <span class="nav-label">设置</span>
                 </button>
@@ -81,14 +77,32 @@
             <section class="page active" id="page-connect">
                 <header class="page-head">
                     <div>
-                        <h1 class="serif-title">连接与手机设备<span class="dot">.</span></h1>
+                        <h1 class="page-title">连接与设备</h1>
                     </div>
                     <div class="head-actions">
                         <button type="button" class="btn btn-secondary" id="connect-refresh-btn">刷新状态</button>
                     </div>
                 </header>
 
-                <div class="metrics-grid">
+                <section class="host-panel" aria-labelledby="host-title">
+                    <div class="host-summary">
+                        <div>
+                            <h2 id="host-title">正在读取本机状态</h2>
+                            <p id="host-detail" role="status"></p>
+                            <button type="button" class="btn btn-primary" id="host-action" disabled>启动服务</button>
+                        </div>
+                        <svg class="host-art" viewBox="0 0 240 112" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="125" cy="55" r="50" fill="currentColor" fill-opacity=".07" stroke="none"/>
+                            <rect x="8" y="18" width="119" height="73" rx="7" fill="var(--card)"/>
+                            <path d="M8 76h119M65 91v10m-17 0h36"/>
+                            <path d="m42 38 10 9-10 9m17 0h23" stroke="var(--terracotta)" stroke-width="3"/>
+                            <path d="M139 54h41" stroke-dasharray="3 6"/>
+                            <rect x="190" y="19" width="40" height="76" rx="8" fill="var(--card)"/>
+                            <path d="M204 27h12m-10 60h8"/>
+                            <circle cx="210" cy="55" r="8" fill="var(--terracotta-bg)" stroke="var(--terracotta)"/>
+                        </svg>
+                    </div>
+                    <div class="metrics-grid">
                     <article class="metric-card">
                         <div class="metric-top">
                             <span class="metric-kicker">后台服务</span>
@@ -99,7 +113,7 @@
                     </article>
                     <article class="metric-card">
                         <div class="metric-top">
-                            <span class="metric-kicker">目录与窗口总览</span>
+                            <span class="metric-kicker">工作目录</span>
                             <span class="status-dot" id="metric-runner-dot"></span>
                         </div>
                         <div class="metric-val" id="metric-runner-val">0 目录 · 0 窗口</div>
@@ -107,26 +121,28 @@
                     </article>
                     <article class="metric-card">
                         <div class="metric-top">
-                            <span class="metric-kicker">双通道网络与延迟</span>
+                            <span class="metric-kicker">手机访问网络</span>
                             <span class="status-dot" id="metric-remote-dot"></span>
                         </div>
                         <div class="metric-val" id="metric-remote-val">检测中</div>
                         <div class="metric-sub">
                             <span id="metric-remote-sub">同 Wi-Fi 局域网直连 + 公网中继</span>
-                            <button type="button" class="link-inline" id="goto-remote-settings">配置 ↗</button>
+                            <button type="button" class="link-inline" id="goto-remote-settings">网络设置</button>
                         </div>
                     </article>
                 </div>
+
+                </section>
 
                 <div class="connect-grid">
                     <article class="card pairing-card">
                         <div class="card-head">
                             <div>
-                                <h2 class="card-title">Android 扫码配对</h2>
+                                <h2 class="card-title" id="pair-title">连接 Android 手机</h2>
                             </div>
                             <span class="pill pill-muted" id="qr-countdown">等待入口就绪</span>
                         </div>
-                        <p class="card-desc">打开手机端 AnyHarness 扫码绑定本机工作台。</p>
+                        <p class="card-desc" id="pair-desc">用手机端 AnyHarness 扫描下方二维码。</p>
                         <div class="qr-stage">
                             <div class="qr-frame" id="qr-frame">
                                 <img id="qr-img" alt="配对二维码" class="hidden">
@@ -139,7 +155,7 @@
                                     <button type="button" class="btn btn-primary" id="qr-refresh-btn">刷新二维码</button>
                                     <button type="button" class="btn btn-secondary" id="copy-url-btn">复制地址</button>
                                 </div>
-                                <div class="tiny-note">一次性配对码 110 秒后自动刷新。</div>
+                                <div class="tiny-note" id="qr-note">一次性配对码 110 秒后自动刷新。</div>
                             </div>
                         </div>
                     </article>
@@ -147,7 +163,7 @@
                     <article class="card devices-card">
                         <div class="card-head">
                             <div>
-                                <h2 class="card-title">已授权手机设备</h2>
+                                <h2 class="card-title">已授权设备</h2>
                             </div>
                             <button type="button" class="btn btn-ghost-danger hidden" id="revoke-all-btn">全部撤销</button>
                         </div>
@@ -162,7 +178,7 @@
             <section class="page" id="page-workspaces">
                 <header class="page-head">
                     <div>
-                        <h1 class="serif-title">工作目录<span class="dot">.</span></h1>
+                        <h1 class="page-title">工作目录</h1>
                     </div>
                     <div class="head-actions">
                         <button type="button" class="btn btn-secondary" id="ws-rescan-btn">重新扫描</button>
@@ -170,9 +186,12 @@
                     </div>
                 </header>
 
-                <p class="page-lead">点击目录可展开或收起窗口列表，右侧开关控制是否对手机开放。</p>
-
-                <div class="filter-chip-row" id="ws-agent-filter" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px;"></div>
+                <div class="workspace-toolbar">
+                    <div class="window-tabs" role="group" aria-label="窗口状态" id="ws-status"></div>
+                    <input type="search" class="text-input" id="ws-search" aria-label="搜索目录或窗口" placeholder="搜索目录、路径或窗口" autocomplete="off">
+                </div>
+                <div class="filter-chip-row" id="ws-agent-filter" role="group" aria-label="筛选 Agent"></div>
+                <p id="ws-notice" class="page-lead hidden" role="status"></p>
 
                 <div class="workspace-tree" id="workspace-tree">
                     <div class="empty-block">正在聚合本机工作目录与会话…</div>
@@ -188,7 +207,7 @@
             <section class="page" id="page-agents">
                 <header class="page-head">
                     <div>
-                        <h1 class="serif-title">Agent 环境<span class="dot">.</span></h1>
+                        <h1 class="page-title">Agent 环境</h1>
                     </div>
                     <div class="head-actions">
                         <button type="button" class="btn btn-secondary" id="agents-redetect-btn">重新探测</button>
@@ -224,13 +243,20 @@
             <section class="page" id="page-settings">
                 <header class="page-head">
                     <div>
-                        <h1 class="serif-title">设置<span class="dot">.</span></h1>
+                        <h1 class="page-title">设置</h1>
                     </div>
                 </header>
 
+                <nav class="settings-nav" aria-label="设置分类">
+                    <button type="button" data-setting="network">网络连接</button>
+                    <button type="button" data-setting="startup">启动策略</button>
+                    <button type="button" data-setting="appearance">外观</button>
+                    <button type="button" data-setting="hidden">隐藏目录</button>
+                    <button type="button" data-setting="diagnostics">诊断与更新</button>
+                </nav>
                 <div class="settings-stack">
                     <!-- 1. Network Ingress -->
-                    <article class="card setting-card">
+                    <article class="card setting-card" tabindex="-1" id="setting-network">
                         <div class="card-head">
                             <div>
                                 <h2 class="card-title">网络连接</h2>
@@ -310,7 +336,7 @@
                     </article>
 
                     <!-- 2. Connection & Startup Toggles -->
-                    <article class="card setting-card">
+                    <article class="card setting-card" tabindex="-1" id="setting-startup">
                         <h2 class="card-title">连接策略与系统自启</h2>
                         <div class="pref-list">
                             <div class="pref-row">
@@ -359,7 +385,7 @@
                     </article>
 
                     <!-- 3. Appearance -->
-                    <article class="card setting-card">
+                    <article class="card setting-card" tabindex="-1" id="setting-appearance">
                         <h2 class="card-title">桌面外观主题</h2>
                         <div class="pref-row no-border">
                             <div>
@@ -374,7 +400,7 @@
                     </article>
 
                     <!-- 4. Hidden Workspaces Recovery -->
-                    <article class="card setting-card">
+                    <article class="card setting-card" tabindex="-1" id="setting-hidden">
                         <h2 class="card-title">已隐藏的工作目录</h2>
                         <p class="card-desc">以下目录已从手机端隐藏，自动扫描不会重新将其开放；可随时一键恢复。</p>
                         <div class="hidden-list" id="settings-hidden-list">
@@ -383,7 +409,7 @@
                     </article>
 
                     <!-- 5. Logs, OTA Update & Local Maintenance -->
-                    <article class="card setting-card">
+                    <article class="card setting-card" tabindex="-1" id="setting-diagnostics">
                         <h2 class="card-title">诊断、日志与手机安装包</h2>
                         <div id="ota-update-box" style="margin-bottom: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; display: flex; gap: 14px; align-items: center;">
                             <div id="ota-qr-wrap" class="hidden" style="flex-shrink: 0;">
