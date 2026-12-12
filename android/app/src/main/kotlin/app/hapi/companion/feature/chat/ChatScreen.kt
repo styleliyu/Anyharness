@@ -394,7 +394,7 @@ internal fun ChatScreen(
                 },
                 title = {
                     val header = task?.let { state.header.copy(title = it.title, subtitle = taskStatusLabel(it.status)) } ?: state.header
-                    ChatTitle(header, state.flavor, reconnecting, viewModel::retry)
+                    ChatTitle(header, state.flavor, reconnecting, pendingApprovalIndex != null, viewModel::retry)
                 },
                 actions = {
                     if (effectiveHub != null) {
@@ -841,8 +841,7 @@ private fun ChatModePill(label: String, selected: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boolean, retry: () -> Unit) {
-    // Slim P-1 header: brand icon + spacious single-line title + minimal project/status subtitle (#22).
+private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boolean, waiting: Boolean, retry: () -> Unit) {
     Row(
         modifier = Modifier
             .heightIn(min = 44.dp)
@@ -864,11 +863,15 @@ private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boole
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val metaText = when {
+            val status = when {
                 reconnecting -> stringResource(R.string.chat_reconnecting_retry)
-                !header.projectName.isNullOrBlank() -> header.projectName
-                else -> header.subtitle.orEmpty()
+                !header.active -> "休眠"
+                waiting -> "待处理"
+                header.thinking -> "运行中"
+                else -> null
             }
+            val context = header.projectName?.takeIf { it.isNotBlank() } ?: header.subtitle
+            val metaText = listOfNotNull(status, context?.takeIf { it.isNotBlank() }).joinToString(" · ")
             if (metaText.isNotEmpty()) {
                 Text(
                     text = metaText,

@@ -17,7 +17,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -203,7 +204,7 @@ fun HomeScreen(
                 Column {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 0.dp,
                     ) {
                         val navColors = NavigationBarItemDefaults.colors(
@@ -246,24 +247,22 @@ fun HomeScreen(
                             icon = { Icon(Icons.Outlined.Settings, contentDescription = "设置") },
                             label = { Text("设置") },
                         )
+                        if (currentTab != HomeTab.Settings && !inDirectoryDetail) {
+                            Button(
+                                onClick = {
+                                    newWindowRequest = null
+                                    showQuickNewWindow = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier.padding(end = 12.dp),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Text("新窗口")
+                            }
+                        }
                     }
                 }
-            }
-        },
-        floatingActionButton = {
-            // Single FAB only on Workbench or outer Directories list (zero double-FAB inside directory detail).
-            if (unifiedMode && currentTab != HomeTab.Settings && !inDirectoryDetail) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        newWindowRequest = null
-                        showQuickNewWindow = true
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("新窗口") },
-                )
             }
         },
     ) { padding ->

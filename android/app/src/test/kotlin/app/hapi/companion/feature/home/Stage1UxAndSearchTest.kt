@@ -47,10 +47,24 @@ class Stage1UxAndSearchTest {
     )
 
     @Test
+    fun `disconnected requests remain visible but cannot be bulk deleted`() {
+        val lost = session("lost", "Disconnected", active = false, pending = 1).copy(hasConversationContent = false)
+        val history = session("history", "Finished", active = false)
+        assertTrue(isSubstantiveSession(lost))
+        assertTrue(WorkbenchSearchMerger.isRecent(lost))
+        assertFalse(WorkbenchSearchMerger.canBulkDelete(lost))
+        assertFalse(WorkbenchSearchMerger.canBulkDelete(history.copy(pinned = true)))
+        assertTrue(WorkbenchSearchMerger.canBulkDelete(history))
+    }
+
+    @Test
     fun `waiting for input takes precedence over running`() {
         val waiting = session("ask", "Input", thinking = true, pending = 6)
         val running = session("run", "Build", thinking = true)
-        val filter = WorkbenchFilterState(onlyRunning = true)
+        val archived = session("old", "Archived", thinking = true, pending = 1, lifecycleState = "archived")
+        val pending = WorkbenchFilterState(phase = WindowPhase.PENDING)
+        assertEquals(listOf(waiting), WorkbenchSearchMerger.applyFilters(listOf(waiting, running, archived), pending, LastSeenState()))
+        val filter = WorkbenchFilterState(phase = WindowPhase.RUNNING)
         assertEquals(listOf(running), WorkbenchSearchMerger.applyFilters(listOf(waiting, running), filter, LastSeenState()))
     }
 
@@ -66,7 +80,7 @@ class Stage1UxAndSearchTest {
 
         val runningOnly = WorkbenchSearchMerger.applyFilters(
             nonArchived,
-            WorkbenchFilterState(onlyRunning = true),
+            WorkbenchFilterState(phase = WindowPhase.RUNNING),
             LastSeenState(),
             nowMs = 105_000L,
         )
@@ -89,7 +103,7 @@ class Stage1UxAndSearchTest {
         assertEquals(listOf("s1", "s3"), agyAndCodex.map { it.id })
 
         // Status filters combine orthogonally with selectedFlavors without mutating Agent selection
-        val codexRunning = WorkbenchFilterState(selectedFlavors = setOf("codex"), onlyRunning = true)
+        val codexRunning = WorkbenchFilterState(selectedFlavors = setOf("codex"), phase = WindowPhase.RUNNING)
         assertEquals(setOf("codex"), codexRunning.selectedFlavors)
         assertEquals(
             listOf("s1"),

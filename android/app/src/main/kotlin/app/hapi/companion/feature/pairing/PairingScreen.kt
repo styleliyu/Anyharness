@@ -1,6 +1,8 @@
 package app.hapi.companion.feature.pairing
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,9 +63,16 @@ fun PairingScreen(
             }
 
             Text(
+                "AnyHarness",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
                 text = stringResource(R.string.pairing_title),
                 style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
@@ -94,16 +103,18 @@ fun PairingScreen(
 
             Button(
                 onClick = onScanQr,
+                shape = RoundedCornerShape(14.dp),
                 enabled = state !is PairingUiState.Validating,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(54.dp),
             ) {
                 Text(stringResource(R.string.pairing_scan_qr))
             }
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onManualEntry,
+                shape = RoundedCornerShape(14.dp),
                 enabled = state !is PairingUiState.Validating,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(54.dp),
             ) {
                 Text(stringResource(R.string.pairing_manual_entry))
             }

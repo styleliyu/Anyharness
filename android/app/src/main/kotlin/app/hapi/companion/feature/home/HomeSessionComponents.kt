@@ -73,7 +73,7 @@ internal fun AgentFlavorBadge(
             AgentFlavorIcon(flavor = flavor, modifier = Modifier.size(13.dp))
             Text(
                 text = agentDisplayName(flavor),
-                color = tint,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -133,7 +133,7 @@ internal fun PendingApprovalCard(
 ) {
     val request = session.pendingRequests.firstOrNull()
     val dirName = sessionDirectoryName(session)
-    val isInput = request?.kind == "input" || "input" in session.pendingRequestKinds
+    val isInput = request?.kind == "input" || (request == null && "input" in session.pendingRequestKinds)
     var denyNote by remember(session.id, request?.id) { mutableStateOf("") }
     val previewLine = when {
         isInput -> "等待你的回答"
@@ -151,7 +151,7 @@ internal fun PendingApprovalCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     sessionShortTitle(session),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -178,28 +178,27 @@ internal fun PendingApprovalCard(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Text(
-                        previewLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = if (isInput) FontFamily.Default else FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
                     dirName?.let {
                         Text(
                             it,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
                         )
                     }
+                    Text(
+                        previewLine,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = if (isInput) FontFamily.Default else FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (onDenyWithNote != null && onAllow != null) {
@@ -209,7 +208,7 @@ internal fun PendingApprovalCard(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            "可选：补充打回或修改要求…",
+                            "打回时附上说明（可选）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -306,7 +305,7 @@ internal fun SessionWindowRow(
         ),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 11.dp, bottom = 11.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 13.dp, bottom = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -319,58 +318,44 @@ internal fun SessionWindowRow(
                     }
                     Text(
                         text = shortTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (relTime.isNotEmpty()) {
+                        Text(relTime, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 val isLargeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f
-                val compactStatusLabel = if (isLargeFont && status.label.startsWith("休眠")) "休眠" else status.label
+                val compactStatusLabel = if (status.label.startsWith("休眠")) "休眠" else status.label
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (showFlavorBadge) {
-                        AgentFlavorBadge(session.metadata?.flavor)
-                    }
-                    if (!isLargeFont) {
-                        SessionOriginBadge(session.metadata?.sessionOrigin)
-                    }
+                    if (showFlavorBadge) AgentFlavorBadge(session.metadata?.flavor, showLabel = !isLargeFont)
+                    if (!isLargeFont) SessionOriginBadge(session.metadata?.sessionOrigin)
                     Text(
                         text = compactStatusLabel,
-                        color = status.color,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        color = when {
+                            status.priority == 0 -> MaterialTheme.colorScheme.primary
+                            status.priority == 1 -> MaterialTheme.colorScheme.secondary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
-                        softWrap = false,
                     )
-                    val contextTail = buildString {
-                        if (showDirectory && dirName != null) {
-                            append(dirName)
-                            if (branch != null) append(" · $branch")
-                        } else if (branch != null) {
-                            append(branch)
-                        }
-                    }
+                    val contextTail = listOfNotNull(dirName.takeIf { showDirectory }, branch).joinToString(" · ")
                     if (contextTail.isNotEmpty()) {
                         Text(
-                            text = "· $contextTail",
+                            text = contextTail,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.5.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    if (relTime.isNotEmpty()) {
-                        Text(
-                            text = "· $relTime",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.MiddleEllipsis,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }

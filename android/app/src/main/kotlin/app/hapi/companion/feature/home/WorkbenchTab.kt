@@ -3,6 +3,9 @@ package app.hapi.companion.feature.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,13 +66,6 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * Unified Workbench tab (v0.9.0 Stage 1):
- * - Pull-to-Refresh + single-row filter chips (Agent / Running / Pending / Unread / Time) + Mark-all-read
- * - Instant local metadata search merged with 300ms-debounced Hub full-text search excerpts
- * - Pending approvals pinned at top with real command/file preview & `1/N` count
- * - Full Archive / Unarchive / Delete lifecycle with active confirmation + Undo Snackbar + folded Archived section
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorkbenchTab(
@@ -149,8 +145,15 @@ internal fun WorkbenchTab(
     val substantiveSessions = remember(nonArchivedSessions) {
         nonArchivedSessions.filter(::isSubstantiveSession)
     }
-    val filteredSessions = remember(substantiveSessions, filter, readState) {
-        WorkbenchSearchMerger.applyFilters(substantiveSessions, filter, readState)
+    val baseFilter = filter.copy(phase = WindowPhase.ALL)
+    val phaseCandidates = remember(substantiveSessions, baseFilter, readState) {
+        WorkbenchSearchMerger.applyFilters(substantiveSessions, baseFilter, readState)
+    }
+    val counts = remember(phaseCandidates) {
+        WindowPhase.entries.associateWith { phase -> phaseCandidates.count(phase::matches) }
+    }
+    val filteredSessions = remember(phaseCandidates, filter.phase) {
+        phaseCandidates.filter(filter.phase::matches)
     }
     val localQueryMatches = remember(filteredSessions, trimmedQuery) {
         WorkbenchSearchMerger.localMetadataMatches(filteredSessions, trimmedQuery)
@@ -162,12 +165,12 @@ internal fun WorkbenchTab(
 
     val pendingSessions = remember(localQueryMatches) {
         localQueryMatches
-            .filter { it.active && it.pendingRequestsCount > 0 }
+            .filter(WindowPhase.PENDING::matches)
             .sortedBy { it.pendingRequests.firstOrNull()?.since ?: it.updatedAt }
     }
     val activeSessions = remember(localQueryMatches) {
         localQueryMatches
-            .filter { it.active && it.thinking && it.pendingRequestsCount == 0 }
+            .filter(WindowPhase.RUNNING::matches)
             .sortedWith(
                 compareByDescending<SessionSummary> { it.pinned == true || it.globalPinned == true }
                     .thenByDescending { it.updatedAt },
@@ -175,11 +178,14 @@ internal fun WorkbenchTab(
     }
     val recentLocalOrStopped = remember(localQueryMatches) {
         localQueryMatches
-            .filter { (!it.active || !it.thinking) && it.pendingRequestsCount == 0 && (it.active || it.hasConversationContent) }
+            .filter(WorkbenchSearchMerger::isRecent)
             .sortedWith(
                 compareByDescending<SessionSummary> { it.pinned == true || it.globalPinned == true }
                     .thenByDescending { it.updatedAt },
             )
+    }
+    val cleanupTargets = remember(recentLocalOrStopped) {
+        recentLocalOrStopped.filter(WorkbenchSearchMerger::canBulkDelete)
     }
     val unreadSessions = remember(substantiveSessions, readState) {
         substantiveSessions.filter { LastSeenStore.isUnread(it, readState) }
@@ -269,10 +275,16 @@ internal fun WorkbenchTab(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Single-row quick filter chips + Mark all read + Bulk cleanup (FR-1.1 / FR-1.2, #25(2))
+            item(key = "window-status") {
+                WindowPhaseTabs(
+                    selected = filter.phase,
+                    counts = counts.takeIf { trimmedQuery.isEmpty() },
+                    onSelect = { statusFilter = statusFilter.copy(phase = it) },
+                )
+            }
             item(key = "workbench-filter-bar") {
                 val filterScrollState = rememberScrollState()
                 val bgColor = MaterialTheme.colorScheme.background
@@ -294,22 +306,10 @@ internal fun WorkbenchTab(
                                     val next = filter.toggleFlavor(key).selectedFlavors
                                     prefs.setSelectedAgentFlavors(next)
                                 },
-                                label = { Text(label, fontSize = 12.sp) },
+                                label = { Text(if (key == null) "全部 Agent" else label, fontSize = 12.sp) },
                                 colors = chipColors,
                             )
                         }
-                        FilterChip(
-                            selected = filter.onlyRunning,
-                            onClick = { statusFilter = statusFilter.copy(onlyRunning = !statusFilter.onlyRunning) },
-                            label = { Text("运行中", fontSize = 12.sp) },
-                            colors = chipColors,
-                        )
-                        FilterChip(
-                            selected = filter.onlyPending,
-                            onClick = { statusFilter = statusFilter.copy(onlyPending = !statusFilter.onlyPending) },
-                            label = { Text("待审批", fontSize = 12.sp) },
-                            colors = chipColors,
-                        )
                         FilterChip(
                             selected = filter.onlyUnread,
                             onClick = { statusFilter = statusFilter.copy(onlyUnread = !statusFilter.onlyUnread) },
@@ -344,7 +344,7 @@ internal fun WorkbenchTab(
                                 Text("全部标已读", fontSize = 12.sp)
                             }
                         }
-                        if (recentLocalOrStopped.size >= 2) {
+                        if (cleanupTargets.size >= 2) {
                             TextButton(
                                 onClick = { confirmBulkCleanup = true },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -465,30 +465,12 @@ internal fun WorkbenchTab(
                 // Normal Workbench mode
                 if (pendingSessions.isNotEmpty()) {
                     item(key = "header-pending") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(top = 2.dp),
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
-                            ) {
-                                Text(
-                                    "待审批 ${pendingSessions.sumOf { it.pendingRequestsCount }}",
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                )
-                            }
-                            Text(
-                                "可直接允许，或附简短说明打回",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            "待处理 · ${pendingSessions.sumOf { it.pendingRequestsCount }} 项请求",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                     items(pendingSessions, key = { "pending-${it.id}" }) { row ->
                         val request = row.pendingRequests.firstOrNull()
@@ -589,8 +571,8 @@ internal fun WorkbenchTab(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                if (filter.hasActiveFilters) "当前筛选条件下暂无窗口，可调整上方筛选查看全部。"
-                                else "当前暂无会话，点击右下角「＋ 新窗口」或在「工作目录」续接电脑本地会话。",
+                                if (filter.hasActiveFilters) "没有匹配的窗口。试试切换状态或 Agent。"
+                                else "在底部新建窗口，或从工作目录继续电脑上的会话。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(16.dp),
@@ -610,7 +592,7 @@ internal fun WorkbenchTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "近期会话与本地记录 (${recentLocalOrStopped.size})",
+                                "最近会话 (${recentLocalOrStopped.size})",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -655,7 +637,7 @@ internal fun WorkbenchTab(
                 }
 
                 // Folded Archived section (FR-1.3: view / restore / permanently delete)
-                if (archivedSessions.isNotEmpty()) {
+                if (filter.phase == WindowPhase.ALL && archivedSessions.isNotEmpty()) {
                     item(key = "header-archived") {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -799,12 +781,11 @@ internal fun WorkbenchTab(
 
     // Lightweight bulk cleanup for stopped historical sessions (FR-1.1, B15: never delete active sessions)
     if (confirmBulkCleanup) {
-        val cleanupTargets = recentLocalOrStopped.filter { !it.active && it.pinned != true && it.globalPinned != true }
         AlertDialog(
             onDismissRequest = { confirmBulkCleanup = false },
             title = { Text("批量清理已停止历史会话？") },
             text = {
-                Text("将清理当前筛选下 ${cleanupTargets.size} 条未置顶的已停止历史会话（正在运行与已置顶窗口不受影响）。")
+                Text("将删除 ${cleanupTargets.size} 条已停止的历史会话。保留已置顶和仍有待处理请求的窗口。")
             },
             confirmButton = {
                 TextButton(
@@ -814,6 +795,8 @@ internal fun WorkbenchTab(
                         scope.launch {
                             var cleaned = 0
                             for (item in cleanupTargets) {
+                                val current = hub.sessionStore.sessions.value.firstOrNull { it.id == item.id } ?: continue
+                                if (!WorkbenchSearchMerger.canBulkDelete(current)) continue
                                 runCatching { hub.sessionStore.deleteSession(item.id) }
                                     .onSuccess { cleaned++ }
                             }
@@ -828,5 +811,50 @@ internal fun WorkbenchTab(
                 TextButton(onClick = { confirmBulkCleanup = false }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun WindowPhaseTabs(
+    selected: WindowPhase,
+    counts: Map<WindowPhase, Int>?,
+    onSelect: (WindowPhase) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Row(Modifier.fillMaxWidth().selectableGroup().padding(4.dp)) {
+            WindowPhase.entries.forEach { phase ->
+                val active = phase == selected
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (active) MaterialTheme.colorScheme.surfaceContainerLow else androidx.compose.ui.graphics.Color.Transparent,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier.selectable(active, role = Role.Tab) { onSelect(phase) }
+                            .padding(horizontal = 4.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Text(
+                            phase.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        counts?.get(phase)?.let { count ->
+                            Text(
+                                if (count > 99) "99+" else count.toString(),
+                                color = if (phase == WindowPhase.PENDING && count > 0) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

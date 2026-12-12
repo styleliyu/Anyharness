@@ -174,7 +174,7 @@ fun ChatComposer(
         }
     }
     Surface(color = MaterialTheme.colorScheme.background, modifier = modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
             if (slashSuggestions.isNotEmpty()) {
                 SlashCommandDropdown(
                     suggestions = slashSuggestions,
@@ -190,10 +190,10 @@ fun ChatComposer(
             }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(18.dp),
                 tonalElevation = 0.dp,
-                shadowElevation = 1.dp,
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                shadowElevation = 0.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column {
@@ -270,7 +270,7 @@ fun ChatComposer(
                             .focusRequester(focusRequester)
                             .testTag("chat-composer-input")
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp),
+                            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
                         decorationBox = { inner ->
                             Box {
                                 if (state.text.isEmpty()) {
@@ -289,7 +289,7 @@ fun ChatComposer(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 6.dp, end = 6.dp, bottom = 4.dp),
+                            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -310,7 +310,7 @@ fun ChatComposer(
                                         onDismissRequest = { plusMenuOpen = false },
                                         shape = RoundedCornerShape(16.dp),
                                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     ) {
                                         onPickPhotos?.let { pickPhotos ->
                                             DropdownMenuItem(

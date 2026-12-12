@@ -188,7 +188,7 @@ internal fun UnifiedSettingsTab(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        EditorialSettingsGroup(eyebrow = "01 · 工作电脑与网络诊断") {
+        EditorialSettingsGroup(eyebrow = "电脑与网络") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -207,6 +207,9 @@ internal fun UnifiedSettingsTab(
                     ) {
                         Text(
                             text = "$hostLabel · $statusLabel",
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -350,7 +353,7 @@ internal fun UnifiedSettingsTab(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
-                    Text("扫码 / 新增电脑")
+                    Text("扫码添加电脑")
                 }
                 TextButton(
                     onClick = onSignOut,
@@ -361,7 +364,7 @@ internal fun UnifiedSettingsTab(
             }
         }
 
-        EditorialSettingsGroup(eyebrow = "02 · 偏好与系统行为") {
+        EditorialSettingsGroup(eyebrow = "使用偏好") {
             val themeLabel = when (theme.mode) {
                 ThemeMode.LIGHT -> "宣纸暖白"
                 ThemeMode.DARK -> "炭墨暖黑"
@@ -398,7 +401,7 @@ internal fun UnifiedSettingsTab(
             )
         }
 
-        EditorialSettingsGroup(eyebrow = "03 · 用量、缓存与存储") {
+        EditorialSettingsGroup(eyebrow = "用量与存储") {
             EditorialActionRow(
                 title = "Token 用量",
                 subtitle = "按各代理（AGY / Codex / DSH）与模型统计 Token 消耗",
@@ -410,7 +413,7 @@ internal fun UnifiedSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("本地缓存治理（6 类目录）", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text("本地缓存", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     val breakdown = cacheSummary.categories
                         .filter { it.totalBytes > 0L }
                         .joinToString(" · ") { "${it.label} ${formatCacheBytes(it.totalBytes)}" }
@@ -453,7 +456,7 @@ internal fun UnifiedSettingsTab(
             )
         }
 
-        EditorialSettingsGroup(eyebrow = "04 · 诊断与关于") {
+        EditorialSettingsGroup(eyebrow = "诊断与关于") {
             hubDiagnosticsSummary?.let { summary ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),

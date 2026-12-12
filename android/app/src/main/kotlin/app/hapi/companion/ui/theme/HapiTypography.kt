@@ -20,9 +20,8 @@ object HapiTypography {
     /** Primary reading style: compact, crisp editorial rhythm (DESIGN.md #ds-claude §2.3). */
     val body = TextStyle(fontSize = 15.sp, lineHeight = 22.sp)
 
-    /** Editorial serif page/section heading (used alongside terracotta `.`). */
     val editorialTitle = TextStyle(
-        fontFamily = FontFamily.Serif,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
         fontSize = 23.sp,
         lineHeight = 28.sp,

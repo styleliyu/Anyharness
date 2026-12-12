@@ -19,16 +19,16 @@
     <string name="diff_collapse">收起</string>
 
     <!-- Pairing (B-M1d) -->
-    <string name="pairing_title">与您的 hub 配对</string>
-    <string name="pairing_intro">项目和 Agent 运行在你的电脑上。先打开 AnyHarness 桌面工作台，添加项目并启动连接服务，再进入「手机连接」扫码。配对后，手机与电脑共用任务和历史，可从手机选择项目与 Agent 新建任务。</string>
-    <string name="pairing_hint">扫描电脑工作台「手机连接」页面的二维码，也可以手动填写 HTTPS Hub 地址及访问令牌。</string>
+    <string name="pairing_title">连接工作电脑</string>
+    <string name="pairing_intro">在电脑端打开「连接与设备」，启动服务后，用手机扫描配对二维码。</string>
+    <string name="pairing_hint">项目和 Agent 保留在电脑上。配对后，你可以在手机上查看进度、回复消息和处理请求。</string>
     <string name="pairing_scan_qr">扫描二维码</string>
     <string name="pairing_manual_entry">手动输入</string>
     <string name="pairing_notice_dismiss">忽略</string>
     <string name="pairing_error_dismiss">忽略</string>
     <string name="pairing_validating">正在检查 hub…</string>
-    <string name="pairing_confirm_title">与此 hub 配对？</string>
-    <string name="pairing_confirm_already">此设备已与该 hub 配对。</string>
+    <string name="pairing_confirm_title">连接这台电脑？</string>
+    <string name="pairing_confirm_already">这台电脑已经配对。</string>
     <string name="pairing_confirm_pair">立即配对</string>
     <string name="pairing_confirm_switch">使用现有配对</string>
     <string name="pairing_confirm_repair">用新配对码重新配对</string>

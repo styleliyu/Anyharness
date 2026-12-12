@@ -316,8 +316,8 @@ internal fun DirectoriesTab(
                     val dirSessions = if (selectedFlavors.isEmpty()) rawDirSessions else rawDirSessions.filter {
                         it.metadata?.flavor?.lowercase() in selectedFlavors
                     }
-                    val pendingCount = dirSessions.sumOf { if (it.active) it.pendingRequestsCount else 0 }
-                    val runningCount = dirSessions.count { it.active && it.thinking }
+                    val pendingCount = dirSessions.count(WindowPhase.PENDING::matches)
+                    val runningCount = dirSessions.count(WindowPhase.RUNNING::matches)
                     val flavors = dirSessions.mapNotNull { it.metadata?.flavor?.lowercase() }.distinct()
                         .sortedBy { val idx = PRIMARY_FLAVOR_ORDER.indexOf(it); if (idx == -1) 99 else idx }
                         .take(4)
@@ -340,16 +340,15 @@ internal fun DirectoriesTab(
                                 Text(
                                     dir.displayName,
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontFamily = FontFamily.Serif,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (pendingCount > 0) {
-                                    Text("$pendingCount 待批", color = MaterialTheme.colorScheme.tertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("$pendingCount 待处理", color = MaterialTheme.colorScheme.tertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 } else if (runningCount > 0) {
-                                    Text("$runningCount 执行中", color = AnyHarnessColors.Sage, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text("$runningCount 运行中", color = MaterialTheme.colorScheme.secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 } else {
                                     Text("${dirSessions.size} 窗口", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                                 }
@@ -366,10 +365,14 @@ internal fun DirectoriesTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.MiddleEllipsis,
                             )
-                            if (flavors.isNotEmpty()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    flavors.forEach { flavor -> AgentFlavorBadge(flavor) }
-                                }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                flavors.forEach { flavor -> AgentFlavorBadge(flavor, showLabel = flavors.size < 3) }
+                                Spacer(Modifier.weight(1f))
+                                Text("查看窗口", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }
@@ -502,7 +505,7 @@ internal fun DirectoriesTab(
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (groupedByAgent.isEmpty() && stoppedHistory.isEmpty()) {

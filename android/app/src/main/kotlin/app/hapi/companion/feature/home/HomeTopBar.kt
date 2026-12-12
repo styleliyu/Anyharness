@@ -65,12 +65,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
@@ -135,12 +132,7 @@ internal fun HomeTopBar(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = buildAnnotatedString {
-                                    append(editorialTitle ?: "工作台")
-                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.tertiary)) {
-                                        append(".")
-                                    }
-                                },
+                                text = editorialTitle ?: "工作台",
                                 style = HapiTypography.editorialTitle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -219,7 +211,7 @@ internal fun HomeTopBar(
                             }
                         }
                         if (showSearchAction) {
-                            IconButton(onClick = onOpenSearch, modifier = Modifier.size(44.dp)) {
+                            IconButton(onClick = onOpenSearch, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Default.Search,
                                     contentDescription = stringResource(R.string.sessions_search_open),
@@ -274,7 +266,7 @@ internal fun HomeTopBar(
             },
             actions = {
                 if (!searching) {
-                    IconButton(onClick = onOpenSearch, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onOpenSearch, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Search, stringResource(R.string.sessions_search_open))
                     }
                     val filterState = stringResource(
