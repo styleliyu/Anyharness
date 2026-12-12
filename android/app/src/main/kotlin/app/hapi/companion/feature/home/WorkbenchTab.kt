@@ -56,6 +56,7 @@ import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.formatCommandPreview
+import app.hapi.companion.ui.theme.LocalHapiExtendedColors
 import app.hapi.data.store.LastSeenStore
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.SendMessageRequest
@@ -820,6 +821,11 @@ private fun WindowPhaseTabs(
     counts: Map<WindowPhase, Int>?,
     onSelect: (WindowPhase) -> Unit,
 ) {
+    val selectedColor = if (LocalHapiExtendedColors.current.isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -829,7 +835,7 @@ private fun WindowPhaseTabs(
                 val active = phase == selected
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (active) MaterialTheme.colorScheme.surfaceContainerLow else androidx.compose.ui.graphics.Color.Transparent,
+                    color = if (active) selectedColor else androidx.compose.ui.graphics.Color.Transparent,
                     modifier = Modifier.weight(1f),
                 ) {
                     Row(

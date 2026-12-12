@@ -45,6 +45,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.ui.components.AgentFlavorIcon
+import app.hapi.companion.ui.theme.LocalHapiExtendedColors
 import app.hapi.protocol.wire.SessionSummary
 
 /** Shared compact Agent brand badge with vector icon (AGY / Codex / DSH / ...). */
@@ -58,7 +59,11 @@ internal fun AgentFlavorBadge(
         AgentFlavorIcon(flavor = flavor, modifier = modifier.size(16.dp))
         return
     }
-    val tint = agentBadgeColor(flavor)
+    val tint = if (LocalHapiExtendedColors.current.isDark) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        agentBadgeColor(flavor)
+    }
     Surface(
         modifier = modifier,
         color = tint.copy(alpha = 0.12f),
@@ -131,6 +136,8 @@ internal fun PendingApprovalCard(
     onAllow: (() -> Unit)?,
     onDenyWithNote: ((String) -> Unit)?,
 ) {
+    val dark = LocalHapiExtendedColors.current.isDark
+    val colors = MaterialTheme.colorScheme
     val request = session.pendingRequests.firstOrNull()
     val dirName = sessionDirectoryName(session)
     val isInput = request?.kind == "input" || (request == null && "input" in session.pendingRequestKinds)
@@ -144,8 +151,8 @@ internal fun PendingApprovalCard(
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+        color = colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = if (dark) 0.28f else 0.5f)),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -159,12 +166,12 @@ internal fun PendingApprovalCard(
                 )
                 if (session.pendingRequestsCount > 1) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = colors.primaryContainer,
                         shape = RoundedCornerShape(6.dp),
                     ) {
                         Text(
                             text = "1/${session.pendingRequestsCount}",
-                            color = MaterialTheme.colorScheme.tertiary,
+                            color = colors.tertiary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -175,7 +182,7 @@ internal fun PendingApprovalCard(
             }
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = colors.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -186,7 +193,7 @@ internal fun PendingApprovalCard(
                         Text(
                             it,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.MiddleEllipsis,
                         )
@@ -195,7 +202,7 @@ internal fun PendingApprovalCard(
                         previewLine,
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = if (isInput) FontFamily.Default else FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = colors.onSurface,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -210,14 +217,14 @@ internal fun PendingApprovalCard(
                         Text(
                             "打回时附上说明（可选）",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.onSurfaceVariant,
                         )
                     },
                     textStyle = MaterialTheme.typography.bodySmall,
                     shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.tertiary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        focusedBorderColor = colors.tertiary,
+                        unfocusedBorderColor = colors.outlineVariant,
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -231,8 +238,8 @@ internal fun PendingApprovalCard(
                         enabled = !busy,
                         onClick = { onDenyWithNote(denyNote) },
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        border = BorderStroke(1.dp, if (dark) colors.outline else colors.error.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     ) {
                         Text(if (denyNote.isNotBlank()) "附言打回" else "打回")
@@ -242,8 +249,8 @@ internal fun PendingApprovalCard(
                         onClick = onAllow,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary,
+                            containerColor = if (dark) colors.secondaryContainer else colors.secondary,
+                            contentColor = if (dark) colors.onSecondaryContainer else colors.onSecondary,
                         ),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                     ) {
@@ -254,8 +261,8 @@ internal fun PendingApprovalCard(
                         onClick = onOpen,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     ) {

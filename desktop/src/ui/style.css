@@ -1,5 +1,10 @@
 :root,
 html[data-theme="light"] {
+    --titlebar: #202C29;
+    --titlebar-pill: #34423E;
+    --selection: var(--primary-bg);
+    --selection-ink: var(--primary-fg);
+    --tab-active: var(--card);
     --bg: #F8F8F5;
     --sidebar: #EFEFEA;
     --card: #FFFFFF;
@@ -29,30 +34,37 @@ html[data-theme="light"] {
 }
 
 html[data-theme="dark"] {
-    --bg: #171B1A;
-    --sidebar: #111514;
-    --card: #202624;
-    --card-alt: #282F2C;
-    --border: #353E3A;
-    --border-strong: #49534E;
-    --ink: #F3F3ED;
-    --muted: #B9C2BA;
-    --faint: #A3ADA6;
-    --terracotta: #F39570;
-    --terracotta-bg: #33231D;
-    --terracotta-border: #57382D;
-    --sage: #86AB8C;
-    --sage-bg: #212B23;
-    --sage-border: #354839;
-    --warn: #D7A055;
-    --warn-bg: #30271B;
-    --warn-border: #524129;
-    --primary-bg: #F39570;
-    --primary-fg: #171B1A;
-    --primary-hover: #E28A6B;
-    --danger: #DF7467;
-    --danger-bg: #35211F;
-    --danger-border: #593531;
+    color-scheme: dark;
+    --titlebar: #161617;
+    --titlebar-pill: #2B2B2D;
+    --selection: #403A37;
+    --selection-ink: var(--ink);
+    --tab-active: #414143;
+    --bg: #1B1B1C;
+    --sidebar: #161617;
+    --card: #242425;
+    --card-alt: #2B2B2D;
+    --border: #38383A;
+    --border-strong: #505052;
+    --ink: #F0EFEC;
+    --muted: #BDBBB7;
+    --faint: #A7A5A2;
+    --terracotta: #DEAC94;
+    --terracotta-bg: #403A37;
+    --terracotta-border: #594840;
+    --switch-thumb-active: var(--bg);
+    --sage: #A0BBAC;
+    --sage-bg: #2B3631;
+    --sage-border: #405149;
+    --warn: #D9B68D;
+    --warn-bg: #363029;
+    --warn-border: #514437;
+    --primary-bg: #DEAC94;
+    --primary-fg: #1B1B1C;
+    --primary-hover: #EAC0AC;
+    --danger: #E2A29C;
+    --danger-bg: #3B2B2A;
+    --danger-border: #614441;
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
     --shadow-md: 0 14px 34px rgba(0, 0, 0, 0.48);
 }
@@ -84,7 +96,7 @@ html, body {
     align-items: center;
     justify-content: space-between;
     padding: 0 16px;
-    background: #202C29;
+    background: var(--titlebar);
     color: #FAF9F4;
     -webkit-app-region: drag;
 }
@@ -117,7 +129,7 @@ html, body {
     letter-spacing: 0.06em;
     padding: 1px 6px;
     border-radius: 999px;
-    background: #34423E;
+    background: var(--titlebar-pill);
 }
 
 .titlebar-status {
@@ -126,7 +138,7 @@ html, body {
     gap: 7px;
     font-size: 12px;
     color: #F7F8F4;
-    background: #34423E;
+    background: var(--titlebar-pill);
     border-radius: 999px;
     padding: 3px 11px;
     -webkit-app-region: no-drag;
@@ -213,8 +225,8 @@ html, body {
 }
 
 .nav-item.active {
-    background: var(--primary-bg);
-    color: var(--primary-fg);
+    background: var(--selection);
+    color: var(--selection-ink);
     box-shadow: var(--shadow-sm);
     font-weight: 600;
 }
@@ -734,6 +746,7 @@ html, body {
 }
 
 .switch[aria-checked="true"] .switch-thumb {
+    background: var(--switch-thumb-active, #FFFFFF);
     transform: translateX(18px);
 }
 
@@ -1142,6 +1155,7 @@ html, body {
     outline: none;
     user-select: text;
 }
+html[data-theme="dark"] .text-input::placeholder { color: var(--faint); }
 .text-input:focus { border-color: var(--terracotta); }
 .text-input.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
 
@@ -1377,11 +1391,26 @@ html, body {
 }
 .window-tabs b { margin-left: 5px; font-variant-numeric: tabular-nums; }
 .window-tabs button[aria-pressed="true"], .settings-nav button:hover, .settings-nav button:focus {
-    background: var(--card);
+    background: var(--tab-active);
     box-shadow: var(--shadow-sm);
     color: var(--terracotta);
 }
 #ws-search { width: clamp(200px, 28%, 320px); }
+.filter-chip-row [aria-pressed="true"] {
+    background: var(--selection);
+    color: var(--selection-ink);
+}
+html[data-theme="dark"] .filter-chip-row [aria-pressed="true"]:hover {
+    background: var(--border-strong);
+}
+html[data-theme="dark"] [data-launch-agy-bridge] {
+    background: var(--card-alt);
+    color: var(--ink);
+    border-color: var(--border-strong);
+}
+html[data-theme="dark"] [data-launch-agy-bridge]:hover {
+    background: var(--border);
+}
 .filter-chip-row { margin: 14px 0 20px; }
 .filter-chip-row button { border-radius: 18px; padding: 6px 14px; }
 .session-item:hover { border-color: var(--terracotta); }

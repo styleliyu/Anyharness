@@ -47,3 +47,22 @@
 本机留档位于 `D:/Tools/AnyHarnessAcceptance/ui-refresh/v0.17.0`，含安装包、APK 和 SHA256.txt。打包目录的更新清单、内置 OTA、模拟器安装包与调试 APK 哈希一致。安装程序未签名。APK 构建包含工作区原有 Android 更新提供程序改动，它们不在本轮提交中。重建同一份 APK 时需同时保留这些改动。
 
 未运行安装向导，未切换现有安装或 OTA，未发版、打标签或推送。现有 `D:/Tools/AnyHarnessDesktop/resources/updates/manifest.json` 仍为 0.16.0，版本码 17。未在实体手机验证扫码、跨网连接、真实 Agent 审批执行与升级。模拟器没有接入真实执行器。
+
+## Stage 2 深色模式复核
+
+沿用 [主流程](PRD.md#focus)、[配色](DESIGN.md#focus) 和 [技术红线](DESIGN.md#rl-all)。基线为 `5a814bfa`。
+
+### Exit Gate
+
+核对双端深色工作台和 Android 聊天代码块，保留 [调整前后截图](SCREENSHOTS.md)。检查浅色连接页、原生标题栏、包内更新文件与模拟器安装包。
+
+### Handoff Snapshot
+
+继续使用本地开发版 0.17.0（18）。在 Android 35 模拟器通过 adb reverse 手动配对隔离 Hub，检查 5 个合成窗口、审批预览、亮暗切换与聊天。首次打开配对链接未出现确认卡，本轮没有确认深链流程。未验证真机、OLED 和自定义主题。Windows 隔离 Electron 浅色连接页截图与初稿哈希相同。
+
+- `bun run --cwd desktop test` 退出 0，62 项通过。新增原生与页面标题栏配色一致性检查。
+- 在 android 运行 `./gradlew.bat :app:assembleDebug :app:testDebugUnitTest` 退出 0。
+- `bun run verify:anyharness` 退出 0，四项场景和清理通过。
+- `bun run desktop:package` 和解包后的 `AnyHarness.exe --hidden-test` 均退出 0。内置 OTA、模拟器与调试 APK 的 SHA-256 一致。
+
+本次测试包与校验文件另存于 `D:/Tools/AnyHarnessAcceptance/ui-refresh/dark-review/v0.17.0`。Windows 安装包未签名。沿用工作区原有的 Android 更新提供程序改动，未纳入本次提交。未更新用户安装和在用 OTA，未打标签或推送。

@@ -350,7 +350,8 @@ describe('persistent desktop configuration', () => {
         for (const theme of ['light', 'dark']) {
             const palette = css.split(`html[data-theme="${theme}"] {`)[1].split('}')[0];
             const background = palette.match(/--bg: (#[a-f0-9]{6})/i)[1];
-            expect(mainCjs).toContain(`${theme}: { bg: '${background}'`);
+            const titlebar = palette.match(/--titlebar: (#[a-f0-9]{6})/i)[1];
+            expect(mainCjs).toContain(`${theme}: { bg: '${background}', overlayColor: '${titlebar}'`);
             expect(palette).toContain('--terracotta:');
         }
         expect(html).not.toContain('<textarea');
