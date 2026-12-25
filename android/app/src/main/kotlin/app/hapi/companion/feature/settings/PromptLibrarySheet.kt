@@ -26,33 +26,37 @@ internal fun PromptLibrarySheet(
     draft: String,
     onInsert: (String) -> Unit,
     onDismiss: () -> Unit,
-) = key(directory) {
+) {
     val prefs = LocalAppGraph.current.quickPromptPrefs
     val scope = rememberCoroutineScope()
-    var selected by remember { mutableStateOf(directory) }
-    var original by remember { mutableStateOf<SavedPrompt?>(null) }
-    var editing by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
+    val latestDirectory by rememberUpdatedState(directory)
+    var state by remember { mutableStateOf(PromptLibraryState(directory)) }
+    val page = state
+    val target = page.target
+    val available = remember(target, directory) { page.availableIn(directory) }
+    var deleting by remember(available) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
+    var query by remember(target) { mutableStateOf("") }
 
-    fun reset(message: String? = null) {
-        editing = false
+    fun reset(selection: PromptScope?, message: String? = null) {
+        state = PromptLibraryState(selection)
         deleting = false
-        original = null
         notice = message
     }
+
+    fun stillCurrent() = page == state && page.availableIn(latestDirectory)
 
     fun write(message: String, action: suspend () -> String?) {
         if (saving) return
         saving = true
         scope.launch {
             try {
+                if (!stillCurrent()) return@launch
                 val problem = action()
                 if (problem == null) {
                     query = ""
-                    reset(message)
+                    reset(target, message)
                 } else notice = problem
             } finally {
                 saving = false
@@ -64,39 +68,56 @@ internal fun PromptLibrarySheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        val current = original
-        val target = selected
+        val current = page.original
         val colors = MaterialTheme.colorScheme
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when {
-                        !editing -> "常用指令"
+                        !page.editing -> "常用指令"
                         current == null -> "新建指令"
                         else -> "编辑指令"
                     },
                     Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                 )
-                if (!editing && current == null) {
-                    TextButton(onClick = { editing = true; notice = null }) { Text("新建") }
+                if (page.browsing && available) {
+                    TextButton(onClick = { state = page.copy(editing = true); notice = null }) { Text("新建") }
                 }
-                TextButton(enabled = !saving, onClick = { if (editing || current != null) reset() else onDismiss() }) {
-                    Text(if (editing || current != null) "返回" else "关闭")
+                TextButton(enabled = !saving, onClick = {
+                    if (page.browsing) onDismiss() else reset(if (available) target else latestDirectory)
+                }) {
+                    Text(when {
+                        page.browsing -> "关闭"
+                        page.editing && !available -> "放弃编辑"
+                        else -> "返回"
+                    })
                 }
             }
-            if (!editing && current == null) {
+            if (page.browsing) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (directory != null) {
                         FilterChip(
-                            selected = target != null, onClick = { selected = directory; reset() },
+                            selected = target != null && available, onClick = { reset(directory) },
                             label = { Text("当前目录") }, colors = hapiFilterChipColors(),
                         )
                     }
                     FilterChip(
-                        selected = target == null, onClick = { selected = null; reset() },
+                        selected = target == null, onClick = { reset(null) },
                         label = { Text("全局") }, colors = hapiFilterChipColors(),
                     )
                 }
+            }
+            if (!available) {
+                Text(
+                    when {
+                        directory == null && page.editing -> "正在核对目录，已保留未保存的内容。"
+                        directory == null -> "正在核对目录，确认后将恢复原内容。"
+                        page.browsing -> "目录已变化，请重新选择当前目录或全局。"
+                        else -> "目录已变化，原内容已隐藏。回到原目录后可继续。"
+                    },
+                    modifier = Modifier.padding(vertical = 12.dp), color = colors.onSurfaceVariant,
+                )
+                return@Column
             }
             Text(
                 target?.path ?: if (directory == null) "无法确认目录，仅显示本机全局指令" else "本机全局 · 所有目录共用",
@@ -105,30 +126,30 @@ internal fun PromptLibrarySheet(
             )
             notice?.let { Text(it, color = colors.primary, style = MaterialTheme.typography.bodySmall) }
             when {
-                editing -> {
-                    var name by remember(current) { mutableStateOf(current?.name.orEmpty()) }
-                    var body by remember(current) { mutableStateOf(current?.body.orEmpty()) }
+                page.editing -> {
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                         if (target != null) {
                             OutlinedTextField(
-                                value = name, onValueChange = { name = it }, label = { Text("名称") },
+                                value = page.name, onValueChange = { state = state.copy(name = it) }, label = { Text("名称") },
                                 singleLine = true, enabled = !saving, modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         OutlinedTextField(
-                            value = body, onValueChange = { body = it },
+                            value = page.body, onValueChange = { state = state.copy(body = it) },
                             label = { Text(if (target == null) "全局短语 · 最多 ${QuickPromptPrefs.MAX_PROMPT_LENGTH} 字" else "指令内容") },
                             enabled = !saving, minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (draft.isNotBlank() && body.isEmpty()) {
-                            TextButton(onClick = { body = draft }, enabled = !saving) { Text("填入当前草稿") }
+                        if (draft.isNotBlank() && page.body.isEmpty()) {
+                            TextButton(onClick = { if (stillCurrent()) state = page.copy(body = draft) }, enabled = !saving) {
+                                Text("填入当前草稿")
+                            }
                         }
                         Spacer(Modifier.weight(1f))
                         Button(
-                            enabled = !saving && body.isNotBlank() && (target == null || name.isNotBlank()),
-                            onClick = { write("已保存") { prefs.save(target, current, name, body) } },
+                            enabled = !saving && page.body.isNotBlank() && (target == null || page.name.isNotBlank()),
+                            onClick = { write("已保存") { prefs.save(target, current, page.name, page.body) } },
                         ) { Text("保存") }
                     }
                 }
@@ -147,11 +168,16 @@ internal fun PromptLibrarySheet(
                             else deleting = true
                         }) { Text(if (deleting) "确认删除" else "删除", color = colors.error) }
                         TextButton(enabled = !saving, onClick = {
-                            if (deleting) deleting = false else editing = true
+                            if (deleting) deleting = false else state = page.copy(editing = true)
                             notice = null
                         }) { Text(if (deleting) "取消" else "编辑") }
                         Spacer(Modifier.weight(1f))
-                        if (!deleting) Button(onClick = { onInsert(current.body); onDismiss() }) { Text("插入") }
+                        if (!deleting) Button(onClick = {
+                            if (stillCurrent()) {
+                                onInsert(current.body)
+                                onDismiss()
+                            }
+                        }) { Text("插入") }
                     }
                 }
                 else -> key(target) {
@@ -176,7 +202,12 @@ internal fun PromptLibrarySheet(
                     } else {
                         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 300.dp)) {
                             items(matches, key = { it.id }) { entry ->
-                                Column(Modifier.fillMaxWidth().clickable { original = entry; notice = null }.padding(vertical = 10.dp)) {
+                                Column(Modifier.fillMaxWidth().clickable {
+                                    if (stillCurrent()) {
+                                        state = PromptLibraryState(target, original = entry)
+                                        notice = null
+                                    }
+                                }.padding(vertical = 10.dp)) {
                                     if (entry.name.isNotEmpty()) {
                                         Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }

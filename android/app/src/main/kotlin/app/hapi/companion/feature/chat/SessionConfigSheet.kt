@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.ui.approvalLabel
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.catalog.CatalogOption
@@ -142,30 +143,14 @@ internal fun SessionConfigSheetContent(
         val permissionSwitchWithheld = config.flavor == "copilot" && config.controlledByUser
         if (section != ConfigSheetSection.MODEL && config.permissionModes.isNotEmpty() && !permissionSwitchWithheld) {
             SectionTitle(stringResource(R.string.chat_config_permission_mode))
-            val effectivePermission = when {
-                config.flavor == "agy" && (config.permissionMode.isNullOrBlank() || config.permissionMode == "default") -> "request-review"
-                else -> config.permissionMode ?: "default"
-            }
+            val effectivePermission = PermissionModeChipRule.currentMode(config.permissionMode, config.flavor)
             config.permissionModes.forEach { mode ->
-                val localizedLabel = when (mode.wireId) {
-                    "default" -> "逐条确认"
-                    "request-review" -> if (config.flavor == "agy") "询问审查" else "请求审查"
-                    "agent-decides" -> "智能体自主决定"
-                    "always-proceed" -> if (config.flavor == "agy") "无限制" else "自动执行（跳过审批）"
-                    "yolo" -> "自动执行（跳过审批）"
-                    "auto" -> "自动执行"
-                    "autoReview", "auto-review" -> "自动审核"
-                    "read-only" -> "仅阅读"
-                    "acceptEdits", "accept-edits" -> "自动接受编辑"
-                    "plan" -> "仅规划"
-                    else -> mode.label
-                }
                 OptionRow(
-                    label = localizedLabel,
-                    selected = mode.wireId == effectivePermission,
+                    label = mode.approvalLabel,
+                    selected = mode == effectivePermission,
                     tone = mode.tone,
                     onClick = {
-                        if (mode.wireId == "always-proceed" || mode.wireId == "yolo") {
+                        if (mode == PermissionMode.AlwaysProceed || mode == PermissionMode.Yolo) {
                             pendingDangerousMode = mode
                         } else {
                             onSetPermissionMode(mode)
@@ -177,7 +162,7 @@ internal fun SessionConfigSheetContent(
         pendingDangerousMode?.let { dangerousMode ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { pendingDangerousMode = null },
-                title = { Text(if (config.flavor == "agy") "确认切换为「无限制」？" else "确认开启自动执行？") },
+                title = { Text("确认切换为「${dangerousMode.approvalLabel}」？") },
                 text = {
                     app.hapi.companion.ui.components.SyncDialogSystemBars()
                     Text("开启后，Agent 将不再逐条请求审批，直接执行终端命令和文件修改。建议仅在可信工作目录中开启。")

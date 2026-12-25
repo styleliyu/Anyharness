@@ -5,6 +5,7 @@ package app.hapi.companion.feature.chat
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import app.hapi.companion.di.DataStoreChatDrafts
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.PendingDraft
 import app.hapi.companion.feature.chat.composer.SavedComposer
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.api.MessagesQuery
@@ -186,6 +187,9 @@ private class Stage2aIdleSseTransport : SseTransport {
 }
 
 private class CountingDrafts : ChatDrafts {
+    private val paused = mutableMapOf<String, PendingDraft>()
+    override fun hold(sessionId: String, draft: PendingDraft) { paused[sessionId] = draft }
+    override fun resume(sessionId: String) = paused.remove(sessionId)
     val saveCalls = AtomicInteger(0)
     val saveStateCalls = AtomicInteger(0)
     private val map = mutableMapOf<String, String>()
@@ -323,7 +327,7 @@ class Stage2aAndroidStabilityTest {
                 draftSaveDebounceMs = 50L,
                 now = { 1000L },
             )
-            composer.draftReady.complete(Unit)
+            composer.restoreComposerDraft()
             val queue = ChatQueueController(
                 sessionId = "sess-f2",
                 api = api,
@@ -391,7 +395,7 @@ class Stage2aAndroidStabilityTest {
                 draftSaveDebounceMs = 300L,
                 now = { testScheduler.currentTime },
             )
-            composer.draftReady.complete(Unit)
+            composer.restoreComposerDraft()
             runCurrent()
 
             composer.onComposerChange("a", 1, 1)

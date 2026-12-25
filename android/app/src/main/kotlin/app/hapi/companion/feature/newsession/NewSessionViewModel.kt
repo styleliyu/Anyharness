@@ -15,6 +15,7 @@ import app.hapi.data.store.MachineListStore
 import app.hapi.protocol.catalog.AgentFlavor
 import app.hapi.protocol.catalog.CodexCollaborationMode
 import app.hapi.protocol.catalog.Flavors
+import app.hapi.companion.ui.approvalLabel
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
 import app.hapi.protocol.wire.CodexModelSummary
@@ -885,12 +886,12 @@ class NewSessionViewModel(
                 PermissionModes.forFlavor(agent).map { mode ->
                     OptionItem(
                         value = mode.wireId,
-                        label = mode.label,
+                        label = mode.approvalLabel,
                         enabled = true,
                     )
                 },
             )
-            else -> PermissionUi.YoloToggle(hapiYoloNativeMode(agent)?.label)
+            else -> PermissionUi.YoloToggle(hapiYoloNativeMode(agent)?.approvalLabel)
         }
 
         val showFastMode = agent == "codex" && codex is CodexModelsUi.Loaded &&

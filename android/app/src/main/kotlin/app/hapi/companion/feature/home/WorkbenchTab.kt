@@ -6,30 +6,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
@@ -79,8 +73,11 @@ internal fun WorkbenchTab(
     val readState by hub.lastSeenStore.state.collectAsState()
     val scope = rememberCoroutineScope()
     val offline = connectedEpoch == null
-    val approvals = remember(hub) { WorkbenchApprovals(hub, scope) }
-    LaunchedEffect(sessions, approvals) { approvals.prune(sessions) }
+    val expandedApproval = remember(hub) { mutableStateOf<ApprovalKey?>(null) }
+    val showSnackbar by rememberUpdatedState(onShowSnackbar)
+    LaunchedEffect(hub) {
+        for (notice in hub.workbenchApprovals.notices) showSnackbar(notice, null, null)
+    }
 
     val context = LocalContext.current
     val prefs = remember(context) { HarnessPrefs(context) }
@@ -255,92 +252,28 @@ internal fun WorkbenchTab(
                 )
             }
             item(key = "workbench-filter-bar") {
-                val filterScrollState = rememberScrollState()
-                val bgColor = MaterialTheme.colorScheme.background
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(filterScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val chipColors = app.hapi.companion.ui.components.hapiFilterChipColors()
-                        val flavors = rememberDynamicFilterFlavors(hub = hub, sessions = sessions)
-                        flavors.forEach { (key, label) ->
-                            val chipSelected = if (key == null) filter.selectedFlavors.isEmpty() else key in filter.selectedFlavors
-                            FilterChip(
-                                selected = chipSelected,
-                                onClick = {
-                                    val next = filter.toggleFlavor(key).selectedFlavors
-                                    prefs.setSelectedAgentFlavors(next)
-                                },
-                                label = { Text(if (key == null) "全部 Agent" else label, fontSize = 12.sp) },
-                                colors = chipColors,
-                            )
-                        }
-                        FilterChip(
-                            selected = filter.onlyUnread,
-                            onClick = { statusFilter = statusFilter.copy(onlyUnread = !statusFilter.onlyUnread) },
-                            label = { Text("未读", fontSize = 12.sp) },
-                            colors = chipColors,
-                        )
-                        FilterChip(
-                            selected = filter.timeWindow != SearchTimeWindow.ALL,
-                            onClick = {
-                                val nextWindow = when (statusFilter.timeWindow) {
-                                    SearchTimeWindow.ALL -> SearchTimeWindow.TODAY
-                                    SearchTimeWindow.TODAY -> SearchTimeWindow.SEVEN_DAYS
-                                    SearchTimeWindow.SEVEN_DAYS -> SearchTimeWindow.ALL
-                                }
-                                statusFilter = statusFilter.copy(timeWindow = nextWindow)
-                            },
-                            label = { Text(filter.timeWindow.labelZh, fontSize = 12.sp) },
-                            colors = chipColors,
-                        )
-                        if (unreadSessions.isNotEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        try {
-                                            hub.lastSeenStore.markSeen(unreadSessions, readState)
-                                            onShowSnackbar("已将 ${unreadSessions.size} 个会话标为已读", null, null)
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
-                                        } catch (_: Exception) {
-                                            actionError = "未能保存已读状态，请重试"
-                                        }
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text("当前列表标已读", fontSize = 12.sp)
+                WorkbenchFilters(
+                    filter = filter,
+                    flavors = rememberDynamicFilterFlavors(hub, sessions),
+                    unreadCount = unreadSessions.size,
+                    cleanupCount = cleanupTargets.size,
+                    onAgent = { prefs.setSelectedAgentFlavors(filter.toggleFlavor(it).selectedFlavors) },
+                    onUnread = { statusFilter = statusFilter.copy(onlyUnread = !statusFilter.onlyUnread) },
+                    onTime = { statusFilter = statusFilter.copy(timeWindow = it) },
+                    onMarkRead = {
+                        scope.launch {
+                            try {
+                                hub.lastSeenStore.markSeen(unreadSessions, readState)
+                                onShowSnackbar("已将 ${unreadSessions.size} 个会话标为已读", null, null)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                actionError = "未能保存已读状态，请重试"
                             }
                         }
-                        if (cleanupTargets.size >= 2) {
-                            TextButton(
-                                onClick = { confirmBulkCleanup = true },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text("清理历史", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                    }
-                    if (filterScrollState.canScrollForward) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .width(28.dp)
-                                .height(40.dp)
-                                .background(
-                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                        colors = listOf(bgColor.copy(alpha = 0f), bgColor),
-                                    ),
-                                ),
-                        )
-                    }
-                }
+                    },
+                    onCleanup = { confirmBulkCleanup = true },
+                )
             }
 
             if (searchingRemote) {
@@ -442,7 +375,7 @@ internal fun WorkbenchTab(
                         val machine = machines.firstOrNull { it.id == row.metadata?.machineId }
                         PendingApprovalCard(
                             hub = hub,
-                            approvals = approvals,
+                            expanded = expandedApproval,
                             session = row,
                             machine = machine,
                             connectedEpoch = connectedEpoch?.takeIf { machine?.active == true },

@@ -8,8 +8,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.PendingDraft
+import app.hapi.companion.feature.chat.composer.SavedComposer
 import app.hapi.companion.feature.chat.composer.appendSharedText
+import app.hapi.companion.feature.chat.composer.decodeComposerDraft
 import app.hapi.companion.feature.share.ShareInbox
+import app.hapi.protocol.wire.HapiJson
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 
 /**
@@ -26,13 +32,17 @@ class DataStoreChatDrafts(
     private val dataStore: DataStore<Preferences>,
     private val hubKey: String,
 ) : ChatDrafts {
-    override fun live(sessionId: String) = liveDrafts.getOrPut("$hubKey:$sessionId") {
-        kotlinx.coroutines.flow.MutableStateFlow<app.hapi.companion.feature.chat.composer.SavedComposer?>(null)
+    override fun live(sessionId: String) = liveDrafts.getOrPut("$hubKey:$sessionId") { MutableStateFlow(null) }
+
+    override fun hold(sessionId: String, draft: PendingDraft) {
+        pendingDrafts["$hubKey:$sessionId"] = draft
     }
 
-    companion object {
-        private val liveDrafts = java.util.concurrent.ConcurrentHashMap<String,
-            kotlinx.coroutines.flow.MutableStateFlow<app.hapi.companion.feature.chat.composer.SavedComposer?>>()
+    override fun resume(sessionId: String): PendingDraft? = pendingDrafts.remove("$hubKey:$sessionId")
+
+    private companion object {
+        val liveDrafts = ConcurrentHashMap<String, MutableStateFlow<SavedComposer?>>()
+        val pendingDrafts = ConcurrentHashMap<String, PendingDraft>()
     }
 
     private fun key(sessionId: String): Preferences.Key<String> =
@@ -47,6 +57,22 @@ class DataStoreChatDrafts(
         }
     }
 
+    override suspend fun loadComposer(sessionId: String): SavedComposer? {
+        val prefs = dataStore.data.first()
+        return decodeComposerDraft(prefs[key(sessionId)], prefs[key("$sessionId:composer")])
+    }
+
+    override suspend fun saveComposer(sessionId: String, saved: SavedComposer) {
+        val text = saved.current.text
+        val encoded = HapiJson.encodeToString(SavedComposer.serializer(), saved)
+        dataStore.edit { prefs ->
+            // A detached flush from a previous holder can reach the transaction after a newer edit.
+            if (liveDrafts["$hubKey:$sessionId"]?.value?.let { it != saved } == true) return@edit
+            if (text.isBlank()) prefs.remove(key(sessionId)) else prefs[key(sessionId)] = text
+            prefs[key("$sessionId:composer")] = encoded
+        }
+    }
+
     override suspend fun clear(sessionId: String) {
         dataStore.edit { prefs ->
             prefs.remove(key(sessionId))
@@ -55,6 +81,7 @@ class DataStoreChatDrafts(
             prefs.remove(key("$sessionId:queue-control"))
         }
         val liveKey = "$hubKey:$sessionId"
+        pendingDrafts.remove(liveKey)
         liveDrafts.remove(liveKey)?.value = null
     }
 
@@ -74,6 +101,9 @@ class DataStoreChatDrafts(
                     prefs.remove(receipt)
                 }
                 live(toSessionId).value = live(fromSessionId).value
+                pendingDrafts.remove("$hubKey:$fromSessionId")?.let {
+                    pendingDrafts.putIfAbsent("$hubKey:$toSessionId", it)
+                }
             }
         }
     }

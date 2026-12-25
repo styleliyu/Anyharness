@@ -1,6 +1,7 @@
 package app.hapi.data.store
 
 import app.hapi.data.sse.SseSubscriptionKey
+import app.hapi.protocol.wire.SessionReadState
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -9,6 +10,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.Dispatcher
@@ -69,6 +72,86 @@ class SessionStoreTest {
         assertFailsWith<Exception> { store.refresh() }
         assertEquals(listOf("s1"), store.sessions.value.map { it.id })
     }
+
+    @Test
+    fun `confirmation ignores disk and never writes rows or read state back`() {
+        val dir = Files.createTempDirectory("confirmed-sessions").toFile()
+        try {
+            runStoreTest(dir) { store, server ->
+                val cached = summary("session").copy(readState = SessionReadState(8, true, 3))
+                server.enqueueJson(sessionsResponseJson(cached))
+                store.refresh()
+                store.flushPersistence()
+                val cold = SessionStore(apiFor(server), backgroundScope, dir)
+                assertEquals(cached, cold.sessions.value.single())
+
+                val current = cached.copy(thinking = true, readState = SessionReadState(9, false, 4))
+                server.enqueueJson(sessionsResponseJson(current))
+                assertEquals(listOf(current), cold.confirmedSessions())
+                assertEquals(listOf(cached), cold.sessions.value)
+                cold.flushPersistence()
+                val reloaded = SessionStore(apiFor(server), backgroundScope, dir)
+                assertEquals(listOf(cached), reloaded.sessions.value)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `concurrent confirmations share a single query`() = runStoreTest { store, server ->
+        server.enqueueJson(sessionsResponseJson(summary("shared")))
+        server.enqueueJson("{}", code = 500)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { store.confirmedSessions() }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { store.confirmedSessions() }
+        val rows = first.await()
+        assertEquals(listOf(summary("shared")), rows)
+        assertEquals(rows, second.await())
+        assertEquals(1, server.requestCount)
+        assertTrue(store.sessions.value.isEmpty())
+    }
+
+    @Test
+    fun `confirmation reuses a later refresh before optimistic merges and sorting`() = runStoreTest { store, server ->
+        val cached = summary("s1", lastUserMessageAt = 300).copy(readState = SessionReadState(9, true, 3))
+        server.enqueueJson(sessionsResponseJson(cached))
+        store.refresh()
+        val raw = summary("s1", lastUserMessageAt = 100).copy(readState = SessionReadState(5, false, 1))
+        val pinned = summary("s2", pinned = true)
+        server.enqueueJson(sessionsResponseJson(raw, pinned))
+        server.enqueueJson("{}", code = 500)
+        val confirmation = async(start = CoroutineStart.UNDISPATCHED) { store.confirmedSessions() }
+        store.refresh()
+        assertEquals(listOf(raw, pinned), confirmation.await())
+        assertEquals(listOf(pinned, cached), store.sessions.value)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `confirmation skips an in-flight refresh that started before the signal`() = runStoreTest { store, server ->
+        val older = async(start = CoroutineStart.UNDISPATCHED) { store.refresh() }
+        val confirmation = async(start = CoroutineStart.UNDISPATCHED) { store.confirmedSessions() }
+        server.enqueueJson(sessionsResponseJson(summary("before")))
+        server.enqueueJson(sessionsResponseJson(summary("after")))
+        older.await()
+        assertEquals(listOf(summary("after")), confirmation.await())
+        assertEquals(listOf(summary("before")), store.sessions.value)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `failed refresh cannot satisfy confirmation and failed confirmation has no cached fallback`() =
+        runStoreTest { store, server ->
+            server.enqueueJson("{}", code = 500)
+            server.enqueueJson(sessionsResponseJson(summary("observed")))
+            server.enqueueJson("{}", code = 500)
+            val confirmation = async(start = CoroutineStart.UNDISPATCHED) { store.confirmedSessions() }
+            assertFailsWith<Exception> { store.refresh() }
+            assertEquals(listOf(summary("observed")), confirmation.await())
+            assertFailsWith<Exception> { store.confirmedSessions() }
+            assertEquals(3, server.requestCount)
+            assertTrue(store.sessions.value.isEmpty())
+        }
 
     // ----------------------------------------------------- event: full session --
 

@@ -25,7 +25,17 @@ data class ToolCardPresentation(
     val icon: String,
     val title: String,
     val subtitle: String?,
-)
+) {
+    internal fun approvalPreview(tool: ChatToolCall): String {
+        if (toolPresentationName(tool.name) in terminalTools) {
+            terminalCommand(tool.input, maxLength = 240)?.let { return it }
+        }
+        val details = subtitle?.takeIf(String::isNotBlank) ?: return title
+        val suffix = details.drop(title.length)
+        if (details.startsWith(title) && (suffix.isEmpty() || suffix.first().isWhitespace())) return details
+        return "$title · $details"
+    }
+}
 
 private object ToolIcons {
     const val TERMINAL = "💻"
@@ -112,12 +122,23 @@ internal fun formatTerminalCommandTitle(command: String?): String? {
     return "$executable $subcommand"
 }
 
-/** The command string, joining Codex-style `command: string[]` arrays. */
-internal fun terminalCommand(input: JsonElement?): String? {
-    getInputStringAny(input, listOf("command", "cmd"))?.let { return it }
+private val terminalTools = setOf("Bash", "CodexBash", "shell_command", "run_shell_command")
+
+/** The inspector uses the complete input. Approval summaries bound the work even for a large argv. */
+internal fun terminalCommand(input: JsonElement?, maxLength: Int = Int.MAX_VALUE): String? {
+    getInputStringAny(input, listOf("command", "cmd"))?.let { return truncate(it, maxLength) }
     val array = input.asObjectOrNull()?.get("command") as? JsonArray ?: return null
-    val parts = array.mapNotNull { it.asStringOrNull()?.takeIf(String::isNotEmpty) }
-    return if (parts.isEmpty()) null else parts.joinToString(" ")
+    val command = StringBuilder()
+    for (entry in array) {
+        val part = entry.asStringOrNull()?.takeIf(String::isNotEmpty) ?: continue
+        if (command.isNotEmpty()) command.append(' ')
+        if (part.length > maxLength - command.length) {
+            command.append(part, 0, (maxLength - command.length).coerceAtLeast(0))
+            return command.take(maxLength - 3).toString() + "..."
+        }
+        command.append(part)
+    }
+    return command.toString().takeIf(String::isNotEmpty)
 }
 
 private fun terminalTitle(input: JsonElement?, description: String?, res: Resources): String {
@@ -190,7 +211,7 @@ fun toolCardPresentation(
         getInputStringAny(input, keys)?.let { displayPath(it, basePath) } ?: fallback
 
     when (name) {
-        "Bash", "CodexBash", "shell_command", "run_shell_command" -> {
+        in terminalTools -> {
             // CodexBash single parsed read renders as the file it reads.
             if (name == "CodexBash") {
                 val parsed = input.asObjectOrNull()?.get("parsed_cmd") as? JsonArray

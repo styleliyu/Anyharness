@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
 
 /**
@@ -40,6 +41,8 @@ data class HubRegistryState(
     val hubs: List<String> = emptyList(),
     /** Normalized origin of the active hub; always an element of [hubs] (or null when empty). */
     val activeHubUrl: String? = null,
+    /** Re-pairing an active URL replaces credentials without changing the roster. */
+    @Transient val pairingRevision: Long = 0,
 )
 
 /**
@@ -49,8 +52,7 @@ data class HubRegistryState(
  * live in the [CredentialStore], keyed by the same normalized origin.
  *
  * All URLs are normalized via [HubUrls.normalize] on the way in; mutations are
- * serialized by an internal mutex, mirrored to [state] first and then
- * persisted through [HubRegistryStorage].
+ * serialized by an internal mutex and published only after storage commits.
  */
 class HubRegistry(private val storage: HubRegistryStorage) {
 
@@ -82,30 +84,35 @@ class HubRegistry(private val storage: HubRegistryStorage) {
      */
     suspend fun addHub(hubUrl: String, makeActive: Boolean = true): String? {
         val normalized = HubUrls.normalizeAllowedHubUrl(hubUrl) ?: return null
-        mutate { current ->
-            val hubs = if (normalized in current.hubs) current.hubs else current.hubs + normalized
-            val active = when {
-                makeActive -> normalized
-                else -> current.activeHubUrl ?: normalized
-            }
-            HubRegistryState(hubs = hubs, activeHubUrl = active)
-        }
+        mutate { it.withHub(normalized, makeActive) }
         return normalized
     }
+
+    /** Call off the main thread. Credentials must be available when the new graph is published. */
+    suspend fun pair(store: CredentialStore, credentials: HubCredentials) {
+        val url = requireNotNull(HubUrls.normalizeAllowedHubUrl(credentials.hubUrl))
+        mutate(CredentialChange(store, url, credentials.copy(hubUrl = url))) { it.withHub(url, makeActive = true) }
+    }
+
+    private fun HubRegistryState.withHub(url: String, makeActive: Boolean) = copy(
+        hubs = if (url in hubs) hubs else hubs + url,
+        activeHubUrl = if (makeActive) url else activeHubUrl ?: url,
+        pairingRevision = if (activeHubUrl == url) pairingRevision + 1 else pairingRevision,
+    )
 
     /**
      * Removes [hubUrl] from the roster. When it was active, the first
      * remaining hub becomes active. Returns true when something was removed.
      */
-    suspend fun removeHub(hubUrl: String): Boolean {
+    suspend fun removeHub(hubUrl: String, credentials: CredentialStore? = null): Boolean {
         val normalized = HubUrls.normalizeAllowedHubUrl(hubUrl) ?: hubUrl
         var removed = false
-        mutate { current ->
+        mutate(credentials?.let { CredentialChange(it, normalized, null) }) { current ->
             if (normalized !in current.hubs) return@mutate current
             removed = true
             val hubs = current.hubs - normalized
             val active = if (current.activeHubUrl == normalized) hubs.firstOrNull() else current.activeHubUrl
-            HubRegistryState(hubs = hubs, activeHubUrl = active)
+            current.copy(hubs = hubs, activeHubUrl = active)
         }
         return removed
     }
@@ -122,12 +129,48 @@ class HubRegistry(private val storage: HubRegistryStorage) {
         return applied
     }
 
-    private suspend fun mutate(transform: (HubRegistryState) -> HubRegistryState) {
+    private suspend fun mutate(
+        credentials: CredentialChange? = null,
+        transform: (HubRegistryState) -> HubRegistryState,
+    ) {
         mutex.withLock {
-            val next = sanitize(transform(mutableState.value))
-            if (next == mutableState.value) return
+            val current = mutableState.value
+            val next = sanitize(transform(current))
+            if (next == current) return
+            // Publishing can dispose the screen that initiated the switch.
+            suspend fun persist() {
+                if (next.hubs != current.hubs || next.activeHubUrl != current.activeHubUrl) {
+                    storage.write(HapiJson.encodeToString(next))
+                }
+            }
+            if (credentials == null) persist() else credentials.commit { persist() }
             mutableState.value = next
-            storage.write(HapiJson.encodeToString(next))
+        }
+    }
+
+    private class CredentialChange(
+        private val store: CredentialStore,
+        private val url: String,
+        private val replacement: HubCredentials?,
+    ) {
+        private fun write(value: HubCredentials?) {
+            if (value == null) store.delete(url) else store.set(value)
+        }
+
+        suspend fun commit(persist: suspend () -> Unit) {
+            val previous = store.get(url)
+            try {
+                write(replacement)
+                persist()
+            } catch (failure: Exception) {
+                // A failed preference commit can still change memory. Never undo a concurrent renewal.
+                try {
+                    if (previous != replacement && store.get(url) == replacement) write(previous)
+                } catch (rollback: Exception) {
+                    if (failure !== rollback) failure.addSuppressed(rollback)
+                }
+                throw failure
+            }
         }
     }
 
@@ -138,6 +181,6 @@ class HubRegistry(private val storage: HubRegistryStorage) {
             ?.let(HubUrls::normalizeAllowedHubUrl)
             ?.takeIf { it in hubs }
             ?: hubs.firstOrNull()
-        return HubRegistryState(hubs = hubs, activeHubUrl = active)
+        return state.copy(hubs = hubs, activeHubUrl = active)
     }
 }

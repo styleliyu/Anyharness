@@ -2,7 +2,10 @@ package app.hapi.companion.di
 
 import android.content.Context
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.home.ActivityHistoryStore
+import app.hapi.companion.feature.home.ActivityRecorder
 import app.hapi.companion.feature.home.ConnectionChrome
+import app.hapi.companion.feature.home.WorkbenchApprovals
 import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthEvents
 import app.hapi.data.auth.CredentialStore
@@ -53,6 +56,7 @@ import kotlinx.coroutines.withContext
  */
 class HubGraph(
     hubUrl: String,
+    val pairingRevision: Long,
     credentialStore: CredentialStore,
     authEvents: AuthEvents,
     /** Application context: Coil loader + cache/files roots derive from it. */
@@ -63,6 +67,8 @@ class HubGraph(
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val storedCredentials = credentialStore.get(hubUrl)
+    private val readNamespace = storedCredentials?.jwt?.let { JwtPeek.peek(it)?.ns }?.takeIf(String::isNotBlank)
+    private val accountCache = HubAccountCache(context.filesDir, context.cacheDir, hubUrl, readNamespace)
 
     @Volatile
     private var lastRouteIsWifi: Boolean = false
@@ -72,7 +78,7 @@ class HubGraph(
 
     /**
      * Dual-endpoint router (LAN direct vs Public relay/tunnel). Switching endpoints
-     * never alters [hubUrl] or [snapshotDir], preserving all window caches seamlessly.
+     * never alters [hubUrl] or [accountCache], preserving all window caches seamlessly.
      */
     val endpointRouter: EndpointRouter = EndpointRouter(
         primaryUrl = hubUrl,
@@ -84,7 +90,7 @@ class HubGraph(
         hubUrl = hubUrl,
         credentialStore = credentialStore,
         authEvents = authEvents,
-        imageCacheDir = File(File(context.cacheDir, "hub-images"), dirNameFor(hubUrl)),
+        imageCacheDir = accountCache.images,
         endpointRouter = endpointRouter,
         userAgent = DeviceIdentity.userAgent(),
         deviceModel = DeviceIdentity.deviceModel(),
@@ -109,17 +115,25 @@ class HubGraph(
         scope.launch { endpointRouter.reprobeNow(isWifi = route.isWifi) }
     }
 
-    /** Per-hub snapshot root (filesDir — survives cache pressure). */
-    private val snapshotDir: File = File(File(context.filesDir, "hubs"), dirNameFor(session.hubUrl))
+    val sessionStore: SessionStore = SessionStore(session.api, scope, accountCache.snapshots)
+    val machineStore: MachineStore = MachineStore(session.api, scope, accountCache.snapshots)
 
-    val sessionStore: SessionStore = SessionStore(session.api, scope, snapshotDir)
-
-    val machineStore: MachineStore = MachineStore(session.api, scope, snapshotDir)
-    private val readNamespace = credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
+    // Projects and read state already partition their own files by namespace.
+    private val hubDir = File(File(context.filesDir, "hubs"), session.hubUrl.replace(Regex("[^A-Za-z0-9._-]"), "_"))
     private val currentNamespace = MutableStateFlow(readNamespace)
     internal val namespace = currentNamespace.asStateFlow()
-    val projectStore = app.hapi.data.store.ProjectStore(session.api, scope, snapshotDir, readNamespace)
-    val lastSeenStore: LastSeenStore = LastSeenStore(scope, snapshotDir, namespace = readNamespace)
+    val projectStore = app.hapi.data.store.ProjectStore(session.api, scope, hubDir, readNamespace)
+    val lastSeenStore: LastSeenStore = LastSeenStore(scope, hubDir, namespace = readNamespace)
+    internal val workbenchApprovals = WorkbenchApprovals(this)
+    internal val activityRecorder = ActivityRecorder(
+        scope = scope,
+        namespace = namespace,
+        connection = sseEngine.connectionState(SseSubscriptionKey.Global),
+        sessions = sessionStore.sessions,
+        authenticatedNamespace = { session.authenticator.currentJwt()?.let { JwtPeek.peek(it)?.ns } },
+        confirmedSessions = sessionStore::confirmedSessions,
+        storeFor = { account -> ActivityHistoryStore(context.hapiDataStore, session.hubUrl, account) },
+    )
 
     private fun configureReadState() {
         scope.launch {
@@ -143,7 +157,7 @@ class HubGraph(
     val messageWindows: MessageWindowStores = MessageWindowStores(
         api = session.api,
         scope = scope,
-        snapshots = WindowSnapshots(File(snapshotDir, "windows"), maxSessions = 64),
+        snapshots = accountCache.snapshots?.let { WindowSnapshots(File(it, "windows"), maxSessions = 64) },
         historyRetentionLimit = app.hapi.protocol.window.OLDER_LOAD_WINDOW_SIZE,
     )
 
@@ -246,17 +260,6 @@ class HubGraph(
         sseTransport.close()
         imageLoader.shutdown()
         session.close()
-    }
-
-    private companion object {
-        /**
-         * Filesystem-safe per-hub directory name. Distinct hubs must map to
-         * distinct directories (OkHttp caches require exclusive dirs);
-         * origins differing only in `[^A-Za-z0-9._-]` characters cannot
-         * collide because those are exactly `://` and `:`.
-         */
-        fun dirNameFor(hubUrl: String): String =
-            hubUrl.replace(Regex("[^A-Za-z0-9._-]"), "_")
     }
 }
 

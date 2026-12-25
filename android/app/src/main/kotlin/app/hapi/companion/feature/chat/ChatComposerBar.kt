@@ -30,7 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
-import app.hapi.protocol.catalog.PermissionMode
+import app.hapi.companion.ui.approvalLabel
 import app.hapi.companion.feature.chat.composer.ChatComposer
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.ui.theme.hapi
@@ -55,29 +55,35 @@ internal fun ChatComposerBar(
     onOpenPrompts: () -> Unit,
 ) {
     val queuedRows by viewModel.queuedRows.collectAsState()
+    val draftRestore by viewModel.draftRestore.collectAsState()
+    val draftSaveFailed by viewModel.draftSaveFailed.collectAsState()
     val queueBusy by viewModel.queueBusy.collectAsState()
     val bridgeMismatch by viewModel.bridgeMismatch.collectAsState()
     val editingQueue by viewModel.editingQueue.collectAsState()
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
     val modelPillLabel = remember(configState) { buildModelPillLabel(configState) }
-    val activePermissionMode = remember(configState) { resolveActivePermissionMode(configState) }
+    val activePermissionMode = PermissionModeChipRule.currentMode(configState.permissionMode, configState.flavor)
     val permissionSwitchWithheld = configState.flavor == "copilot" && configState.controlledByUser
     val permissionPillLabel = remember(configState, activePermissionMode, permissionSwitchWithheld) {
         if (configState.permissionModes.isEmpty() || permissionSwitchWithheld) null
-        else activePermissionMode?.let(::compactPermissionLabel) ?: (configState.permissionMode ?: "默认审批")
+        else activePermissionMode?.approvalLabel ?: configState.permissionMode
     }
 
     app.hapi.companion.ui.theme.ReadingColumn {
-        state.managedIdentity?.let { identity ->
-            Text((if (identity.role == "worker") "工作成员 · " else "主 Agent · ") + identity.memberId.take(8) + " · 任务 " + identity.taskId.take(8) + "；审批仅对应下方当前请求",
-                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
-        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            state.managedIdentity?.let { identity ->
+                Text(
+                    (if (identity.role == "worker") "工作成员 · " else "主 Agent · ") +
+                        identity.memberId.take(8) + " · 任务 " + identity.taskId.take(8) + " · 审批仅针对当前请求",
+                    Modifier.padding(vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
             if (configState.taskControlPhase != null && configState.taskControlPhase != "synced") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("任务控制待确认，草稿已保留", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -133,6 +139,19 @@ internal fun ChatComposerBar(
                         state = previewState,
                         onClose = onCloseInlinePreview,
                     )
+                }
+            }
+            if (draftRestore == DraftRestore.Failed || draftSaveFailed) {
+                val readFailed = draftRestore == DraftRestore.Failed
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (readFailed) "未读到草稿，新输入仅临时保留" else "草稿保存失败，新输入仅临时保留",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = if (readFailed) viewModel::restoreDraftIfNeeded else viewModel::retryDraftSave) {
+                        Text(if (readFailed) "重试读取" else "重试保存")
+                    }
                 }
             }
             app.hapi.companion.feature.chat.composer.QuoteDraftBar(viewModel)
@@ -259,31 +278,6 @@ private fun buildModelPillLabel(config: SessionConfigUi): String? {
     // Avoid duplicating effort suffix if baseLabel already carries it (e.g. `Gemini 4 Neon · 高`).
     val base = baseLabel.take(24)
     return if (effortSuffix != null && !base.contains("·")) "$base · ${effortSuffix.take(6)}" else base
-}
-
-private fun resolveActivePermissionMode(config: SessionConfigUi): PermissionMode? {
-    val defaultWire = if (config.flavor == "agy") "request-review" else "default"
-    val effectiveWire = if (config.flavor == "agy" && (config.permissionMode.isNullOrBlank() || config.permissionMode == "default")) {
-        "request-review"
-    } else {
-        config.permissionMode ?: defaultWire
-    }
-    return config.permissionModes.firstOrNull { it.wireId == effectiveWire }
-        ?: PermissionMode.fromWireId(effectiveWire)
-}
-
-private fun compactPermissionLabel(mode: PermissionMode): String = when (mode.wireId) {
-    "default" -> "按需审批"
-    "request-review" -> "询问审查"
-    "agent-decides" -> "智能体自主决定"
-    "always-proceed" -> "无限制"
-    "acceptEdits" -> "自动编辑"
-    "plan" -> "仅规划"
-    "bypassPermissions", "yolo" -> "全放行"
-    "read-only" -> "只读"
-    "auto", "autoReview", "safe-yolo" -> "自动审批"
-    "full-access" -> "全权限"
-    else -> mode.label
 }
 
 @Composable

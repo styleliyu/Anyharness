@@ -15,15 +15,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.ui.approvalLabel
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModeTone
 import app.hapi.protocol.catalog.PermissionModes
 
-/**
- * Display rule for the persistent permission-mode chip: resolve the raw wire
- * id, keep it only when the flavor offers it, and hide `default`.
- */
 object PermissionModeChipRule {
+    fun currentMode(rawMode: String?, flavor: String?): PermissionMode? = when {
+        flavor == "agy" && (rawMode.isNullOrBlank() || rawMode == "default") -> PermissionMode.RequestReview
+        rawMode.isNullOrBlank() -> PermissionMode.Default
+        else -> PermissionMode.fromWireId(rawMode)
+    }
+
+    /** The persistent chip only highlights explicit, supported overrides. */
     fun displayMode(rawMode: String?, flavor: String?): PermissionMode? {
         val mode = PermissionMode.fromWireId(rawMode) ?: return null
         if (!PermissionModes.isAllowedForFlavor(mode, flavor)) return null
@@ -48,7 +52,7 @@ internal fun PermissionModeChip(
         horizontalArrangement = Arrangement.End,
     ) {
         Text(
-            text = mode.label,
+            text = mode.approvalLabel,
             style = MaterialTheme.typography.labelMedium,
             color = when (mode.tone) {
                 PermissionModeTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -58,7 +62,7 @@ internal fun PermissionModeChip(
             },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.semantics { contentDescription = sectionTitle + ": " + mode.label },
+            modifier = Modifier.semantics { contentDescription = "$sectionTitle，${mode.approvalLabel}" },
         )
     }
 }

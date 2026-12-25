@@ -14,6 +14,7 @@ import app.hapi.protocol.wire.SummaryPatching
 import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.sortSessionSummaries
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -158,6 +159,13 @@ class SessionStore(
     private val refreshMutex = Mutex()
     private val refreshQueued = AtomicBoolean(false)
 
+    private class Confirmation(val after: Long) {
+        var rows: List<SessionSummary>? = null
+    }
+
+    private val confirmations = CopyOnWriteArrayList<Confirmation>()
+    @Volatile private var startedQueries = 0L
+
     override fun sessionDetail(sessionId: String): Flow<Session?> =
         _details.map { it[sessionId] }.distinctUntilChanged()
 
@@ -212,13 +220,38 @@ class SessionStore(
         snapshot?.flush()
     }
 
+    /**
+     * Raw REST rows for an observation, without updating UI state or disk. An
+     * in-flight GET predating the observation cannot confirm what changed.
+     */
+    suspend fun confirmedSessions(): List<SessionSummary> {
+        val pending = Confirmation(startedQueries)
+        confirmations.add(pending)
+        try {
+            delay(CONFIRM_BATCH_MS)
+            return refreshMutex.withLock { pending.rows ?: querySessions() }
+        } finally {
+            confirmations.remove(pending)
+        }
+    }
+
+    // Only called under refreshMutex. Keep responses only for waiting readers.
+    private suspend fun querySessions(): List<SessionSummary> {
+        val sequence = ++startedQueries
+        val rows = api.getSessions().sessions
+        for (pending in confirmations) {
+            if (sequence > pending.after) pending.rows = rows
+        }
+        return rows
+    }
+
     override suspend fun refresh() {
         refreshMutex.withLock {
-            val response = api.getSessions()
+            val rows = querySessions()
             updateSummaries { current ->
                 // A user-input SSE patch can overtake an in-flight REST snapshot.
                 val cachedRows = current.associateBy { it.id }
-                sortSessionSummaries(response.sessions.map { row ->
+                sortSessionSummaries(rows.map { row ->
                     val cached = cachedRows[row.id]
                     row.copy(
                         contentRevision = listOfNotNull(cached?.contentRevision, row.contentRevision).maxOrNull(),
@@ -526,6 +559,7 @@ class SessionStore(
     private companion object {
         /** `INVALIDATION_BATCH_MS` in the web reference. */
         const val REFRESH_BATCH_MS: Long = 16
+        const val CONFIRM_BATCH_MS: Long = 120
         /** Bounded LRU cap for warm session details across directory/window switches. */
         const val MAX_CACHED_DETAILS: Int = 32
     }

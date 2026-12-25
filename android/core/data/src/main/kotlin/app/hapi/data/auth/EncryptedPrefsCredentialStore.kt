@@ -10,6 +10,7 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import app.hapi.protocol.wire.HapiJson
+import java.io.IOException
 import kotlinx.serialization.encodeToString
 
 /**
@@ -56,13 +57,16 @@ class EncryptedPrefsCredentialStore(
     }
 
     override fun set(credentials: HubCredentials) {
-        prefs.edit()
+        val committed = prefs.edit()
             .putString(credentialKey(credentials.hubUrl), HapiJson.encodeToString(credentials))
             .commit()
+        if (!committed) throw IOException("Could not save the local pairing")
     }
 
     override fun delete(hubUrl: String) {
-        prefs.edit().remove(credentialKey(hubUrl)).commit()
+        if (!prefs.edit().remove(credentialKey(hubUrl)).commit()) {
+            throw IOException("Could not remove the local pairing")
+        }
     }
 
     companion object {

@@ -232,7 +232,7 @@ internal class ChatQueueController(
     private fun sendMessageChecked(steer: Boolean, referencesChecked: Boolean) {
         if (capability.configOpPending.value || capability.configurationBlocked(capability.currentDetail())) return
         if (queueBusy.value || capability.currentDetail()?.queueControl?.settled == false) return
-        if (sendInFlight.value || composer.importingShare.value) return
+        if (sendInFlight.value || composer.importingShare.value || composer.pendingPrompts.value.isNotEmpty()) return
         if (composer.attachments.hasUnsettled()) {
             emitEvent(ChatEvent.Notice(ChatNotice.AttachmentsUploading))
             return
@@ -249,6 +249,7 @@ internal class ChatQueueController(
             composer.quotes.value.map { quote -> quote.text.lines().joinToString("\n") { "> $it" } })
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
+        val scheduleRevision = composer.pendingScheduleRevision.get()
         val scheduledAt = ScheduleSend.resolvePendingSchedule(composer.pendingSchedule.value, now())
         if (scheduledAt != null && composer.attachments.items.value.isNotEmpty()) {
             emitEvent(ChatEvent.Notice(ChatNotice.ScheduleAttachmentConflict))
@@ -265,11 +266,19 @@ internal class ChatQueueController(
         composer.replaceComposerTextRaw("")
         composer.quotes.value = emptyList()
         composer.shareDraft()
-        composer.setPendingSchedule(null)
-        composer.cancelDraftJob()
         scope.launch {
             try {
-                runCatching { composer.persistComposerDraft() }
+                try {
+                    composer.persistComposerDraft()
+                    composer.scheduleMutex.withLock {
+                        if (composer.pendingScheduleRevision.get() == scheduleRevision) {
+                            composer.applyPendingScheduleLocked(null)
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    composer.restoreBeforeDispatch(input)
+                    throw cancelled
+                }
                 if (attachmentMetadata == null && scheduledAt == null &&
                     (text == "/clear" || text == "/new") &&
                     sessionStore.sessionDetail(sessionId).first()?.metadata?.capabilities?.concurrentClients == true

@@ -29,11 +29,16 @@ Pop-Location
 
 ## 手机操作
 
-- 点击聊天标题打开窗口列表，按当前目录筛选，或直达文件和最近加载的工具输出。切换窗口时会保存当前输入框草稿。
+- 工作台可按状态、Agent 和未读筛选。点「更多」可选近 24 小时或近 7 天，也可把当前列表标为已读，或确认清理历史窗口。窄屏时用 Agent 菜单多选。
+- 点击聊天标题打开窗口列表，按当前目录筛选，或直达文件和最近加载的工具输出。切换窗口时会保存当前输入框草稿。若本机草稿读写失败，点「重试读取」或「重试保存」。保存成功前，新输入只在当前应用进程暂存。
+- 模型与审批模式在输入框下方切换。空间不足时，点调节图标查看两项完整设置。等待指令插入、文件上传或分享导入时，发送和插队操作暂不可用。
 - 「核对请求」在原位展开电脑、分支、实际目录和命令参数。需要解释打回原因时点「附言」。电脑离线、请求替换或目录变化时，回到原窗口查看或重新核对。
+- 聊天里的审批卡优先预览命令。点摘要行的「查看完整输入」可检查完整参数。点「⋯」可附言，Codex 的「确认中止」会中止执行。若收到附言发送结果待核对的提示，先在原窗口确认送达情况。
 - 「新任务」支持从空项目启动。选中目录和 Agent 后可插入指令，草稿存放在本机。若未能确认首条消息的发送结果，先检查原窗口，避免重复派发。
-- 在「新任务」或聊天的「＋」菜单打开「常用指令」。全局短语在本机共用，当前目录的指令按配对目标、账号和机器分别保存。选中后点「插入」，检查草稿再发送。新建指令时可直接填入当前草稿。
-- 「动态」按最近更新排列，每个窗口显示一次。可在线标未读，已读操作可先在本机保存，恢复连接后同步。角标统计未读窗口，工作台角标统计待处理请求。
+- 在「新任务」或聊天的「＋」菜单打开「常用指令」。全局短语在本机共用，当前目录的指令按配对目标、账号和机器分别保存。空项目或目录无法确认时可用全局短语。点「插入」会在光标处加入内容，保留原文、引用和附件，检查草稿后再手动发送。新建指令时可直接填入当前草稿。
+- 「动态」中的「最近动态」按最近更新时间排列，每个窗口显示一次。可在线标未读，已读操作可先在本机保存，恢复连接后同步。动态角标统计未读窗口，工作台角标统计待处理请求。
+- 在「动态 → 本机记录」按时间回看这台手机观测到的运行和请求变化，点一条记录回到对应窗口。可以搜索标题、目录、Agent 或事件名称，点「只看请求」隐藏运行变化。小屏显示「最近／未读／记录」。
+- 每台配对电脑的每个账号最多保留 200 条本机记录。首次连接、重连和恢复归档不补写进展，快速切换的状态可能被跳过。记录只保存窗口标识、事件类型和观测时间。清除会移除当前电脑和账号的全部记录，包含筛选隐藏的记录，保留会话和未读状态。
 
 ## 修改入口
 
@@ -67,8 +72,9 @@ Navigation Compose page; Back returns one level, Close returns to the chat.
 Groups start at their latest tool, retain their position when returning from
 details, and never follow streaming updates automatically. The **Latest tool**
 toolbar action scrolls explicitly. Agent processes have their own page with
-lazy child rows. Approvals remain in the conversation or a live process page;
-ordinary tool detail pages are read-only.
+lazy child rows. Review a tool permission inline on the workbench, in the
+conversation, or on a live process page. Open the conversation to answer a
+question or review a plan. Ordinary tool detail pages are read-only.
 
 Plan proposals (`ExitPlanMode` / `exit_plan_mode`) start fully expanded in the
 conversation, rendering the complete `input.plan` Markdown before approval

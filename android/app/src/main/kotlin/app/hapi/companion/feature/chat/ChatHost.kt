@@ -85,6 +85,23 @@ internal fun ChatHost(
         viewModel.beginInspection()
         latestKeyboard?.hide()
     }
+    fun switchAfterSaving(navigate: () -> Unit) {
+        if (switching) return
+        switching = true
+        latestKeyboard?.hide()
+        scope.launch {
+            try {
+                if (viewModel.persistComposerDraft()) navigate()
+                else snackbar.showSnackbar("新输入尚未保存，请重试后再切换。")
+            } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                snackbar.showSnackbar("切换失败，已保留当前窗口。")
+            } finally {
+                switching = false
+            }
+        }
+    }
     val actions = remember(viewModel, navigation, reading) {
         object : ChatInspectionActions {
             override fun openTool(id: String) {
@@ -138,30 +155,13 @@ internal fun ChatHost(
                         transcriptList = transcriptList, readingState = reading,
                         task = latestTask, hub = hub,
                         onSwitchSession = if (onSwitchSession == null || switching) null else { id ->
-                            if (!switching && id != viewModel.sessionId) {
-                                switching = true
-                                latestKeyboard?.hide()
-                                scope.launch {
-                                    try {
-                                        viewModel.persistComposerDraft()
-                                        latestSwitch?.invoke(id)
-                                    } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        snackbar.showSnackbar("切换失败，已保留当前窗口。")
-                                    } finally {
-                                        switching = false
-                                    }
-                                }
-                            }
+                            if (id != viewModel.sessionId) switchAfterSaving { latestSwitch?.invoke(id) }
                         },
                         onOpenProjectTask = { item ->
-                            pauseReading()
-                            scope.launch { viewModel.persistComposerDraft(); onOpenProjectTask(item) }
+                            switchAfterSaving { pauseReading(); onOpenProjectTask(item) }
                         },
                         onOpenRequestSession = { id ->
-                            pauseReading()
-                            scope.launch { viewModel.persistComposerDraft(); onOpenRequestSession(id) }
+                            switchAfterSaving { pauseReading(); onOpenRequestSession(id) }
                         },
                     )
                 }
@@ -326,7 +326,7 @@ private fun ToolReader(
         back = back,
         close = close,
         bottomBar = {
-            if (showPendingApprovalBar && permission != null && interactions != null) {
+            if (showPendingApprovalBar) {
                 Surface(
                     tonalElevation = 2.dp,
                     shadowElevation = 4.dp,

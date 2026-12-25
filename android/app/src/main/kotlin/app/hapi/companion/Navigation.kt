@@ -1,10 +1,14 @@
 package app.hapi.companion
 
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -14,11 +18,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
@@ -143,6 +150,15 @@ object Routes {
     const val SETTINGS_STORAGE = "settings/storage"
 }
 
+@Composable
+private fun WorkspaceLoading() {
+    Surface(Modifier.fillMaxSize()) {
+        Box(contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+    }
+}
+
 /**
  * Root navigation: `pairing` (start when no active hub) ⇄ `home` (session
  * list) → `chat/{sessionId}`. Reacts to the graph's cross-cutting flows —
@@ -156,14 +172,16 @@ fun HapiNavigation() {
     val graph = LocalAppGraph.current
     val ready by graph.ready.collectAsState()
     if (!ready) {
-        // Sub-frame gap while the persisted hub roster loads.
-        Surface(modifier = Modifier.fillMaxSize()) {}
+        WorkspaceLoading()
         return
     }
 
     val navController = rememberNavController()
     val registryState by graph.hubRegistry.state.collectAsState()
-    val activeHubGraph by graph.activeHubGraph.collectAsState()
+    val observedGraph by graph.activeHubGraph.collectAsState()
+    val activeHubGraph by rememberUpdatedState(observedGraph?.takeIf {
+        it.hubUrl == registryState.activeHubUrl && it.pairingRevision == registryState.pairingRevision
+    })
     val shares by graph.shareInbox.batches.collectAsState()
     val pendingShare = shares.firstOrNull()
     val shareIntakeFailed by graph.shareIntakeFailed.collectAsState()
@@ -176,6 +194,9 @@ fun HapiNavigation() {
 
     // Silent re-auth gave up for good: back to pairing, with the reason.
     val terminalContext = LocalContext.current
+    suspend fun switchHub(url: String) = terminalContext.changeLocalPairing("切换电脑") {
+        graph.hubRegistry.setActiveHub(url)
+    }
     LaunchedEffect(navController, terminalContext) {
         graph.authTerminals.collect { terminal ->
             if (terminal.hubUrl == graph.hubRegistry.activeHubUrl) {
@@ -208,7 +229,7 @@ fun HapiNavigation() {
 
     // Last hub signed out (or roster wiped): nothing to show but pairing.
     // Any other active-hub change invalidates an open chat (old hub's session).
-    LaunchedEffect(registryState.activeHubUrl) {
+    LaunchedEffect(registryState.activeHubUrl, registryState.pairingRevision) {
         val activeHubUrl = registryState.activeHubUrl
         if (activeHubUrl == null) {
             val onPairing = navController.currentDestination
@@ -243,7 +264,10 @@ fun HapiNavigation() {
                 return@LaunchedEffect
             }
             if (hubUrl != target.hubUrl) {
-                graph.hubRegistry.setActiveHub(target.hubUrl)
+                if (!switchHub(target.hubUrl)) {
+                    // Keep the shared files available in the picker so the user can retry.
+                    graph.runShareAction { graph.shareInbox.clearTarget(share.id) }
+                }
                 return@LaunchedEffect
             }
             if (activeHubGraph?.hubUrl != hubUrl) return@LaunchedEffect
@@ -300,13 +324,15 @@ fun HapiNavigation() {
     NavHost(navController = navController, startDestination = startDestination) {
         composable(Routes.SHARE, arguments = listOf(navArgument("requestId") { type = NavType.StringType })) { entry ->
             val batch = shares.find { it.id == entry.arguments?.getString("requestId") } ?: return@composable
-            val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
+            val hubGraph = activeHubGraph ?: return@composable
             val holder = viewModel<ShareViewModelHolder>(factory = viewModelFactory { ShareViewModelHolder() })
             val models = holder.forHub(hubGraph)
             val selection by models.target.state.collectAsState()
             LaunchedEffect(selection.resolvedSessionId, batch.id, hubGraph) {
                 val sessionId = selection.resolvedSessionId ?: return@LaunchedEffect
-                if (graph.hubRegistry.activeHubUrl != hubGraph.hubUrl || graph.activeHubGraph.value !== hubGraph) return@LaunchedEffect
+                val active = graph.hubRegistry.state.value
+                if (active.activeHubUrl != hubGraph.hubUrl || active.pairingRevision != hubGraph.pairingRevision ||
+                    graph.activeHubGraph.value !== hubGraph) return@LaunchedEffect
                 try {
                     graph.shareInbox.setTarget(batch.id, ShareTarget(hubGraph.hubUrl, sessionId))
                     models.target.consumed()
@@ -319,7 +345,7 @@ fun HapiNavigation() {
             ShareScreen(
                 batch = batch, hubUrl = hubGraph.hubUrl, pairedHubs = registryState.hubs,
                 sessions = models.sessions, target = models.target,
-                onSwitchHub = { hub -> navigationScope.launch { graph.hubRegistry.setActiveHub(hub) } },
+                onSwitchHub = { hub -> navigationScope.launch { switchHub(hub) } },
                 onRetryFile = { id -> navigationScope.launch { graph.runShareAction { graph.shareInbox.retry(batch.id, id) } } },
                 onRemoveFile = { id -> navigationScope.launch { graph.runShareAction { graph.shareInbox.removeFile(batch.id, id) } } },
                 onCancel = { navigationScope.launch { graph.runShareAction {
@@ -329,10 +355,12 @@ fun HapiNavigation() {
             )
         }
         composable(Routes.HOME) {
-            val activeHubUrl = registryState.activeHubUrl ?: return@composable
-            val hubGraph = activeHubGraph ?: return@composable
-            if (hubGraph.hubUrl != activeHubUrl) return@composable
-            val scope = rememberCoroutineScope()
+            val activeHubUrl = registryState.activeHubUrl
+            val hubGraph = activeHubGraph
+            if (activeHubUrl == null || hubGraph == null) {
+                WorkspaceLoading()
+                return@composable
+            }
             val holder = viewModel<SessionListViewModelHolder>(
                 key = "sessions",
                 factory = viewModelFactory { SessionListViewModelHolder() },
@@ -342,9 +370,11 @@ fun HapiNavigation() {
                 viewModel = holder.forHub(hubGraph),
                 activeHubUrl = activeHubUrl,
                 pairedHubs = registryState.hubs,
-                onSwitchHub = { hub -> scope.launch { graph.hubRegistry.setActiveHub(hub) } },
+                onSwitchHub = { hub -> navigationScope.launch { switchHub(hub) } },
                 onPairAnotherHub = { navController.navigate(Routes.PAIRING) },
-                onSignOut = { scope.launch { graph.signOut(activeHubUrl) } },
+                onSignOut = { navigationScope.launch {
+                    terminalContext.changeLocalPairing("移除本机配对") { graph.signOut(activeHubUrl) }
+                } },
                 onOpenSession = { sessionId -> navController.navigate(Routes.chat(sessionId)) },
                 onNewSession = { navController.navigate(Routes.newSession()) },
                 onOpenUsage = { navController.navigate(Routes.SETTINGS_USAGE) },
@@ -382,7 +412,7 @@ fun HapiNavigation() {
             arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
         ) { entry ->
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
-            val hubGraph = activeHubGraph?.takeIf { it.hubUrl == registryState.activeHubUrl } ?: return@composable
+            val hubGraph = activeHubGraph ?: return@composable
             val appContext = LocalContext.current.applicationContext
             // Pure SSE-backed native session chat (RL-3: zero periodic HarnessTask HTTP polling).
             val task: HarnessTask? = null
@@ -661,6 +691,19 @@ fun HapiNavigation() {
 }
 
 private data class ComposedChat(val hubUrl: String, val viewModel: ChatViewModel)
+
+internal suspend fun Context.changeLocalPairing(action: String, change: suspend () -> Boolean): Boolean {
+    val message = try {
+        if (change()) return true
+        "这台电脑已不在配对列表，请重新配对。"
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        "${action}失败，请检查手机存储空间后重试。"
+    }
+    Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+    return false
+}
 
 private suspend fun AppGraph.runShareAction(action: suspend () -> Unit) {
     try {

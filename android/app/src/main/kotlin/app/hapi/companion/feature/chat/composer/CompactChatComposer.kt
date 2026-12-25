@@ -79,10 +79,9 @@ internal fun CompactChatComposer(
     LaunchedEffect(state.text) {
         if (value.text != state.text) value = TextFieldValue(state.text, selection())
     }
-    val hasContent = state.text.isNotBlank() || attachments.isNotEmpty() || referencesPresent
-    val canSend = hasContent && !state.isSending && !state.sendBlocked &&
-        attachments.all { it.status == ComposerAttachmentStatus.Ready }
-    val showAbort = !hasContent && state.canSteer
+    val actions = state.actions(attachments, referencesPresent, supportsSteer)
+    val canSend = actions.canSend
+    val showAbort = !actions.hasDraft && state.canSteer && !state.isImportingShare
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         if (slashSuggestions.isNotEmpty()) {
@@ -210,7 +209,7 @@ internal fun CompactChatComposer(
                         }
                     },
                 )
-                if (supportsSteer && onSendSteer != null && state.canSteer && canSend) {
+                if (actions.canSteer && onSendSteer != null) {
                     Surface(
                         onClick = onSendSteer,
                         shape = RoundedCornerShape(50),

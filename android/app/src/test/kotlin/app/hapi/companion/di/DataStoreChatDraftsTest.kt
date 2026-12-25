@@ -1,9 +1,14 @@
 package app.hapi.companion.di
 
+import app.hapi.companion.feature.chat.composer.DraftQuote
+import app.hapi.companion.feature.chat.composer.SavedComposer
+import app.hapi.companion.feature.chat.composer.SavedInput
 import app.hapi.companion.testPreferencesDataStore
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +20,33 @@ import org.junit.rules.TemporaryFolder
 
 class DataStoreChatDraftsTest {
     @get:Rule val tmp = TemporaryFolder()
+
+    @Test fun `a single composer snapshot keeps the plain draft quotes and selection in sync`() = runTest {
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val store = testPreferencesDataStore(scope, File(tmp.root, "drafts.preferences_pb"))
+            val drafts = DataStoreChatDrafts(store, "https://drafts.example")
+            val quote = DraftQuote("id", "keep")
+            val saved = SavedComposer(SavedInput("original", quotes = listOf(quote), selectionStart = 1, selectionEnd = 4))
+            drafts.saveComposer("s", saved)
+            assertEquals("original", drafts.load("s"))
+            assertEquals(saved, drafts.loadComposer("s"))
+
+            val empty = SavedComposer(SavedInput(" ", quotes = listOf(quote), selectionStart = 1, selectionEnd = 1))
+            drafts.saveComposer("s", empty)
+            assertNull(drafts.load("s"))
+            assertEquals(empty, drafts.loadComposer("s"))
+            drafts.live("s").value = empty
+            drafts.saveComposer("s", saved)
+            assertNull(drafts.load("s"))
+            assertEquals(empty, drafts.loadComposer("s"))
+            drafts.saveState("s", "composer", "{")
+            assertFailsWith<IllegalArgumentException> { drafts.loadComposer("s") }
+            assertEquals("{", drafts.loadState("s", "composer"))
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
 
     @Test fun `share append and receipt persist together across holder recreation and later edits`() = runTest {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())

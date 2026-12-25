@@ -2,4 +2,5 @@
 <resources>
     <color name="hapi_coral">#B34728</color>
     <color name="hapi_warm_white">#F8F8F5</color>
+    <color name="hapi_launch_background">@color/hapi_warm_white</color>
 </resources>

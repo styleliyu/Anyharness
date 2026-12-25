@@ -6,6 +6,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 
+// AgentConnectorManifestSchema also allows custom ACP connectors.
+private val agentFilterId = Regex("[a-z0-9][a-z0-9_-]{0,63}")
+
+internal fun normalizeAgentFilters(values: Iterable<String>): Set<String> =
+    values.mapNotNullTo(mutableSetOf()) { it.trim().lowercase().takeIf(agentFilterId::matches) }
+
 /**
  * Process-wide reactive mirror of [HarnessPrefs] feature switches so Compose UI
  * and services react immediately with zero stale fake switches (RL-4).
@@ -102,9 +108,9 @@ internal class HarnessPrefs(context: Context) {
         HarnessPrefsRuntime.updateDiffSoftWrapEnabled(enabled)
     }
     fun selectedAgentFlavors(): Set<String> =
-        list("ui:selected_agent_flavors").map { it.lowercase() }.filter { it in setOf("agy", "codex", "dsh") }.toSet()
+        normalizeAgentFilters(list("ui:selected_agent_flavors"))
     fun setSelectedAgentFlavors(flavors: Set<String>) {
-        val normalized = flavors.map { it.lowercase() }.filter { it in setOf("agy", "codex", "dsh") }.toSet()
+        val normalized = normalizeAgentFilters(flavors)
         saveList("ui:selected_agent_flavors", normalized.sorted())
         HarnessPrefsRuntime.updateSelectedAgentFlavors(normalized)
     }

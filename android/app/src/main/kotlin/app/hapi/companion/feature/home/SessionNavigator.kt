@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -16,6 +18,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,7 +38,17 @@ import app.hapi.protocol.wire.SessionSummary
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
-internal enum class NavigatorMode(val title: String) { WINDOWS("窗口"), ACTIVITY("最近动态"), UNREAD("未读") }
+internal enum class NavigatorMode(val title: String, val shortTitle: String = title) {
+    WINDOWS("窗口"),
+    ACTIVITY("最近动态", "最近"),
+    UNREAD("未读"),
+    HISTORY("本机记录", "记录");
+
+    companion object {
+        val activityTabs = listOf(ACTIVITY, UNREAD, HISTORY)
+        val windowTabs = listOf(WINDOWS, ACTIVITY, UNREAD)
+    }
+}
 
 private fun SessionSummary.directoryIdentity(): String? {
     val machine = metadata?.machineId?.takeIf(String::isNotBlank) ?: return null
@@ -122,14 +139,60 @@ internal fun SessionNavigator(
     currentId: String?,
     onSelect: (String) -> Unit,
 ) {
+    val tabs = if (currentId == null) NavigatorMode.activityTabs else NavigatorMode.windowTabs
+    var selection by rememberSaveable(hub.hubUrl, currentId) { mutableStateOf(tabs.first()) }
+    val mode = selection.takeIf { it in tabs } ?: tabs.first()
+    Column(Modifier.fillMaxSize()) {
+        if (currentId == null) ActivityTabs(mode) { selection = it }
+        if (mode == NavigatorMode.HISTORY) {
+            ActivityHistoryPane(hub, query, onSelect)
+        } else {
+            NavigatorWindowList(hub, query, currentId, onSelect, mode) { selection = it }
+        }
+    }
+}
+
+@Composable
+private fun ActivityTabs(mode: NavigatorMode, onSelect: (NavigatorMode) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val compact = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.2f
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup()) {
+        NavigatorMode.activityTabs.forEach { tab ->
+            val active = mode == tab
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                    .background(if (active) colors.surfaceContainerHighest else colors.background)
+                    .selectable(active, role = Role.Tab) { onSelect(tab) }
+                    .heightIn(min = 48.dp).padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (compact) tab.shortTitle else tab.title,
+                    modifier = if (compact) Modifier.clearAndSetSemantics { contentDescription = tab.title } else Modifier,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) colors.onSurface else colors.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigatorWindowList(
+    hub: HubGraph,
+    query: String,
+    currentId: String?,
+    onSelect: (String) -> Unit,
+    mode: NavigatorMode,
+    onModeChange: (NavigatorMode) -> Unit,
+) {
     val sessions by hub.sessionStore.sessions.collectAsState()
     val seen by hub.lastSeenStore.state.collectAsState()
     val machines by hub.machineStore.machines.collectAsState()
     val connection by hub.sseEngine.connectionState(SseSubscriptionKey.Global).collectAsState()
     val current = sessions.firstOrNull { it.id == currentId }
-    var mode by rememberSaveable(hub.hubUrl, currentId) {
-        mutableStateOf(if (currentId == null) NavigatorMode.ACTIVITY else NavigatorMode.WINDOWS)
-    }
     var sameDirectory by rememberSaveable(hub.hubUrl, currentId) { mutableStateOf(false) }
     val limit = sameDirectory && current?.directoryIdentity() != null
     val rows = remember(sessions, seen, query, mode, limit, current) {
@@ -162,13 +225,13 @@ internal fun SessionNavigator(
     val list = rememberLazyListState()
     LaunchedEffect(mode, limit, query) { list.scrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
-        Row(
+        if (currentId != null) Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            NavigatorMode.entries.filter { currentId != null || it != NavigatorMode.WINDOWS }.forEach { choice ->
+            NavigatorMode.windowTabs.forEach { choice ->
                 FilterChip(
-                    selected = choice == mode, onClick = { mode = choice },
+                    selected = choice == mode, onClick = { onModeChange(choice) },
                     label = { Text(choice.title) }, colors = hapiFilterChipColors(),
                 )
             }

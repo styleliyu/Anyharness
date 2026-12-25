@@ -944,11 +944,13 @@ class NewSessionViewModelTest {
 
         vm.setAgent("agy")
         advanceUntilIdle()
-        assertTrue(vm.uiState.value.permission is PermissionUi.YoloToggle)
+        assertEquals("无限制", (vm.uiState.value.permission as PermissionUi.YoloToggle).nativeModeLabel)
 
         vm.setAgent("codex")
         advanceUntilIdle()
-        assertTrue(vm.uiState.value.permission is PermissionUi.NativeSelect)
+        val options = (vm.uiState.value.permission as PermissionUi.NativeSelect).options
+        assertEquals(listOf("default", "read-only", "autoReview", "yolo"), options.map { it.value })
+        assertEquals(listOf("按需审批", "只读", "自动审核", "跳过审批"), options.map { it.label })
     }
 
     @Test

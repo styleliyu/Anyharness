@@ -42,6 +42,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.LocalChatInteractions
+import app.hapi.companion.feature.chat.PermissionRowOverride
+import app.hapi.companion.feature.chat.ToolCardPresentation
 import app.hapi.companion.feature.chat.permissions.PermissionVerdictLabel
 import app.hapi.companion.feature.chat.permissions.PermissionVerdicts
 import app.hapi.companion.ui.theme.HapiTheme
@@ -78,6 +80,10 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
         app.hapi.companion.feature.chat.toolSummaryPresentation(tool, basePath, resources)
     }
     val inspection = app.hapi.companion.feature.chat.LocalChatInspection.current
+    val interactions = LocalChatInteractions.current
+    val permission = tool.permission
+    val pending = permission?.status == "pending" && interactions != null
+    val override = permission?.let { interactions?.permissionOverrides?.get(it.id) }
     val steps = processSteps ?: block.children.size.takeIf { app.hapi.companion.feature.chat.opensToolProcess(block) }
     val planProposal = isPlanProposalTool(tool.name)
     // An output-first placeholder can acquire its real tool name later. Open a
@@ -90,12 +96,17 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
         modifier = modifier.fillMaxWidth(),
     ) {
         Column {
-            ToolSummaryRow(
-                presentation, tool.state, expanded = expanded.takeIf { planProposal },
-                onClick = {
-                    if (planProposal) expanded = !expanded else inspection?.openTool(block.id)
-                },
-            )
+            if (pending && !planProposal && override != PermissionRowOverride.AlreadyHandled) {
+                val preview = remember(presentation, tool.name, tool.input) { presentation.approvalPreview(tool) }
+                ApprovalSummary(preview, inspection != null) { inspection?.openTool(block.id) }
+            } else {
+                ToolSummaryRow(
+                    presentation, tool.state, expanded = expanded.takeIf { planProposal },
+                    onClick = {
+                        if (planProposal) expanded = !expanded else inspection?.openTool(block.id)
+                    },
+                )
+            }
 
             if (planProposal && expanded) {
                 ToolCallBody(
@@ -106,33 +117,18 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
             }
 
             if (planProposalMarkdown(tool) != null) {
-                LocalChatInteractions.current?.let { interactions ->
-                    CodexPlanActionsView(planId = tool.id, interactions = interactions)
-                }
+                interactions?.let { CodexPlanActionsView(planId = tool.id, interactions = it) }
             }
 
-            tool.permission?.let { permission ->
-                val interactions = LocalChatInteractions.current
-                if (permission.status == "pending" && interactions != null) {
-                    Surface(color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)) {
-                        Column {
-                            Text(
-                                stringResource(R.string.chat_tool_awaiting_approval),
-                                style = MaterialTheme.typography.labelLarge,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                            androidx.compose.material3.TextButton(onClick = { inspection?.openTool(block.id) }) {
-                                Text(stringResource(R.string.chat_view_full_input))
-                            }
-                            PendingPermissionFooter(
-                                tool = tool, requestId = permission.id, flavor = interactions.flavor,
-                                override = interactions.permissionOverrides[permission.id],
-                                onAction = interactions.resolvePermission,
-                            )
-                        }
-                    }
-                } else PermissionStateRow(permission, tool, interactions?.flavor)
-            }
+            if (pending) {
+                if (planProposal && override != PermissionRowOverride.AlreadyHandled) {
+                    ApprovalSummary(null, inspection != null) { inspection?.openTool(block.id) }
+                }
+                PendingPermissionFooter(
+                    tool = tool, requestId = permission.id, flavor = interactions.flavor,
+                    override = override, onAction = interactions.resolvePermission,
+                )
+            } else if (permission != null) PermissionStateRow(permission, tool, interactions?.flavor)
             if (steps != null) {
                 androidx.compose.material3.TextButton(onClick = { inspection?.openTool(block.id) }) {
                     Text(stringResource(R.string.chat_view_process, steps))
@@ -143,8 +139,35 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
 }
 
 @Composable
+private fun ApprovalSummary(preview: String?, canInspect: Boolean, inspect: () -> Unit) {
+    val fullInput = stringResource(R.string.chat_view_full_input)
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable(enabled = canInspect, onClickLabel = fullInput, onClick = inspect)
+            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.chat_tool_awaiting_approval), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary,
+            )
+            if (canInspect) {
+                Text(fullInput, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        if (preview != null) {
+            Text(
+                preview, style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun ToolSummaryRow(
-    presentation: app.hapi.companion.feature.chat.ToolCardPresentation,
+    presentation: ToolCardPresentation,
     state: String,
     expanded: Boolean? = null,
     onClick: () -> Unit,

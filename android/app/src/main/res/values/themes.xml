@@ -2,5 +2,7 @@
 <resources>
     <!-- Framework theme only carries the pre-Compose window; real theming is
          Material3 in ui/theme/Theme.kt. -->
-    <style name="Theme.HapiCompanion" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.HapiCompanion" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/hapi_launch_background</item>
+    </style>
 </resources>

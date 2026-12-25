@@ -134,6 +134,8 @@ class ChatViewModel(
 
     private var sseJob: Job? = null
     private var initJob: Job? = null
+    private var draftRestoreJob: Job? = null
+    private var draftSaveRetry: Job? = null
     private var thinkingReconcileJob: Job? = null
     private var olderJob: Job? = null
     private var jumpJob: Job? = null
@@ -219,6 +221,8 @@ class ChatViewModel(
 
     // Public controller-backed state flows
     val editingQueue: MutableStateFlow<Boolean> get() = composerController.editingQueue
+    internal val draftRestore get() = composerController.draftRestore
+    internal val draftSaveFailed: StateFlow<Boolean> get() = composerController.draftSaveFailed
     val hasQueueDraft: MutableStateFlow<Boolean> get() = composerController.hasQueueDraft
     val quotes: MutableStateFlow<List<DraftQuote>> get() = composerController.quotes
     val attachments: ComposerAttachments get() = composerController.attachments
@@ -274,16 +278,19 @@ class ChatViewModel(
 
     val composer: StateFlow<ComposerUiState> = combine(
         composerController.composerDraft,
-        queueController.sendInFlight,
+        combine(queueController.sendInFlight, composerController.pendingPrompts) { sending, prompts ->
+            sending to prompts.isNotEmpty()
+        },
         sessionStateFlow(),
         composerController.composerFocusRequest,
         composerController.importingShare,
-    ) { draft, sending, session, focusRequest, importing ->
+    ) { draft, send, session, focusRequest, importing ->
+        val (sending, awaitingPrompt) = send
         ComposerUiState(
             text = draft.text,
             isSending = sending,
             canSteer = session.thinking && session.active,
-            sendBlocked = session.configurationBlocked,
+            sendBlocked = session.configurationBlocked || awaitingPrompt,
             focusRequest = focusRequest,
             isImportingShare = importing,
             caretPosition = draft.selectionEnd,
@@ -378,6 +385,7 @@ class ChatViewModel(
                 }
             }
             windowStore.value = store
+            restoreDraftIfNeeded()
             historyObserver?.cancel()
             historyObserver = uiScope.launch {
                 store.state.collect { window ->
@@ -440,9 +448,13 @@ class ChatViewModel(
                     runCatching { store.reconcileQueuedState() }
                 }
             }
-            if (!composerController.draftReady.isCompleted) launch {
-                withContext(workerContext) { restoreDraft() }
-                composerController.finishDraftRestore()
+            launch(workerContext) {
+                capabilityController.pendingTaskControl = readControl("task-control") {
+                    HapiJson.decodeFromString(SavedTaskControl.serializer(), it)
+                }
+                queueController.pendingQueueRequest = readControl("queue-control") {
+                    HapiJson.decodeFromString(QueueControlRequest.serializer(), it)
+                }
             }
             withContext(workerContext) { loadDetail() }
             withContext(workerContext) { capabilityController.refreshTaskControl() }
@@ -451,6 +463,7 @@ class ChatViewModel(
 
     @MainThread
     fun stop() {
+        if (!started) return
         started = false
         historyObserver?.cancel()
         historyObserver = null
@@ -459,6 +472,8 @@ class ChatViewModel(
         thinkingReconcileJob?.cancel()
         thinkingReconcileJob = null
         initJob?.cancel()
+        draftRestoreJob?.cancel()
+        draftSaveRetry?.cancel()
         cancelHistory()
         jumpJob?.cancel()
         jumpJob = null
@@ -635,20 +650,24 @@ class ChatViewModel(
         }
     }
 
-    private suspend fun restoreDraft() {
-        try {
-            capabilityController.pendingTaskControl = drafts?.loadState(sessionId, "task-control")?.let {
-                runCatching { HapiJson.decodeFromString(SavedTaskControl.serializer(), it) }.getOrNull()
-            }
-            queueController.pendingQueueRequest = drafts?.loadState(sessionId, "queue-control")?.let {
-                runCatching { HapiJson.decodeFromString(QueueControlRequest.serializer(), it) }.getOrNull()
-            }
-            composerController.restoreComposerDraft()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Ordinary chat remains usable when local draft storage fails.
-        }
+    private suspend fun <T> readControl(slot: String, decode: (String) -> T): T? = try {
+        drafts?.loadState(sessionId, slot)?.let(decode)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    @MainThread
+    internal fun restoreDraftIfNeeded() {
+        if (!started || draftRestoreJob?.isActive == true || draftRestore.value == DraftRestore.Ready) return
+        draftRestoreJob = uiScope.launch { composerController.restoreComposerDraft() }
+    }
+
+    @MainThread
+    internal fun retryDraftSave() {
+        if (!started || !draftSaveFailed.value || draftSaveRetry?.isActive == true) return
+        draftSaveRetry = uiScope.launch { composerController.saveComposerState() }
     }
 
     // ------------------------------------------------- controller delegations --
@@ -789,20 +808,17 @@ class ChatViewModel(
     // ---------------------------------------------------------- permissions --
 
     fun resolvePermission(requestId: String, action: PermissionAction) {
-        if (permissionOverrides.value.containsKey(requestId)) return
-        permissionOverrides.update { it + (requestId to PermissionRowOverride.Resolving) }
+        permissionOverrides.update { current ->
+            if (requestId in current) return
+            current + (requestId to PermissionRowOverride.Resolving)
+        }
         scope.launch {
             try {
                 when (action) {
                     PermissionAction.Deny -> api.denyPermission(sessionId, requestId)
                     PermissionAction.Abort -> api.denyPermission(sessionId, requestId, decision = "abort")
-                    is PermissionAction.DenyWithNote -> {
+                    is PermissionAction.DenyWithNote ->
                         api.denyPermission(sessionId, requestId, decision = if (action.abort) "abort" else null)
-                        val note = action.note.trim()
-                        if (note.isNotEmpty()) {
-                            runCatching { api.sendMessage(sessionId, SendMessageRequest(text = note)) }
-                        }
-                    }
                     else -> api.approvePermission(sessionId, requestId, approveBody(requestId, action))
                 }
             } catch (cancellation: CancellationException) {
@@ -820,7 +836,25 @@ class ChatViewModel(
                     permissionOverrides.update { it - requestId }
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed(error.message)))
                 }
+                return@launch
             }
+            if (action is PermissionAction.DenyWithNote) sendDenialNote(action)
+        }
+    }
+
+    private suspend fun sendDenialNote(action: PermissionAction.DenyWithNote) {
+        val note = action.note.trim()
+        if (note.isEmpty()) return
+        val confirmed = try {
+            api.sendMessage(sessionId, SendMessageRequest(text = note)).ok
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!confirmed) {
+            val decision = if (action.abort) "已中止" else "已打回"
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.SendFailed("$decision，附言发送结果待核对")))
         }
     }
 

@@ -96,7 +96,7 @@ internal fun SessionOriginBadge(origin: String?, modifier: Modifier = Modifier) 
 
 private val activityTime = DateTimeFormatter.ofPattern("M月d日 HH:mm")
 
-private fun formatActivityTime(epoch: Long) = Instant.ofEpochMilli(epoch).atZone(ZoneId.systemDefault()).format(activityTime)
+internal fun formatActivityTime(epoch: Long) = Instant.ofEpochMilli(epoch).atZone(ZoneId.systemDefault()).format(activityTime)
 
 internal fun formatRelativeTime(timestampMs: Long?): String {
     if (timestampMs == null || timestampMs <= 0L) return ""

@@ -6,6 +6,7 @@ import app.hapi.companion.feature.chat.attachments.PreparedAttachment
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.DraftQuote
+import app.hapi.companion.feature.chat.composer.PendingDraft
 import app.hapi.companion.feature.chat.composer.PendingSchedule
 import app.hapi.companion.feature.chat.composer.SavedComposer
 import app.hapi.companion.feature.chat.composer.SavedInput
@@ -59,6 +60,7 @@ import app.hapi.protocol.wire.SlashCommandsResponse
 import app.hapi.protocol.wire.SteerQueuedMessageResponse
 import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.UploadFileResponse
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -67,9 +69,13 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -167,6 +173,8 @@ private class InteractionMachineStore : MachineListStore {
 private class RecordingChatApi : ChatSessionApi {
     val sendCalls = MutableStateFlow<List<Pair<String, SendMessageRequest>>>(emptyList())
     val sendFailures = ArrayDeque<Exception?>()
+    var sendOk = true
+    var lastSendJob: Job? = null
 
     var resumeResult: ResumeSessionResponse? = null
     val resumeCalls = MutableStateFlow<List<Pair<String, String?>>>(emptyList())
@@ -182,6 +190,7 @@ private class RecordingChatApi : ChatSessionApi {
     val approveCalls = MutableStateFlow<List<Pair<String, ApprovePermissionRequest>>>(emptyList())
     var approveFailure: Exception? = null
     val denyCalls = MutableStateFlow<List<Pair<String, String?>>>(emptyList())
+    var denyFailure: Exception? = null
 
     val configCalls = MutableStateFlow<List<String>>(emptyList())
     var configFailure: Exception? = null
@@ -210,9 +219,10 @@ private class RecordingChatApi : ChatSessionApi {
         QueuedStateResponse(queuedLocalIds = localIds, invokedLocalMessages = emptyList())
 
     override suspend fun sendMessage(sessionId: String, message: SendMessageRequest): SendMessageResponse {
+        lastSendJob = kotlin.coroutines.coroutineContext[Job]
         sendCalls.value = sendCalls.value + (sessionId to message)
         sendFailures.removeFirstOrNull()?.let { throw it }
-        return SendMessageResponse(ok = true, sessionId = sessionId)
+        return SendMessageResponse(ok = sendOk, sessionId = sessionId)
     }
 
     override suspend fun cancelMessage(sessionId: String, messageId: String): CancelMessageResponse {
@@ -256,6 +266,7 @@ private class RecordingChatApi : ChatSessionApi {
 
     override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?) {
         denyCalls.value = denyCalls.value + (requestId to decision)
+        denyFailure?.let { throw it }
     }
 
     override suspend fun setPermissionMode(sessionId: String, mode: String) {
@@ -323,6 +334,9 @@ private class RecordingChatApi : ChatSessionApi {
 }
 
 private class FakeDrafts : ChatDrafts {
+    private val paused = mutableMapOf<String, PendingDraft>()
+    override fun hold(sessionId: String, draft: PendingDraft) { paused[sessionId] = draft }
+    override fun resume(sessionId: String) = paused.remove(sessionId)
     var liveEnabled = false
     private val liveDraft = MutableStateFlow<app.hapi.companion.feature.chat.composer.SavedComposer?>(null)
     override fun live(sessionId: String) = if (liveEnabled) liveDraft else null
@@ -330,8 +344,30 @@ private class FakeDrafts : ChatDrafts {
     val sharedReceipts = mutableSetOf<Pair<String, String>>()
     var loadGate: CompletableDeferred<Unit>? = null
     var loadGateKey: String? = null
+    var failNextRead: String? = null
+    var saveFailure: Exception? = null
+    var delaySave: String? = null
+    val saving = CompletableDeferred<Unit>()
+    val releaseSave = CompletableDeferred<Unit>()
+    val delayedSaveDone = CompletableDeferred<Unit>()
+    override suspend fun saveComposer(sessionId: String, saved: SavedComposer) {
+        val delay = delaySave == saved.current.text
+        val failure = saveFailure
+        if (delay) {
+            saving.complete(Unit)
+            releaseSave.await()
+        }
+        failure?.let { throw it }
+        super.saveComposer(sessionId, saved)
+        if (delay) delayedSaveDone.complete(Unit)
+    }
+
     override suspend fun load(sessionId: String): String? {
         if (loadGateKey == null || sessionId == loadGateKey) loadGate?.await()
+        if (sessionId == failNextRead) {
+            failNextRead = null
+            throw java.io.IOException("Draft unavailable")
+        }
         return map[sessionId]
     }
     override suspend fun appendSharedText(sessionId: String, requestId: String, currentText: String, text: String): String {
@@ -403,9 +439,9 @@ private class InteractionHarness(
     testScope: TestScope,
     detail: Session = detail(),
     val drafts: FakeDrafts = FakeDrafts(),
+    val scope: CoroutineScope = testScope.backgroundScope,
 ) {
     val api = RecordingChatApi()
-    val scope = testScope.backgroundScope
     val sessionStore = InteractionSessionStore().apply {
         detailToLoad = detail
         setDetail(detail)
@@ -442,6 +478,337 @@ private class InteractionHarness(
 // ------------------------------------------------------------------ tests --
 
 class ChatViewModelInteractionTest {
+    private fun FakeDrafts.seedDraft(): SavedInput {
+        val original = SavedInput(
+            text = "leftright",
+            attachments = listOf(DraftAttachment(AttachmentMetadata("ref", "guide.md", "text/plain", 2, "/repo/guide.md"), computerReference = true)),
+            quotes = listOf(DraftQuote("quote", "keep me")),
+            selectionStart = 1,
+            selectionEnd = 4,
+        )
+        liveEnabled = true
+        map[IX_SESSION] = original.text
+        map["$IX_SESSION:composer"] = HapiJson.encodeToString(SavedComposer(original))
+        return original
+    }
+
+    @Test fun `failure of either control slot cannot block the composer or lose a pending prompt`() = runTest {
+        for (slot in listOf("task-control", "queue-control")) {
+            val harness = InteractionHarness(this)
+            val original = harness.drafts.seedDraft()
+            harness.drafts.failNextRead = "$IX_SESSION:$slot"
+            val vm = harness.viewModel
+            vm.insertSavedPrompt("inspect")
+            vm.start()
+            testScheduler.runCurrent()
+            vm.persistComposerDraft()
+
+            assertNull(harness.drafts.failNextRead)
+            assertEquals(DraftRestore.Ready, vm.draftRestore.value)
+            assertEquals("left\ninspect\nright", vm.composer.value.text)
+            assertEquals(original.quotes, vm.quotes.value)
+            assertEquals(original.attachments, vm.attachments.snapshot())
+            assertEquals(vm.composer.value.text, harness.drafts.loadComposer(IX_SESSION)?.current?.text)
+            assertTrue(harness.api.sendCalls.value.isEmpty())
+            vm.stop()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun `failed text and structured reads block every writer until one successful retry`() = runTest {
+        for (key in listOf(IX_SESSION, "$IX_SESSION:composer")) {
+            val harness = InteractionHarness(this)
+            val original = harness.drafts.seedDraft()
+            val before = harness.drafts.map.toMap()
+            harness.drafts.failNextRead = key
+            val vm = harness.viewModel
+            vm.insertSavedPrompt("inspect")
+            vm.start()
+            testScheduler.runCurrent()
+            assertEquals(DraftRestore.Failed, vm.draftRestore.value)
+            assertTrue(vm.composer.value.text.isEmpty())
+            vm.addQuote("new quote")
+            vm.persistComposerDraft()
+            testScheduler.advanceTimeBy(30)
+            testScheduler.runCurrent()
+            assertNull(harness.drafts.live(IX_SESSION)?.value)
+            assertEquals(before, harness.drafts.map)
+
+            vm.restoreDraftIfNeeded()
+            vm.restoreDraftIfNeeded()
+            testScheduler.runCurrent()
+            assertEquals(DraftRestore.Ready, vm.draftRestore.value)
+            assertEquals("left\ninspect\nright", vm.composer.value.text)
+            assertEquals(listOf("keep me", "new quote"), vm.quotes.value.map { it.text })
+            assertEquals(original.attachments, vm.attachments.snapshot())
+            vm.persistComposerDraft()
+            assertEquals(harness.drafts.live(IX_SESSION)?.value, harness.drafts.loadComposer(IX_SESSION))
+            assertTrue(harness.api.sendCalls.value.isEmpty())
+            vm.stop()
+        }
+    }
+
+    @Test fun `a broken structured read leaves storage untouched and resumes the prompt after repair`() = runTest {
+        val harness = InteractionHarness(this)
+        val original = harness.drafts.seedDraft()
+        harness.drafts.map["$IX_SESSION:composer"] = "{"
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        assertEquals(DraftRestore.Failed, vm.draftRestore.value)
+        vm.insertSavedPrompt("after repair")
+        vm.stop()
+        testScheduler.runCurrent()
+        assertEquals("{", harness.drafts.map["$IX_SESSION:composer"])
+        assertEquals(original.text, harness.drafts.map[IX_SESSION])
+        assertNull(harness.drafts.live(IX_SESSION)?.value)
+        harness.drafts.seedDraft()
+        vm.start()
+        testScheduler.runCurrent()
+        assertEquals("left\nafter repair\nright", vm.composer.value.text)
+        assertEquals(original.quotes, vm.quotes.value)
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        vm.stop()
+    }
+
+    @Test fun `retry keeps edits typed during recovery and inserts at their caret`() = runTest {
+        val harness = InteractionHarness(this)
+        val original = harness.drafts.seedDraft()
+        harness.drafts.failNextRead = IX_SESSION
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        vm.onComposerChange("more  text", 3, 6)
+        vm.insertSavedPrompt("check")
+        vm.restoreDraftIfNeeded()
+        testScheduler.runCurrent()
+        val expected = original.text + "\nmore  \ncheck"
+        assertEquals("$expected\ntext", vm.composer.value.text)
+        assertEquals(expected.length, vm.composer.value.caretPosition)
+        assertEquals(original.quotes, vm.quotes.value)
+        assertEquals(original.attachments, vm.attachments.snapshot())
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        vm.stop()
+    }
+
+    @Test fun `failed drafts block switching and survive a holder release without touching the original`() = runTest {
+        val drafts = FakeDrafts()
+        val original = drafts.seedDraft()
+        val before = drafts.map.toMap()
+        drafts.failNextRead = IX_SESSION
+        val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob())
+        val first = InteractionHarness(this, drafts = drafts, scope = scope).viewModel
+        first.start()
+        testScheduler.runCurrent()
+        first.setComposerText("new")
+        first.addQuote("new quote")
+        first.attachments.addReference(AttachmentMetadata("extra", "a", "text/plain", 1, "/repo/a"))
+        first.insertSavedPrompt("check")
+        assertFalse(first.persistComposerDraft())
+        first.stop()
+        scope.cancel()
+        assertEquals(before, drafts.map)
+        assertNull(drafts.live(IX_SESSION)?.value)
+
+        val next = InteractionHarness(this, drafts = drafts)
+        next.viewModel.start()
+        testScheduler.runCurrent()
+        assertEquals(original.text + "\nnew\ncheck", next.viewModel.composer.value.text)
+        assertEquals(listOf("keep me", "new quote"), next.viewModel.quotes.value.map { it.text })
+        assertEquals(listOf("ref", "extra"), next.viewModel.attachments.snapshot().map { it.metadata.id })
+        assertTrue(next.viewModel.persistComposerDraft())
+        assertNull(drafts.resume(IX_SESSION))
+        assertTrue(next.api.sendCalls.value.isEmpty())
+        next.viewModel.stop()
+    }
+
+    @Test fun `neither send nor steer runs until a pending prompt is visible and explicitly sent again`() = runTest {
+        val harness = InteractionHarness(this, detail(thinking = true))
+        val gate = CompletableDeferred<Unit>()
+        harness.drafts.loadGate = gate
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        vm.setComposerText("run")
+        vm.insertSavedPrompt("only inspect")
+        vm.sendMessage()
+        vm.sendMessage(steer = true)
+        testScheduler.runCurrent()
+        assertTrue(vm.composer.value.sendBlocked)
+        assertEquals("run", vm.composer.value.text)
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        assertFalse(vm.composer.value.sendBlocked)
+        assertEquals("run\nonly inspect", vm.composer.value.text)
+        vm.sendMessage()
+        testScheduler.runCurrent()
+        assertEquals("run\nonly inspect", harness.api.sendCalls.value.single().second.text)
+        vm.stop()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun `an IO failure does not kill automatic saving or clear the current input`() = runTest {
+        val drafts = FakeDrafts().apply { liveEnabled = true }
+        val vm = InteractionHarness(this, drafts = drafts).viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        drafts.saveFailure = java.io.IOException("full")
+        vm.onComposerChange("original", 1, 3)
+        testScheduler.advanceTimeBy(20)
+        testScheduler.runCurrent()
+        assertTrue(vm.draftSaveFailed.value)
+        assertEquals(DraftRestore.Ready, vm.draftRestore.value)
+        assertEquals("original", vm.composer.value.text)
+        assertNull(drafts.load(IX_SESSION))
+
+        drafts.saveFailure = null
+        vm.onComposerChange("updated", 2, 5)
+        testScheduler.advanceTimeBy(20)
+        testScheduler.runCurrent()
+        assertFalse(vm.draftSaveFailed.value)
+        assertEquals(SavedInput("updated", selectionStart = 2, selectionEnd = 5), drafts.loadComposer(IX_SESSION)?.current)
+        vm.stop()
+    }
+
+    @Test fun `failed quote writes block navigation and retry saves only the latest text quotes and references`() = runTest {
+        val drafts = FakeDrafts()
+        val original = drafts.seedDraft()
+        val vm = InteractionHarness(this, drafts = drafts).viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        drafts.saveFailure = java.io.IOException("full")
+        vm.addQuote("new quote")
+        testScheduler.runCurrent()
+        assertTrue(vm.draftSaveFailed.value)
+        vm.removeQuote(original.quotes.single().id)
+        testScheduler.runCurrent()
+        assertFalse(vm.persistComposerDraft())
+        assertEquals(original, drafts.loadComposer(IX_SESSION)?.current)
+        assertEquals(listOf("new quote"), vm.quotes.value.map { it.text })
+
+        drafts.saveFailure = null
+        vm.onComposerChange("keep these edits", 1, 7)
+        vm.retryDraftSave()
+        testScheduler.runCurrent()
+        assertFalse(vm.draftSaveFailed.value)
+        val saved = checkNotNull(drafts.loadComposer(IX_SESSION)).current
+        assertEquals("keep these edits", saved.text)
+        assertEquals(7, saved.selectionEnd)
+        assertEquals(vm.quotes.value, saved.quotes)
+        assertEquals(original.attachments, saved.attachments)
+        vm.stop()
+    }
+
+    @Test fun `a delayed failure cannot mark a more recent edit as failed or roll it back`() = runTest {
+        val drafts = FakeDrafts().apply { liveEnabled = true }
+        val vm = InteractionHarness(this, drafts = drafts).viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        drafts.delaySave = "old"
+        drafts.saveFailure = java.io.IOException("delayed failure")
+        vm.setComposerText("old")
+        val saving = async(start = CoroutineStart.UNDISPATCHED) { vm.persistComposerDraft() }
+        drafts.saving.await()
+        vm.setComposerText("new")
+        drafts.saveFailure = null
+        drafts.releaseSave.complete(Unit)
+        assertFalse(saving.await())
+        assertFalse(vm.draftSaveFailed.value)
+        assertTrue(vm.persistComposerDraft())
+        assertEquals("new", drafts.loadComposer(IX_SESSION)?.current?.text)
+        vm.stop()
+    }
+
+    @Test fun `a cancelled pre-send draft write keeps the unsent input and does not dispatch`() = runTest {
+        val drafts = FakeDrafts()
+        val original = drafts.seedDraft()
+        val harness = InteractionHarness(this, drafts = drafts)
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        drafts.saveFailure = CancellationException("cancelled")
+        vm.sendMessage()
+        testScheduler.runCurrent()
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        assertFalse(vm.draftSaveFailed.value)
+        assertEquals(original.text, vm.composer.value.text)
+        assertEquals(original.quotes, vm.quotes.value)
+        assertEquals(original.attachments, vm.attachments.snapshot())
+        drafts.saveFailure = null
+        assertTrue(vm.persistComposerDraft())
+        vm.stop()
+    }
+
+    @Test fun `a cancelled draft write keeps the schedule and an in-flight edit wins after a successful write`() = runTest {
+        for (cancelled in listOf(true, false)) {
+            val harness = InteractionHarness(this)
+            val vm = harness.viewModel
+            vm.start()
+            testScheduler.runCurrent()
+            val original = PendingSchedule.Preset("+30m")
+            val newer = PendingSchedule.Preset("+1h")
+            vm.setPendingSchedule(original)
+            vm.setComposerText("later")
+            harness.drafts.delaySave = ""
+            if (cancelled) harness.drafts.saveFailure = CancellationException("cancelled")
+            vm.sendMessage()
+            harness.drafts.saving.await()
+            if (!cancelled) vm.setPendingSchedule(newer)
+            harness.drafts.releaseSave.complete(Unit)
+            testScheduler.runCurrent()
+            if (cancelled) {
+                assertEquals("later", vm.composer.value.text)
+                assertTrue(harness.api.sendCalls.value.isEmpty())
+                assertEquals(original, vm.pendingSchedule.value)
+            } else {
+                assertEquals(1_801_000L, harness.api.sendCalls.value.single().second.scheduledAt)
+                assertEquals(newer, vm.pendingSchedule.value)
+            }
+            vm.stop()
+        }
+    }
+
+    @Test fun `a delayed old stop cannot overwrite a newer holder after a cold read`() = runTest {
+        val drafts = FakeDrafts().apply { liveEnabled = true; delaySave = "old" }
+        val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob())
+        val first = InteractionHarness(this, drafts = drafts, scope = scope).viewModel
+        first.start()
+        testScheduler.runCurrent()
+        first.setComposerText("old")
+        first.stop()
+        scope.cancel()
+        drafts.saving.await()
+        val next = InteractionHarness(this, drafts = drafts).viewModel
+        next.start()
+        testScheduler.runCurrent()
+        next.setComposerText("new")
+        assertTrue(next.persistComposerDraft())
+        drafts.releaseSave.complete(Unit)
+        drafts.delayedSaveDone.await()
+        assertEquals("new", drafts.load(IX_SESSION))
+        assertEquals("new", drafts.loadComposer(IX_SESSION)?.current?.text)
+        next.stop()
+    }
+
+    @Test fun `stop captures an unpublished reference but respects a newer edit from another holder`() = runTest {
+        for (foreign in listOf(false, true)) {
+            val drafts = FakeDrafts().apply { liveEnabled = true }
+            val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob())
+            val vm = InteractionHarness(this, drafts = drafts, scope = scope).viewModel
+            vm.start()
+            testScheduler.runCurrent()
+            val file = AttachmentMetadata("ref", "file.md", "text/plain", 2, "/repo/file.md")
+            vm.attachments.addReference(file)
+            val live = checkNotNull(drafts.live(IX_SESSION))
+            if (foreign) live.value = SavedComposer(SavedInput("remote"))
+            vm.stop()
+            scope.cancel()
+            if (foreign) assertEquals("remote", live.value?.current?.text)
+            else assertEquals(file, live.value?.current?.attachments?.single()?.metadata)
+        }
+    }
+
     @Test fun `saved prompt keeps selected draft text file and quote and never dispatches`() = runTest {
         val harness = InteractionHarness(this)
         val vm = harness.viewModel
@@ -465,20 +832,8 @@ class ChatViewModelInteractionTest {
         val harness = InteractionHarness(this)
         val vm = harness.viewModel
         val gate = CompletableDeferred<Unit>()
-        val file = AttachmentMetadata("ref", "guide.md", "text/plain", 2, "/repo/guide.md")
-        val original = SavedInput(
-            text = "leftright",
-            attachments = listOf(DraftAttachment(file, computerReference = true)),
-            quotes = listOf(DraftQuote("quote", "keep me")),
-            selectionStart = 1,
-            selectionEnd = 4,
-        )
-        harness.drafts.apply {
-            liveEnabled = true
-            map[IX_SESSION] = original.text
-            map["$IX_SESSION:composer"] = HapiJson.encodeToString(SavedComposer(original))
-            loadGate = gate
-        }
+        val original = harness.drafts.seedDraft()
+        harness.drafts.loadGate = gate
 
         vm.insertSavedPrompt("one")
         vm.start()
@@ -1590,6 +1945,67 @@ class ChatViewModelInteractionTest {
             approvedBodies(harness),
         )
         assertEquals(listOf("r-abort" to "abort"), harness.api.denyCalls.value)
+    }
+
+    @Test fun `a failed denial note reports uncertainty without reopening the completed decision`() = runTest {
+        for ((abort, failure) in listOf(false to java.io.IOException("offline"), true to ApiError(409), false to null)) {
+            val state = AgentState(requests = mapOf("note" to bashRequest()))
+            val harness = InteractionHarness(this, detail(agentState = state))
+            if (failure != null) harness.api.sendFailures += failure else harness.api.sendOk = false
+            val vm = harness.viewModel
+            val notices = mutableListOf<ChatNotice>()
+            val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+                vm.events.filterIsInstance<ChatEvent.Notice>().collect { notices += it.notice }
+            }
+            vm.start()
+            vm.resolvePermission("note", PermissionAction.DenyWithNote("  check again  ", abort))
+            testScheduler.runCurrent()
+            vm.resolvePermission("note", PermissionAction.Allow)
+            vm.resolvePermission("note", PermissionAction.DenyWithNote("duplicate", abort))
+            testScheduler.runCurrent()
+
+            val decision = if (abort) "已中止" else "已打回"
+            assertEquals(listOf<ChatNotice>(ChatNotice.SendFailed("$decision，附言发送结果待核对")), notices)
+            assertEquals(listOf("note" to if (abort) "abort" else null), harness.api.denyCalls.value)
+            assertTrue(harness.api.approveCalls.value.isEmpty())
+            assertEquals("check again", harness.api.sendCalls.value.single().second.text)
+            collector.cancel()
+            vm.stop()
+        }
+    }
+
+    @Test fun `cancelling a denial note cancels its job without a false failure notice or replay`() = runTest {
+        val state = AgentState(requests = mapOf("note" to bashRequest()))
+        val harness = InteractionHarness(this, detail(agentState = state))
+        harness.api.sendFailures += CancellationException("leaving")
+        val notices = mutableListOf<ChatNotice>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            harness.viewModel.events.filterIsInstance<ChatEvent.Notice>().collect { notices += it.notice }
+        }
+        harness.viewModel.start()
+        harness.viewModel.resolvePermission("note", PermissionAction.DenyWithNote("check"))
+        testScheduler.runCurrent()
+        assertTrue(checkNotNull(harness.api.lastSendJob).isCancelled)
+        assertTrue(notices.isEmpty())
+        assertEquals(1, harness.api.denyCalls.value.size)
+        assertEquals(1, harness.api.sendCalls.value.size)
+        collector.cancel()
+        harness.viewModel.stop()
+    }
+
+    @Test fun `a failed denial or a blank note never submits a follow-up message`() = runTest {
+        val state = AgentState(requests = mapOf("note" to bashRequest()))
+        val harness = InteractionHarness(this, detail(agentState = state))
+        harness.api.denyFailure = java.io.IOException("offline")
+        harness.viewModel.start()
+        harness.viewModel.resolvePermission("note", PermissionAction.DenyWithNote("check"))
+        testScheduler.runCurrent()
+        harness.api.denyFailure = null
+        harness.viewModel.resolvePermission("note", PermissionAction.DenyWithNote("  "))
+        testScheduler.runCurrent()
+        assertEquals(2, harness.api.denyCalls.value.size)
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        harness.viewModel.stop()
     }
 
     @Test

@@ -1,14 +1,139 @@
 package app.hapi.data.auth
 
 import app.cash.turbine.test
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 
 class HubRegistryTest {
+
+    @Test fun aCancelledSwitchNeverExposesAnAddressThatWasNotSaved() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val commit = CompletableDeferred<Unit>()
+        val disk = InMemoryHubRegistryStorage()
+        var pause = false
+        val registry = HubRegistry(object : HubRegistryStorage by disk {
+            override suspend fun write(value: String) {
+                if (pause) {
+                    entered.complete(Unit)
+                    commit.await()
+                }
+                disk.write(value)
+            }
+        })
+        val first = registry.addHub("https://hub.one")
+        val second = requireNotNull(registry.addHub("https://hub.two", makeActive = false))
+        pause = true
+        val pending = async { registry.setActiveHub(second) }
+        entered.await()
+        assertEquals(first, registry.activeHubUrl)
+        pending.cancelAndJoin()
+        val cold = HubRegistry(disk)
+        cold.load()
+        assertEquals(cold.state.value, registry.state.value)
+
+        commit.complete(Unit)
+        assertTrue(registry.setActiveHub(second))
+        cold.load()
+        assertEquals(second, cold.activeHubUrl)
+        assertEquals(second, registry.activeHubUrl)
+    }
+
+    @Test fun rePairingTheActiveAddressSignalsNewCredentialsWithoutPersistingTheRevision() = runTest {
+        val storage = InMemoryHubRegistryStorage()
+        val registry = HubRegistry(object : HubRegistryStorage by storage {
+            override suspend fun write(value: String) {
+                check(storage.stored == null) { "A transient pairing revision must not write the roster" }
+                storage.write(value)
+            }
+        })
+        val secrets = InMemoryCredentialStore()
+        val url = "https://hub.one"
+        registry.pair(secrets, HubCredentials(url, "original"))
+        val before = registry.state.value
+        registry.pair(secrets, HubCredentials("HTTPS://HUB.ONE/", "new"))
+        assertEquals(HubCredentials(url, "new"), secrets.get(url))
+        val replaced = registry.state.value
+        assertEquals(before.copy(pairingRevision = before.pairingRevision + 1), replaced)
+        registry.setActiveHub(url)
+        assertEquals(replaced, registry.state.value)
+        val reloaded = HubRegistry(storage)
+        reloaded.load()
+        assertEquals(before, reloaded.state.value)
+    }
+
+    @Test fun rejectedPairSwitchAndRemovalKeepTheLastDurableRosterAndCredentials() = runTest {
+        val disk = InMemoryHubRegistryStorage()
+        var reject = false
+        val registry = HubRegistry(object : HubRegistryStorage by disk {
+            override suspend fun write(value: String) {
+                if (reject) throw IOException("full")
+                disk.write(value)
+            }
+        })
+        val secrets = InMemoryCredentialStore()
+        val first = HubCredentials("https://a.example", "a")
+        val second = HubCredentials("https://b.example", "b")
+        registry.pair(secrets, first)
+        registry.pair(secrets, second)
+        val before = registry.state.value
+        reject = true
+        assertFailsWith<IOException> { registry.setActiveHub(first.hubUrl) }
+        assertFailsWith<IOException> { registry.pair(secrets, first.copy(accessToken = "new")) }
+        assertFailsWith<IOException> { registry.removeHub(second.hubUrl, secrets) }
+        assertEquals(first, secrets.get(first.hubUrl))
+        assertEquals(second, secrets.get(second.hubUrl))
+        assertEquals(before, registry.state.value)
+        val cold = HubRegistry(disk)
+        cold.load()
+        assertEquals(before, cold.state.value)
+        reject = false
+        assertTrue(registry.removeHub(second.hubUrl, secrets))
+        assertEquals(first.hubUrl, registry.activeHubUrl)
+        assertNull(secrets.get(second.hubUrl))
+    }
+
+    @Test fun cancellationDuringRegistrationDoesNotLeaveAnOrphanCredential() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val registry = HubRegistry(object : HubRegistryStorage {
+            override suspend fun read(): String? = null
+            override suspend fun write(value: String) {
+                entered.complete(Unit)
+                CompletableDeferred<Unit>().await()
+            }
+        })
+        val secrets = InMemoryCredentialStore()
+        val account = HubCredentials("https://a.example", "a")
+        val pending = async { registry.pair(secrets, account) }
+        entered.await()
+        assertEquals(account, secrets.get(account.hubUrl))
+        pending.cancelAndJoin()
+        assertNull(secrets.get(account.hubUrl))
+        assertEquals(HubRegistryState(), registry.state.value)
+    }
+
+    @Test fun failedRegistrationDoesNotRollBackAnotherCredentialWriter() = runTest {
+        val secrets = InMemoryCredentialStore()
+        val renewed = HubCredentials("https://a.example", "renewed")
+        val registry = HubRegistry(object : HubRegistryStorage {
+            override suspend fun read(): String? = null
+            override suspend fun write(value: String) {
+                secrets.set(renewed)
+                throw IOException("full")
+            }
+        })
+        assertFailsWith<IOException> { registry.pair(secrets, renewed.copy(accessToken = "earlier")) }
+        assertEquals(renewed, secrets.get(renewed.hubUrl))
+        assertEquals(HubRegistryState(), registry.state.value)
+    }
 
     @Test
     fun `add normalizes activates and preserves order`() = runTest {

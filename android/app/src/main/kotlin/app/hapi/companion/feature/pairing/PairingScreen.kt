@@ -242,6 +242,7 @@ internal fun pairingErrorText(error: PairingError): String = when (error) {
     PairingError.InvalidLanUrl -> "请输入有效的局域网直连地址，例如 http://192.168.1.10:62546 或 http://127.0.0.1:62546。"
     PairingError.EmptyToken -> stringResource(R.string.pairing_error_empty_token)
     PairingError.TokenRejected -> stringResource(R.string.pairing_error_token_rejected)
+    PairingError.SaveFailed -> "未能保存电脑连接。请检查手机存储空间后重试。"
     PairingError.HubGone -> stringResource(R.string.pairing_error_hub_gone)
     is PairingError.Unreachable -> stringResource(R.string.pairing_error_unreachable, error.hubUrl)
     is PairingError.NotAHub -> stringResource(R.string.pairing_error_not_a_hub, error.hubUrl)

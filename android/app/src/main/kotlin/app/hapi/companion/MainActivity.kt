@@ -84,9 +84,8 @@ class MainActivity : ComponentActivity() {
             handleShareIntent(intent)
         }
         setContent {
-            // Follow-system default renders for the first frames while the
-            // DataStore read completes; the persisted choice then applies.
-            val theme by appGraph.themePrefs.settings.collectAsState(initial = ThemeSettings())
+            // Match the launch window until DataStore resolves the user's theme.
+            val theme by appGraph.themePrefs.settings.collectAsState(initial = ThemeSettings(mode = ThemeMode.SYSTEM))
             val codeWrapEnabled by HarnessPrefsRuntime.codeWrapEnabled.collectAsState()
             val diffSoftWrapEnabled by HarnessPrefsRuntime.diffSoftWrapEnabled.collectAsState()
             val darkTheme = when (theme.mode) {
@@ -160,11 +159,14 @@ class MainActivity : ComponentActivity() {
         openSessionJob?.cancel()
         openSessionJob = lifecycleScope.launch {
             appGraph.awaitReady()
-            if (appGraph.hubRegistry.setActiveHub(hub)) {
-                appGraph.activeHubGraph.first { it?.hubUrl == hub }
-                if (appGraph.hubRegistry.activeHubUrl == hub) appGraph.pendingOpenSession.value = AppGraph.OpenSessionTarget(
-                    hub, sessionId, intent.getStringExtra(app.hapi.companion.feature.taskwatch.TaskWatchService.EXTRA_TASK))
+            if (!changeLocalPairing("切换电脑") { appGraph.hubRegistry.setActiveHub(hub) }) return@launch
+            val target = appGraph.hubRegistry.state.value
+            if (target.activeHubUrl != hub) return@launch
+            appGraph.activeHubGraph.first {
+                appGraph.hubRegistry.state.value != target || (it?.hubUrl == hub && it.pairingRevision == target.pairingRevision)
             }
+            if (appGraph.hubRegistry.state.value == target) appGraph.pendingOpenSession.value = AppGraph.OpenSessionTarget(
+                hub, sessionId, intent.getStringExtra(app.hapi.companion.feature.taskwatch.TaskWatchService.EXTRA_TASK))
         }
     }
 

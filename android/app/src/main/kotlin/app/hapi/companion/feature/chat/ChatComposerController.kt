@@ -7,6 +7,7 @@ import app.hapi.companion.feature.chat.composer.ChatDrafts
 import app.hapi.companion.feature.chat.composer.DraftQuote
 import app.hapi.companion.feature.chat.composer.MentionSuggestion
 import app.hapi.companion.feature.chat.composer.Mentions
+import app.hapi.companion.feature.chat.composer.PendingDraft
 import app.hapi.companion.feature.chat.composer.PendingSchedule
 import app.hapi.companion.feature.chat.composer.SavedComposer
 import app.hapi.companion.feature.chat.composer.SavedInput
@@ -20,12 +21,10 @@ import app.hapi.companion.feature.share.SharedFileStatus
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.protocol.wire.AttachmentMetadata
-import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.SlashCommand
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -39,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -48,12 +48,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal data class ComposerDraftState(
     val text: String = "",
     val selectionStart: Int = 0,
     val selectionEnd: Int = 0,
 )
+
+internal enum class DraftRestore { Loading, Ready, Failed }
 
 private sealed interface SlashFetchState {
     data object Idle : SlashFetchState
@@ -86,13 +89,19 @@ internal class ChatComposerController(
     val quotes = MutableStateFlow<List<DraftQuote>>(emptyList())
     val attachments = ComposerAttachments(api = api, sessionId = sessionId, scope = scope)
 
-    val draftReady = CompletableDeferred<Unit>()
-    private val pendingSavedPrompts = mutableListOf<String>()
+    private val mutableRestore = MutableStateFlow(DraftRestore.Loading)
+    val draftRestore = mutableRestore.asStateFlow()
+    private val draftReady get() = draftRestore.value == DraftRestore.Ready
+    private val writeMutex = Mutex()
+    private val mutableSaveFailed = MutableStateFlow(false)
+    val draftSaveFailed = mutableSaveFailed.asStateFlow()
+    private val pendingSavedPrompts = MutableStateFlow<List<String>>(emptyList())
+    val pendingPrompts = pendingSavedPrompts.asStateFlow()
+    private var resumedEdits = false
 
     private var parkedNormal: SavedInput? = null
     private var parkedEdit: SavedInput? = null
-    private var publishedDraft: SavedComposer? = null
-    private var persistCollectorJob: Job? = null
+    @Volatile private var publishedDraft: SavedComposer? = null
 
     private val importedShares = mutableSetOf<String>()
     private val importedShareTexts = mutableSetOf<String>()
@@ -155,13 +164,14 @@ internal class ChatComposerController(
 
     init {
         uiScope.launch {
-            draftReady.await()
+            draftRestore.first { it == DraftRestore.Ready }
             val live = drafts?.live(sessionId)
             if (live != null) {
                 launch {
                     live.collect { saved ->
-                        if (saved != null && saved !== publishedDraft && saved != savedComposer()) {
-                            applyComposer(saved)
+                        if (saved != null && saved != publishedDraft) {
+                            publishedDraft = saved
+                            if (saved != savedComposer()) applyComposer(saved)
                         }
                     }
                 }
@@ -169,10 +179,9 @@ internal class ChatComposerController(
             combine(composerDraft, attachments.items, quotes, editingQueue) { _, _, _, _ -> savedComposer() }
                 .distinctUntilChanged()
                 .collectLatest { saved ->
-                    shareDraft()
+                    if (!publishIfCurrent(saved)) return@collectLatest
                     delay(draftSaveDebounceMs)
-                    drafts?.save(sessionId, saved.current.text)
-                    drafts?.saveState(sessionId, "composer", HapiJson.encodeToString(SavedComposer.serializer(), saved))
+                    writeCurrent(saved)
                 }
         }
     }
@@ -202,9 +211,34 @@ internal class ChatComposerController(
         SavedComposer(savedInput(), editingQueue.value, parkedNormal, parkedEdit)
 
     fun shareDraft() {
-        val live = drafts?.live(sessionId) ?: return
-        live.value = savedComposer()
-        publishedDraft = live.value
+        if (draftReady) publishIfCurrent(savedComposer())
+    }
+
+    private fun publishIfCurrent(saved: SavedComposer): Boolean {
+        if (saved != savedComposer()) return false
+        val live = drafts?.live(sessionId) ?: return true
+        if (!live.compareAndSet(publishedDraft, saved)) return false
+        publishedDraft = saved
+        return true
+    }
+
+    private suspend fun writeCurrent(saved: SavedComposer): Boolean = writeMutex.withLock {
+        val store = drafts ?: return@withLock true
+        val live = store.live(sessionId)
+        fun current() = (live == null || live.value == saved) && saved == savedComposer()
+        if (!current()) return@withLock false
+        val written = try {
+            store.saveComposer(sessionId, saved)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        // Another editor may have changed the draft while storage was busy.
+        if (!current()) return@withLock false
+        mutableSaveFailed.value = !written
+        written
     }
 
     fun applyComposer(saved: SavedComposer) {
@@ -215,9 +249,10 @@ internal class ChatComposerController(
         hasQueueDraft.value = saved.editing || saved.edit != null
     }
 
-    suspend fun saveComposerState() {
-        shareDraft()
-        drafts?.saveState(sessionId, "composer", HapiJson.encodeToString(SavedComposer.serializer(), savedComposer()))
+    suspend fun saveComposerState(): Boolean {
+        if (!draftReady) return false
+        val saved = savedComposer()
+        return publishIfCurrent(saved) && writeCurrent(saved)
     }
 
     fun addQuote(text: String) {
@@ -271,54 +306,80 @@ internal class ChatComposerController(
         composerDraft.value = ComposerDraftState(text, tail, tail)
     }
 
-    fun cancelDraftJob() {
-        persistCollectorJob?.cancel()
-    }
-
     fun bumpFocusRequest() {
         composerFocusRequest.update { it + 1 }
     }
 
-    suspend fun persistComposerDraft() {
-        draftReady.await()
-        drafts?.save(sessionId, composerDraft.value.text)
-        saveComposerState()
+    suspend fun persistComposerDraft(): Boolean {
+        if (draftRestore.first { it != DraftRestore.Loading } != DraftRestore.Ready) {
+            return !hasEdits() && pendingPrompts.value.isEmpty()
+        }
+        return saveComposerState()
     }
 
+    private fun hasEdits() = composerDraft.value.text.isNotEmpty() || quotes.value.isNotEmpty() || attachments.snapshot().isNotEmpty()
+
     fun flushPendingDraft() {
-        pendingSavedPrompts.clear()
         val store = drafts ?: return
-        if (!draftReady.isCompleted && drafts.live(sessionId)?.value == null &&
-            composerDraft.value.text.isEmpty() && attachments.snapshot().isEmpty() && quotes.value.isEmpty()
-        ) return
-        val saved = drafts.live(sessionId)?.value ?: savedComposer()
-        scope.launch(Dispatchers.IO + NonCancellable) {
-            runCatching {
-                store.save(sessionId, saved.current.text)
-                store.saveState(sessionId, "composer", HapiJson.encodeToString(SavedComposer.serializer(), saved))
+        if (!draftReady) {
+            if (hasEdits() || (resumedEdits && pendingPrompts.value.isNotEmpty())) {
+                store.hold(sessionId, PendingDraft(savedInput(), pendingPrompts.value))
             }
+            pendingSavedPrompts.value = emptyList()
+            mutableRestore.value = DraftRestore.Failed
+            return
+        }
+        // Tray updates may not have reached combine yet. Only publish if no other holder has edited since.
+        val saved = savedComposer()
+        if (!publishIfCurrent(saved)) return
+        scope.launch(Dispatchers.IO + NonCancellable) {
+            writeCurrent(saved)
         }
     }
 
     suspend fun restoreComposerDraft() {
-        val draft = drafts?.load(sessionId)
+        if (draftReady) return
+        mutableRestore.value = DraftRestore.Loading
+        drafts?.resume(sessionId)?.let { pending ->
+            resumedEdits = true
+            applyInput(pending.input.withPendingEdits(savedInput()))
+            pendingSavedPrompts.value = pending.prompts + pendingPrompts.value
+        }
         val shared = drafts?.live(sessionId)
-        val stored = if (shared?.value == null) try {
-            drafts?.loadState(sessionId, "composer")?.let { HapiJson.decodeFromString(SavedComposer.serializer(), it) }
+        val stored = try {
+            shared?.value ?: withContext(scope.coroutineContext.minusKey(Job)) { drafts?.loadComposer(sessionId) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            null
-        } else null
-        // Do not expose a half-restored draft to the stop-time flush while the second read is suspended.
-        if (composerDraft.value.text.isEmpty() && draft != null) replaceComposerTextRaw(draft)
-        val live = shared?.value
-        val saved = live ?: stored
-        if (saved != null && (live != null || composerDraft.value.text == saved.current.text ||
-                (composerDraft.value.text.isBlank() && saved.current.text.isBlank()))
-        ) {
-            applyComposer(saved)
+            resumedEdits = true
+            mutableRestore.value = DraftRestore.Failed
+            return
         }
+        // Apply the complete snapshot and pending insertions on the UI dispatcher before allowing any writer.
+        publishedDraft = shared?.value
+        val saved = publishedDraft ?: stored
+        if (saved != null) applyComposer(saved.copy(current = saved.current.withPendingEdits(savedInput())))
+        pendingPrompts.value.forEach(::insertPromptAtCaret)
+        pendingSavedPrompts.value = emptyList()
+        mutableRestore.value = DraftRestore.Ready
+        shareDraft()
+    }
+
+    private fun SavedInput.withPendingEdits(edits: SavedInput): SavedInput {
+        val typing = edits.text.isNotEmpty()
+        val prefix = if (typing && text.isNotEmpty() && text != edits.text) "$text\n" else ""
+        return copy(
+            text = if (typing) prefix + edits.text else text,
+            selectionStart = if (typing) prefix.length + edits.selectionStart else selectionStart,
+            selectionEnd = if (typing) prefix.length + edits.selectionEnd else selectionEnd,
+            attachments = (attachments + edits.attachments).distinctBy { it.metadata.id },
+            quotes = (quotes + edits.quotes).distinctBy { it.id },
+        )
+    }
+
+    fun restoreBeforeDispatch(input: SavedInput) {
+        applyInput(input.withPendingEdits(savedInput()))
+        shareDraft()
     }
 
     suspend fun importShare(
@@ -333,7 +394,7 @@ internal class ChatComposerController(
                 complete(null)
                 return@withLock null
             }
-            draftReady.await()
+            draftRestore.first { it == DraftRestore.Ready }
             if (share.text.isNotBlank() && share.id !in importedShareTexts) {
                 val appended = drafts?.appendSharedText(sessionId, share.id, composerDraft.value.text, share.text)
                     ?: appendSharedText(composerDraft.value.text, share.text)
@@ -362,23 +423,21 @@ internal class ChatComposerController(
 
     fun insertSavedPrompt(body: String) {
         if (body.isBlank()) return
-        if (drafts != null && !draftReady.isCompleted) {
-            pendingSavedPrompts += body
+        if (drafts != null && !draftReady) {
+            pendingSavedPrompts.value += body
             return
         }
         insertPromptAtCaret(body)
     }
 
-    fun finishDraftRestore() {
-        pendingSavedPrompts.forEach(::insertPromptAtCaret)
-        pendingSavedPrompts.clear()
-        draftReady.complete(Unit)
-    }
-
     private fun insertPromptAtCaret(body: String) {
         val draft = composerDraft.value
         val edit = insertPrompt(draft.text, draft.selectionEnd, body)
-        setComposerText(edit.text, edit.selection.end)
+        if (draftReady) {
+            setComposerText(edit.text, edit.selection.end)
+        } else {
+            composerDraft.value = ComposerDraftState(edit.text, edit.selection.start, edit.selection.end)
+        }
     }
 
     fun insertComposerText(text: String) {

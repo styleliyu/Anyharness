@@ -38,6 +38,7 @@ sealed interface PairingError {
     data object InvalidLanUrl : PairingError
     data object EmptyToken : PairingError
     data object TokenRejected : PairingError
+    data object SaveFailed : PairingError
 
     /** Deep-link "switch hub" raced a sign-out — that hub left the roster. */
     data object HubGone : PairingError
@@ -111,8 +112,9 @@ class PairingViewModel(
     /** "Already paired / switch hub" choice: keep credentials, just activate. */
     fun switchToPrefilledHub() {
         val target = prefill.value ?: return
-        viewModelScope.launch {
-            mutableState.value = if (registry.setActiveHub(target.hubUrl)) {
+        if (mutableState.value == PairingUiState.Validating) return
+        attempt {
+            if (registry.setActiveHub(target.hubUrl)) {
                 PairingUiState.Success(target.hubUrl)
             } else {
                 // Roster changed under us (sign-out race): fall back to pairing.
@@ -141,9 +143,20 @@ class PairingViewModel(
             mutableState.value = PairingUiState.Error(PairingError.EmptyToken)
             return
         }
+        attempt { runPairing(normalized, token, normalizedLan) }
+    }
+
+    private fun attempt(action: suspend () -> PairingUiState) {
         mutableState.value = PairingUiState.Validating
         viewModelScope.launch {
-            mutableState.value = runPairing(normalized, token, normalizedLan)
+            mutableState.value = try {
+                action()
+            } catch (cancelled: CancellationException) {
+                mutableState.value = PairingUiState.Idle
+                throw cancelled
+            } catch (_: Exception) {
+                PairingUiState.Error(PairingError.SaveFailed)
+            }
         }
     }
 
@@ -198,10 +211,9 @@ class PairingViewModel(
             return PairingUiState.Error(PairingError.Unreachable(hubUrl))
         }
 
-        // Credentials first, then the roster: the active-hub observer builds a
-        // HubGraph as soon as the registry flips, and it must find the secret.
         withContext(ioDispatcher) {
-            credentialStore.set(
+            registry.pair(
+                credentialStore,
                 HubCredentials(
                     hubUrl = hubUrl,
                     accessToken = auth.deviceAccessToken ?: accessToken,
@@ -211,7 +223,6 @@ class PairingViewModel(
                 )
             )
         }
-        registry.addHub(hubUrl, makeActive = true)
         mutablePrefill.value = null
         return PairingUiState.Success(hubUrl)
     }

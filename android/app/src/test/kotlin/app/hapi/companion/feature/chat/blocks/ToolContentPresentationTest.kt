@@ -1,5 +1,7 @@
 package app.hapi.companion.feature.chat.blocks
 
+import app.hapi.companion.feature.chat.PermissionAction
+import app.hapi.companion.feature.chat.ToolCardPresentation
 import app.hapi.companion.feature.chat.terminalCommand
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.wire.HapiJson
@@ -15,6 +17,34 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ToolContentPresentationTest {
+    @Test fun approvalPreviewKeepsDistinctArgumentsAndAvoidsRepeatingTheShellTitle() {
+        fun preview(title: String, detail: String? = null) = ToolCardPresentation("", title, detail).approvalPreview(tool("Read"))
+        assertEquals("git status --short", preview("git status", "git status --short"))
+        assertEquals("git status", preview("git status", "git status"))
+        assertEquals("编辑 · main.kt", preview("编辑 · main.kt"))
+        assertEquals("搜索 · 文本", preview("搜索", "文本"))
+        assertEquals("git · gitk", preview("git", "gitk"))
+    }
+
+    @Test fun approvalAlwaysShowsTheCommandBeforeAnyDescriptionAndKeepsFullInput() {
+        val card = ToolCardPresentation("", "说明".repeat(180), "摘要")
+        val command = tool("functions.exec_command", json("""{"cmd":"git status --short"}"""))
+        assertEquals("git status --short", card.approvalPreview(command))
+        val args = "x".repeat(320)
+        val call = tool("CodexBash", json("""{"command":["echo","$args"]}"""))
+        val preview = card.approvalPreview(call)
+        assertTrue(preview.startsWith("echo ") && preview.endsWith("..."))
+        assertEquals(240, preview.length)
+        assertEquals("echo $args", terminalCommand(call.input))
+    }
+
+    @Test fun refusalPreservesCodexAbortAndExplicitNotes() {
+        assertEquals(PermissionAction.Abort, denialAction(true))
+        assertEquals(PermissionAction.Deny, denialAction(false, "   "))
+        assertEquals(PermissionAction.DenyWithNote("检查路径", abort = true), denialAction(true, " 检查路径 "))
+        assertEquals(PermissionAction.DenyWithNote("检查路径"), denialAction(false, "检查路径"))
+    }
+
     private fun json(text: String) = HapiJson.parseToJsonElement(text)
     private fun tool(name: String = "Bash", input: JsonElement? = null, result: JsonElement? = null, state: String = "completed") =
         ChatToolCall(id = "tool", name = name, state = state, input = input, createdAt = 0, description = null, result = result)

@@ -138,6 +138,7 @@ fun ChatComposer(
         )
         return
     }
+    val actions = state.actions(attachments, referencesPresent, supportsSteer)
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     // Do not replay an old focus intent when returning from an inspector.
@@ -170,7 +171,7 @@ fun ChatComposer(
         }
     }
     Surface(color = MaterialTheme.colorScheme.background, modifier = modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(vertical = 6.dp)) {
             if (slashSuggestions.isNotEmpty()) {
                 SlashCommandDropdown(
                     suggestions = slashSuggestions,
@@ -361,86 +362,28 @@ fun ChatComposer(
                                 }
                             }
                         }
-                        Row(
+                        ComposerSelectors(
+                            model = modelPillLabel,
+                            onModel = onOpenModelPicker,
+                            permission = permissionPillLabel,
+                            permissionTone = permissionPillTone,
+                            onPermission = onOpenPermissionPicker,
                             modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (modelPillLabel != null && onOpenModelPicker != null) {
-                                InlineComposerPill(
-                                    label = modelPillLabel,
-                                    onClick = onOpenModelPicker,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
-                            if (permissionPillLabel != null && onOpenPermissionPicker != null) {
-                                val toneColor = when (permissionPillTone) {
-                                    app.hapi.protocol.catalog.PermissionModeTone.Danger -> MaterialTheme.colorScheme.error
-                                    app.hapi.protocol.catalog.PermissionModeTone.Warning -> MaterialTheme.hapi.warning
-                                    app.hapi.protocol.catalog.PermissionModeTone.Info -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                                InlineComposerPill(
-                                    label = permissionPillLabel,
-                                    contentColor = toneColor,
-                                    onClick = onOpenPermissionPicker,
-                                )
-                            }
-                        }
-                        if (supportsSteer && state.canSteer && state.text.isNotBlank() && !state.isSending) {
-                            Surface(
-                                onClick = onSendSteer,
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
-                            ) {
-                                Text(
-                                    text = "插队发送",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                )
-                            }
+                        )
+                        if (actions.canSteer && state.text.isNotBlank()) {
+                            SteerButton(onClick = onSendSteer)
                         }
                         PrimaryActionButton(
                             state = state,
-                            attachments = attachments,
+                            actions = actions,
                             onSend = onSend,
                             onSendSteer = onSendSteer,
                             onAbort = onAbort,
-                            referencesPresent = referencesPresent,
-                            supportsSteer = supportsSteer,
                         )
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun InlineComposerPill(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    contentColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        modifier = modifier,
-    ) {
-        Text(
-            text = "$label ▾",
-            style = MaterialTheme.typography.labelSmall,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-        )
     }
 }
 
@@ -773,22 +716,14 @@ private fun MentionDropdown(
 @Composable
 private fun PrimaryActionButton(
     state: ComposerUiState,
-    attachments: List<ComposerAttachmentUi>,
+    actions: ComposerActions,
     onSend: () -> Unit,
     onSendSteer: () -> Unit,
     onAbort: () -> Unit,
-    referencesPresent: Boolean = false,
-    supportsSteer: Boolean = true,
 ) {
-    var steerMenuOpen by remember { mutableStateOf(false) }
-    val hasText = state.text.isNotBlank()
-    val hasDraft = hasText || attachments.isNotEmpty() || referencesPresent
-    // Attachments gate the send like the web: every chip must settle Ready
-    // (uploading waits, failed must be retried or removed); a ready tray
-    // allows an attachments-only send (wire: text or attachments required).
-    val attachmentsBusy = attachments.any { it.status != ComposerAttachmentStatus.Ready }
-    val attachmentsReady = attachments.isNotEmpty() && !attachmentsBusy
-    val canSubmit = (hasText || attachmentsReady || referencesPresent) && !attachmentsBusy && !state.isSending && !state.isImportingShare
+    var steerMenuOpen by remember(actions.canSteer) { mutableStateOf(false) }
+    val hasDraft = actions.hasDraft
+    val canSubmit = actions.canSend
     val action = when {
         state.isSending || state.isImportingShare -> ComposerPrimaryAction.Sending
         state.canSteer && !hasDraft -> ComposerPrimaryAction.Stop
@@ -834,7 +769,7 @@ private fun PrimaryActionButton(
                 ComposerPrimaryAction.Send -> ComposerActionButton(
                     contentDescription = stringResource(R.string.chat_composer_send),
                     onClick = onSend,
-                    onLongClick = if (supportsSteer && state.canSteer && canSubmit) {
+                    onLongClick = if (actions.canSteer) {
                         { steerMenuOpen = true }
                     } else {
                         null
@@ -854,7 +789,7 @@ private fun PrimaryActionButton(
                     Icon(ArrowUpGlyph, contentDescription = null, modifier = Modifier.size(20.dp))
                 }
             }
-            if (action == ComposerPrimaryAction.Send) {
+            if (action == ComposerPrimaryAction.Send && actions.canSteer) {
                 DropdownMenu(expanded = steerMenuOpen, onDismissRequest = { steerMenuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_send_steer)) },

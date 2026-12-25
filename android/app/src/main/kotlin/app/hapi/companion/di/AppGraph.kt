@@ -67,7 +67,7 @@ data class AuthTerminal(
 )
 
 /** Process-wide Preferences DataStore (hub roster + future app settings). */
-private val Context.hapiDataStore by preferencesDataStore(name = "hapi_prefs")
+internal val Context.hapiDataStore by preferencesDataStore(name = "hapi_prefs")
 
 /**
  * Process-singleton graph, hand-rolled (no Hilt by design — see plan track B).
@@ -282,9 +282,9 @@ class AppGraph(context: Context) {
                 startKeepAliveAndLocalAlerts()
             }
             hubRegistry.state
-                .map { it.activeHubUrl }
+                .map { it.activeHubUrl to it.pairingRevision }
                 .distinctUntilChanged()
-                .collect { activeHubUrl -> swapActiveHub(activeHubUrl) }
+                .collect { (activeHubUrl, revision) -> swapActiveHub(activeHubUrl, revision) }
         }
     }
 
@@ -441,26 +441,20 @@ class AppGraph(context: Context) {
         }
     }
 
-    /**
-     * Removes [hubUrl]'s pairing: FCM registration deleted best-effort (must
-     * happen first, while this hub's JWT still works — afterwards nothing
-     * could ever authenticate the DELETE), then credentials wiped and the
-     * roster entry dropped (the registry auto-activates the next hub, or
-     * none). The active [HubGraph] swap follows via the registry observer.
-     */
-    suspend fun signOut(hubUrl: String) {
-        withContext(Dispatchers.IO) { credentialStore.delete(hubUrl) }
-        hubRegistry.removeHub(hubUrl)
+    /** Removes this phone's pairing. Device authorization is managed on the desktop. */
+    suspend fun signOut(hubUrl: String): Boolean = withContext(Dispatchers.IO) {
+        hubRegistry.removeHub(hubUrl, credentialStore)
     }
 
     /** Sequential by construction: only the [start] collector calls this. */
-    private suspend fun swapActiveHub(activeHubUrl: String?) {
+    private suspend fun swapActiveHub(activeHubUrl: String?, revision: Long) {
         val previous = mutableActiveHubGraph.value
         previous?.lastSeenStore?.flushPersistence()
         previous?.close()
         mutableActiveHubGraph.value = activeHubUrl?.let { hubUrl ->
             HubGraph(
                 hubUrl = hubUrl,
+                pairingRevision = revision,
                 credentialStore = credentialStore,
                 authEvents = authEvents,
                 context = appContext,

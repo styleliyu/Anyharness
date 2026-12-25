@@ -7,6 +7,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class PermissionModeChipTest {
+    @Test fun currentModeUsesTheSameFallbackForComposerAndPicker() {
+        for (value in listOf(null, "", "default")) {
+            assertEquals(PermissionMode.RequestReview, PermissionModeChipRule.currentMode(value, "agy"))
+            assertEquals(PermissionMode.Default, PermissionModeChipRule.currentMode(value, "codex"))
+        }
+        assertEquals(PermissionMode.ReadOnly, PermissionModeChipRule.currentMode("read-only", "codex"))
+        assertNull(PermissionModeChipRule.currentMode("future", "codex"))
+    }
+
 
     @Test fun defaultHidesEverywhere() {
         assertNull(PermissionModeChipRule.displayMode("default", "codex"))

@@ -148,17 +148,19 @@ internal fun HomeTopBar(
                 actions = {
                     if (!searching) {
                         if (onLaunchIsland != null && compact) {
+                            val colors = MaterialTheme.colorScheme
                             IconButton(onClick = onLaunchIsland, modifier = Modifier.size(48.dp).semantics {
                                 contentDescription = if (islandActive) "关闭灵动岛" else "打开灵动岛"
+                                stateDescription = if (islandActive) "已开启" else "已关闭"
                             }) {
                                 Box(
                                     Modifier.size(25.dp, 14.dp).background(
-                                        if (islandActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                                        if (islandActive) colors.secondary else colors.onSurfaceVariant,
                                         RoundedCornerShape(7.dp),
-                                    ).padding(horizontal = 4.dp),
-                                    contentAlignment = Alignment.CenterEnd,
+                                    ).padding(horizontal = 3.dp),
+                                    contentAlignment = if (islandActive) Alignment.CenterEnd else Alignment.CenterStart,
                                 ) {
-                                    Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.surface, CircleShape))
+                                    Box(Modifier.size(8.dp).background(if (islandActive) colors.onSecondary else colors.surface, CircleShape))
                                 }
                             }
                         } else if (onLaunchIsland != null) {

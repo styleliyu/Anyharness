@@ -140,11 +140,14 @@ class WorkbenchTrustTest {
         val key = ApprovalKey(row.id, pending.id)
         assertTrue(gate.begin(key))
         assertFalse(gate.begin(key))
+        gate.finish(key, ApprovalStatus.SUBMITTED)
         gate.prune(listOf(row.copy(pendingRequestsCount = 7, pendingRequests = emptyList())))
         assertFalse(gate.begin(key))
-        assertTrue(gate.begin(key.copy(sessionId = "other")))
+        val other = key.copy(sessionId = "other")
+        assertTrue(gate.begin(other))
+        gate.finish(other, ApprovalStatus.VERIFY_RESULT)
         gate.prune(listOf(row.copy(pendingRequestsCount = 0, pendingRequests = emptyList())))
-        assertTrue(gate.states.isEmpty())
+        assertTrue(gate.states.value.isEmpty())
     }
 
     @Test fun remoteSearchDeduplicatesAndRespectsNewerState() {

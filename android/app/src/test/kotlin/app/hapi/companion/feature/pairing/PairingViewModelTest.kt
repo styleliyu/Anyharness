@@ -4,7 +4,10 @@
 package app.hapi.companion.feature.pairing
 
 import app.hapi.data.api.ApiError
+import app.hapi.data.auth.CredentialStore
+import app.hapi.data.auth.HubCredentials
 import app.hapi.data.auth.HubRegistry
+import app.hapi.data.auth.HubRegistryStorage
 import app.hapi.data.auth.InMemoryCredentialStore
 import app.hapi.data.auth.InMemoryHubRegistryStorage
 import app.hapi.protocol.pairing.BindLink
@@ -55,13 +58,16 @@ class PairingViewModelTest {
     private val credentialStore = InMemoryCredentialStore()
     private val registry = HubRegistry(InMemoryHubRegistryStorage())
 
-    private fun viewModel() = PairingViewModel(
+    private fun viewModel(
+        credentials: CredentialStore = credentialStore,
+        hubs: HubRegistry = registry,
+    ) = PairingViewModel(
         clientFactory = PairingClientFactory { hubUrl ->
             requestedUrls += hubUrl
             client
         },
-        credentialStore = credentialStore,
-        registry = registry,
+        credentialStore = credentials,
+        registry = hubs,
         ioDispatcher = dispatcher,
         nowMs = { 1_234L },
     )
@@ -77,6 +83,59 @@ class PairingViewModelTest {
     }
 
     private fun runVmTest(block: suspend TestScope.() -> Unit) = runTest(dispatcher, testBody = block)
+
+    @Test fun credentialWriteFailureKeepsTheExistingPairingAndAllowsRetry() = runVmTest {
+        val original = HubCredentials(HUB, "initial")
+        registry.pair(credentialStore, original)
+        var fail = true
+        val vm = viewModel(credentials = object : CredentialStore by credentialStore {
+            override fun set(credentials: HubCredentials) {
+                credentialStore.set(credentials)
+                if (fail) {
+                    fail = false
+                    throw IOException("commit failed after updating memory")
+                }
+            }
+        })
+        vm.prefillFromLink(BindLink(hubUrl = HUB, accessToken = "replacement"))
+        vm.pairFromPrefill()
+        advanceUntilIdle()
+        assertEquals(PairingUiState.Error(PairingError.SaveFailed), vm.state.value)
+        assertEquals(original, credentialStore.get(HUB))
+        assertEquals(0L, registry.state.value.pairingRevision)
+        assertEquals(HUB, vm.prefill.value?.hubUrl)
+        vm.pairFromPrefill()
+        advanceUntilIdle()
+        assertEquals(PairingUiState.Success(HUB), vm.state.value)
+        assertEquals(1L, registry.state.value.pairingRevision)
+        assertEquals("replacement", credentialStore.get(HUB)?.accessToken)
+    }
+
+    @Test fun failedSwitchCanRetryWithoutReauthenticatingThePrefilledHub() = runVmTest {
+        val disk = InMemoryHubRegistryStorage()
+        var reject = false
+        val hubs = HubRegistry(object : HubRegistryStorage by disk {
+            override suspend fun write(value: String) {
+                if (reject) throw IOException("full")
+                disk.write(value)
+            }
+        })
+        hubs.addHub(HUB)
+        hubs.addHub("https://other.example")
+        val vm = viewModel(hubs = hubs)
+        vm.prefillFromLink(BindLink(hubUrl = HUB, accessToken = "unused"))
+        reject = true
+        vm.switchToPrefilledHub()
+        vm.pairFromPrefill()
+        advanceUntilIdle()
+        assertEquals(PairingUiState.Error(PairingError.SaveFailed), vm.state.value)
+        assertEquals("https://other.example", hubs.activeHubUrl)
+        reject = false
+        vm.switchToPrefilledHub()
+        advanceUntilIdle()
+        assertEquals(PairingUiState.Success(HUB), vm.state.value)
+        assertTrue(client.authCalls.isEmpty())
+    }
 
     @Test
     fun `success path stores credentials then registers and activates the hub`() = runVmTest {
