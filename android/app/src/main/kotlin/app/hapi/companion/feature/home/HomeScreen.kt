@@ -337,7 +337,7 @@ fun HomeScreen(
                     workbench = {
                         WorkbenchTab(
                             hub = hubGraph,
-                            connected = hostOnline && currentTab == HomeTab.Workbench,
+                            connectedEpoch = globalSseState?.connectedEpoch?.takeIf { hostOnline && currentTab == HomeTab.Workbench },
                             searchQuery = if (currentTab == HomeTab.Workbench) homeSearchQuery else "",
                             onOpenSession = onOpenSession,
                             onNewInDirectory = { row ->

@@ -44,7 +44,11 @@ data class ConnectionState(
      * [phase] is [Phase.Suspended].
      */
     val lastFailure: ConnectionFailure? = null,
+    /** Distinguishes consecutive live connections even when observers miss the outage. */
+    val epoch: Long = 0,
 ) {
+    val connectedEpoch: Long? get() = epoch.takeIf { phase == Phase.Connected }
+
     enum class Phase { Idle, Connecting, Connected, Backoff, Suspended }
 }
 

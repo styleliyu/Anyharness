@@ -67,7 +67,7 @@ import kotlinx.coroutines.launch
 internal fun WorkbenchTab(
     hub: HubGraph,
     searchQuery: String,
-    connected: Boolean,
+    connectedEpoch: Long?,
     onOpenSession: (String) -> Unit,
     onNewInDirectory: (SessionSummary) -> Unit,
     onWatchSession: (String) -> Unit,
@@ -78,7 +78,7 @@ internal fun WorkbenchTab(
     val machines by hub.machineStore.machines.collectAsState()
     val readState by hub.lastSeenStore.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val offline = !connected
+    val offline = connectedEpoch == null
     val approvals = remember(hub) { WorkbenchApprovals(hub, scope) }
     LaunchedEffect(sessions, approvals) { approvals.prune(sessions) }
 
@@ -447,13 +447,13 @@ internal fun WorkbenchTab(
                         )
                     }
                     items(pendingSessions, key = { "pending-${it.id}" }) { row ->
+                        val machine = machines.firstOrNull { it.id == row.metadata?.machineId }
                         PendingApprovalCard(
                             hub = hub,
                             approvals = approvals,
                             session = row,
-                            connected = connected && machines.any {
-                                it.active && (row.metadata?.machineId == null || row.metadata?.machineId == it.id)
-                            },
+                            machine = machine,
+                            connectedEpoch = connectedEpoch?.takeIf { machine?.active == true },
                             onOpen = { onOpenSession(row.id) },
                             notify = { onShowSnackbar(it, null, null) },
                         )

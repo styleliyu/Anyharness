@@ -305,7 +305,9 @@ class SseEngine(
         }
         if (visiblePhase == ConnectionState.Phase.Connected) sub.lastFailure = null
         val failure = if (visiblePhase == ConnectionState.Phase.Connected) null else sub.lastFailure
-        sub.state.value = ConnectionState(visiblePhase, start, failure)
+        val previous = sub.state.value
+        val resumed = visiblePhase == ConnectionState.Phase.Connected && previous.phase != visiblePhase
+        sub.state.value = ConnectionState(visiblePhase, start, failure, if (resumed) previous.epoch + 1 else previous.epoch)
     }
 
     private fun subscription(key: SseSubscriptionKey): Subscription = synchronized(lock) {
