@@ -50,7 +50,10 @@
 
 ### Handoff Snapshot
 
-待执行。
+主机按钮接入配对、设置和切换菜单，切换期间阻止错用旧 Hub。手动配对遮蔽令牌，修改目标时清掉旧凭据。审批详情按可见窗口加载，提交前复查请求 ID、完整参数、版本和主机连接。结果未知时不自动重试。检索切换清理旧结果。
+
+- `./gradlew.bat --no-configuration-cache :app:testDebugUnitTest --tests "*WorkbenchTrustTest" --tests "*Stage1UxAndSearchTest" :app:assembleDebug` 先退出 1，缺少校验逻辑。修复后退出 0，共 11 项通过，覆盖重复点击、预览截断、版本变化和搜索合并。
+- `adb -s emulator-5586 install -r`、`input tap` 和 `uiautomator dump` 退出 0。已在隔离 Hub 中打开主机菜单和审批详情，核对示例命令、目录与打回入口。真实手机、第二台配对电脑和真实 Agent 未验证。下一步做会话内切换与动态。
 
 ## Stage 4 窗口切换与动态
 

@@ -138,37 +138,8 @@ internal fun HomeTopBar(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (hostLabel != null && showSearchAction) {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when (hostOnline) {
-                                                        true -> AnyHarnessColors.Sage
-                                                        false -> AnyHarnessColors.OfflineGray
-                                                        null -> AnyHarnessColors.Terracotta
-                                                    },
-                                                ),
-                                        )
-                                        Text(
-                                            text = hostLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
+                                HubMenu(activeHubUrl, pairedHubs, onSwitchHub, onPairAnotherHub, onOpenSettings, onSignOut,
+                                    hostLabel = hostLabel, hostOnline = hostOnline)
                             }
                         }
                     }
@@ -343,14 +314,42 @@ private fun HubMenu(
     onPairAnotherHub: () -> Unit,
     onOpenSettings: (() -> Unit)?,
     onSignOut: () -> Unit,
+    hostLabel: String? = null,
+    hostOnline: Boolean? = null,
 ) {
     var menuOpen by rememberSaveable(activeHubUrl) { mutableStateOf(false) }
     Box {
-        IconButton(
-            onClick = { menuOpen = true },
-            modifier = Modifier.size(48.dp).semantics { stateDescription = activeHubUrl },
-        ) {
-            Icon(painterResource(R.drawable.ic_hubs), stringResource(R.string.home_hub_menu))
+        if (hostLabel == null) {
+            IconButton(
+                onClick = { menuOpen = true },
+                modifier = Modifier.size(48.dp).semantics { stateDescription = activeHubUrl },
+            ) {
+                Icon(painterResource(R.drawable.ic_hubs), stringResource(R.string.home_hub_menu))
+            }
+        } else {
+            Surface(
+                onClick = { menuOpen = true },
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(
+                        if (hostOnline == true) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                    ))
+                    Text(
+                        if (hostOnline == true) "$hostLabel ▾" else "未连接 ▾",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             Text(

@@ -331,6 +331,7 @@ fun HapiNavigation() {
         composable(Routes.HOME) {
             val activeHubUrl = registryState.activeHubUrl ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
+            if (hubGraph.hubUrl != activeHubUrl) return@composable
             val scope = rememberCoroutineScope()
             val holder = viewModel<SessionListViewModelHolder>(
                 key = "sessions",

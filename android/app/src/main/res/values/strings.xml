@@ -58,10 +58,10 @@
     <string name="home_settings">设置</string>
     <string name="home_hub">Hub</string>
     <string name="home_hub_menu">Hub 与设置</string>
-    <string name="home_switch_hub">切换 hub</string>
-    <string name="home_pair_another">配对另一个 hub…</string>
-    <string name="home_sign_out">退出登录</string>
-    <string name="home_sign_out_message">移除此 hub 配对？存储在本设备上的凭据将被删除（hub 本身不受影响）。</string>
+    <string name="home_switch_hub">切换电脑</string>
+    <string name="home_pair_another">配对另一台电脑</string>
+    <string name="home_sign_out">移除本机配对</string>
+    <string name="home_sign_out_message">这部手机将删除当前电脑的连接凭据。如需撤销设备授权，请在电脑端的「连接与设备」中操作。</string>
     <string name="home_cancel">取消</string>
 
     <!-- New session (B-M3d) -->

@@ -20,12 +20,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.protocol.pairing.BindLink
@@ -45,8 +47,8 @@ fun ManualEntryScreen(
 ) {
     var hubUrl by rememberSaveable { mutableStateOf("") }
     var lanUrl by rememberSaveable { mutableStateOf("") }
-    var accessToken by rememberSaveable { mutableStateOf("") }
-    var parsedBindHint by rememberSaveable { mutableStateOf<String?>(null) }
+    var accessToken by remember { mutableStateOf("") }
+    var parsedBindHint by remember { mutableStateOf<String?>(null) }
     val validating = state is PairingUiState.Validating
 
     fun applyInput(raw: String) {
@@ -65,7 +67,16 @@ fun ManualEntryScreen(
             } else {
                 "已自动解析配对链接"
             }
+        } else if (trimmed.startsWith("hapicompanion://", ignoreCase = true)) {
+            hubUrl = ""
+            lanUrl = ""
+            accessToken = ""
+            parsedBindHint = "链接不完整，请重新复制电脑上的配对链接。"
         } else {
+            if (hubUrl != raw) {
+                accessToken = ""
+                lanUrl = ""
+            }
             hubUrl = raw
             parsedBindHint = null
         }
@@ -133,6 +144,7 @@ fun ManualEntryScreen(
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
                 value = accessToken,
+                visualTransformation = PasswordVisualTransformation(),
                 onValueChange = { accessToken = it },
                 label = { Text(stringResource(R.string.pairing_token_label)) },
                 placeholder = { Text(stringResource(R.string.pairing_token_placeholder)) },
@@ -141,7 +153,7 @@ fun ManualEntryScreen(
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
                     autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Ascii,
+                    keyboardType = KeyboardType.Password,
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )

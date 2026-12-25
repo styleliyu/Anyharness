@@ -9,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
@@ -19,17 +18,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -159,153 +152,6 @@ internal fun SessionActivity(session: SessionSummary) {
             )
         }
         Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-internal fun PendingApprovalCard(
-    session: SessionSummary,
-    busy: Boolean,
-    commandPreview: String? = null,
-    onOpen: () -> Unit,
-    onAllow: (() -> Unit)?,
-    onDenyWithNote: ((String) -> Unit)?,
-) {
-    val dark = LocalHapiExtendedColors.current.isDark
-    val colors = MaterialTheme.colorScheme
-    val request = session.pendingRequests.firstOrNull()
-    val dirName = sessionDirectoryName(session)
-    val isInput = request?.kind == "input" || (request == null && "input" in session.pendingRequestKinds)
-    var denyNote by remember(session.id, request?.id) { mutableStateOf("") }
-    val previewLine = when {
-        isInput -> "等待你的回答"
-        !commandPreview.isNullOrBlank() -> "${request?.tool ?: "工具"} · $commandPreview"
-        else -> "请求执行：${request?.tool ?: "权限确认"}"
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = if (dark) 0.28f else 0.5f)),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    sessionShortTitle(session),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (session.pendingRequestsCount > 1) {
-                    Surface(
-                        color = colors.primaryContainer,
-                        shape = RoundedCornerShape(6.dp),
-                    ) {
-                        Text(
-                            text = "1/${session.pendingRequestsCount}",
-                            color = colors.tertiary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                AgentFlavorBadge(session.metadata?.flavor)
-            }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    dirName?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.MiddleEllipsis,
-                        )
-                    }
-                    Text(
-                        previewLine,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontFamily = if (isInput) FontFamily.Default else FontFamily.Monospace,
-                        color = colors.onSurface,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (onDenyWithNote != null && onAllow != null) {
-                OutlinedTextField(
-                    value = denyNote,
-                    onValueChange = { denyNote = it },
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            "打回时附上说明（可选）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.tertiary,
-                        unfocusedBorderColor = colors.outlineVariant,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            ) {
-                if (onDenyWithNote != null && onAllow != null) {
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = { onDenyWithNote(denyNote) },
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, if (dark) colors.outline else colors.error.copy(alpha = 0.5f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text(if (denyNote.isNotBlank()) "附言打回" else "打回")
-                    }
-                    Button(
-                        enabled = !busy,
-                        onClick = onAllow,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (dark) colors.secondaryContainer else colors.secondary,
-                            contentColor = if (dark) colors.onSecondaryContainer else colors.onSecondary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                    ) {
-                        Text(if (busy) "提交中…" else "允许执行")
-                    }
-                } else {
-                    Button(
-                        onClick = onOpen,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text("进入回答")
-                    }
-                }
-            }
-        }
     }
 }
 

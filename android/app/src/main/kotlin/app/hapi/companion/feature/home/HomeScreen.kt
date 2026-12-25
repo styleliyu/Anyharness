@@ -12,7 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -31,7 +31,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -84,10 +83,17 @@ fun HomeScreen(
     var currentTab by rememberSaveable(activeHubUrl) { mutableStateOf(HomeTab.Workbench) }
     var selectedDirectoryKey by rememberSaveable(activeHubUrl) { mutableStateOf<String?>(null) }
     var homeSearchQuery by rememberSaveable(activeHubUrl) { mutableStateOf("") }
-    var watchSessionId by remember { mutableStateOf<String?>(null) }
+    var watchSessionId by remember(activeHubUrl) { mutableStateOf<String?>(null) }
     var newWindowRequest by remember(activeHubUrl) { mutableStateOf<DirectoryCandidate?>(null) }
     var showQuickNewWindow by remember(activeHubUrl) { mutableStateOf(false) }
     var deviceId by remember(activeHubUrl) { mutableStateOf<String?>(null) }
+
+    fun selectTab(tab: HomeTab) {
+        currentTab = tab
+        searchExpanded = false
+        homeSearchQuery = ""
+        selectedDirectoryKey = null
+    }
 
     val unifiedMode = hubGraph != null
     val sessions = hubGraph?.sessionStore?.sessions?.collectAsState()?.value.orEmpty()
@@ -171,9 +177,7 @@ fun HomeScreen(
                     onPairAnotherHub = onPairAnotherHub,
                     onOpenSettings = onOpenSettings ?: if (unifiedMode) {
                         {
-                            currentTab = HomeTab.Settings
-                            selectedDirectoryKey = null
-                            searchExpanded = false
+                            selectTab(HomeTab.Settings)
                         }
                     } else null,
                     onSignOut = { showSignOutConfirm = true },
@@ -216,7 +220,7 @@ fun HomeScreen(
                         )
                         NavigationBarItem(
                             selected = currentTab == HomeTab.Workbench,
-                            onClick = { currentTab = HomeTab.Workbench; searchExpanded = false },
+                            onClick = { selectTab(HomeTab.Workbench) },
                             colors = navColors,
                             icon = {
                                 BadgedBox(
@@ -235,14 +239,14 @@ fun HomeScreen(
                         )
                         NavigationBarItem(
                             selected = currentTab == HomeTab.Directories,
-                            onClick = { currentTab = HomeTab.Directories; searchExpanded = false },
+                            onClick = { selectTab(HomeTab.Directories) },
                             colors = navColors,
-                            icon = { Icon(Icons.Outlined.List, contentDescription = "工作目录") },
+                            icon = { Icon(Icons.AutoMirrored.Outlined.List, contentDescription = "工作目录") },
                             label = { Text("工作目录") },
                         )
                         NavigationBarItem(
                             selected = currentTab == HomeTab.Settings,
-                            onClick = { currentTab = HomeTab.Settings; searchExpanded = false },
+                            onClick = { selectTab(HomeTab.Settings) },
                             colors = navColors,
                             icon = { Icon(Icons.Outlined.Settings, contentDescription = "设置") },
                             label = { Text("设置") },
@@ -311,13 +315,14 @@ fun HomeScreen(
                     onRetry = hubGraph?.let { hub -> { hub.reprobeNetworkAndReconnect() } },
                 )
             }
-            if (unifiedMode && hubGraph != null) {
+            if (hubGraph != null) {
                 KeepAliveHomeTabs(
                     currentTab = currentTab,
                     workbench = {
                         WorkbenchTab(
                             hub = hubGraph,
-                            searchQuery = homeSearchQuery,
+                            connected = hostOnline && currentTab == HomeTab.Workbench,
+                            searchQuery = if (currentTab == HomeTab.Workbench) homeSearchQuery else "",
                             onOpenSession = onOpenSession,
                             onNewInDirectory = { row ->
                                 val machineId = row.metadata?.machineId
@@ -337,7 +342,7 @@ fun HomeScreen(
                     directories = {
                         DirectoriesTab(
                             hub = hubGraph,
-                            searchQuery = homeSearchQuery,
+                            searchQuery = if (currentTab == HomeTab.Directories) homeSearchQuery else "",
                             selectedDirectoryKey = selectedDirectoryKey,
                             onSelectDirectoryKey = { selectedDirectoryKey = it },
                             onOpenSession = onOpenSession,
@@ -371,7 +376,7 @@ fun HomeScreen(
         }
     }
 
-    if (unifiedMode && hubGraph != null && showQuickNewWindow) {
+    if (hubGraph != null && showQuickNewWindow) {
         QuickNewWindowSheet(
             hub = hubGraph,
             initial = newWindowRequest,
@@ -382,7 +387,7 @@ fun HomeScreen(
         )
     }
 
-    if (unifiedMode && hubGraph != null) {
+    if (hubGraph != null) {
         watchSessionId?.let { id ->
             TaskWatchDialog(hubGraph.hubUrl, id, null) { watchSessionId = null }
         }

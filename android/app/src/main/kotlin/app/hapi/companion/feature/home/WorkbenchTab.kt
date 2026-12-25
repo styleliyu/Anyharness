@@ -40,7 +40,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,14 +54,10 @@ import androidx.compose.ui.unit.sp
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
-import app.hapi.companion.feature.taskwatch.formatCommandPreview
 import app.hapi.companion.ui.theme.LocalHapiExtendedColors
 import app.hapi.data.store.LastSeenStore
-import app.hapi.protocol.wire.ApprovePermissionRequest
-import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.SessionSearchHit
 import app.hapi.protocol.wire.SessionSummary
-import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -72,6 +67,7 @@ import kotlinx.coroutines.launch
 internal fun WorkbenchTab(
     hub: HubGraph,
     searchQuery: String,
+    connected: Boolean,
     onOpenSession: (String) -> Unit,
     onNewInDirectory: (SessionSummary) -> Unit,
     onWatchSession: (String) -> Unit,
@@ -82,9 +78,9 @@ internal fun WorkbenchTab(
     val machines by hub.machineStore.machines.collectAsState()
     val readState by hub.lastSeenStore.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val offline = machines.isNotEmpty() && machines.none { it.active }
-    val busyRequests = remember { mutableStateMapOf<String, Boolean>() }
-    val approvalPreviews = remember { mutableStateMapOf<String, String>() }
+    val offline = !connected
+    val approvals = remember(hub) { WorkbenchApprovals(hub, scope) }
+    LaunchedEffect(sessions, approvals) { approvals.prune(sessions) }
 
     val context = LocalContext.current
     val prefs = remember(context) { HarnessPrefs(context) }
@@ -105,22 +101,13 @@ internal fun WorkbenchTab(
     var renameDraft by remember { mutableStateOf("") }
     var confirmBulkCleanup by remember { mutableStateOf(false) }
 
-    // 300ms debounced Hub full-text search (FR-1.1 / NFR-3.3 / v0.11.0 two-layer search)
-    var remoteSearchHits by remember(hub.hubUrl) { mutableStateOf<List<SessionSearchHit>>(emptyList()) }
-    var remoteSearchScannedScope by remember(hub.hubUrl) { mutableStateOf<String?>(null) }
-    var searchingRemote by remember { mutableStateOf(false) }
     val trimmedQuery = searchQuery.trim()
-    val singleFlavorForApi = remember(filter.selectedFlavors) {
-        if (filter.selectedFlavors.size == 1) filter.selectedFlavors.first() else null
-    }
+    val singleFlavorForApi = filter.selectedFlavors.singleOrNull()
+    var remoteSearchHits by remember(hub, trimmedQuery, singleFlavorForApi) { mutableStateOf<List<SessionSearchHit>>(emptyList()) }
+    var remoteSearchScannedScope by remember(hub, trimmedQuery, singleFlavorForApi) { mutableStateOf<String?>(null) }
+    var searchingRemote by remember(hub, trimmedQuery, singleFlavorForApi) { mutableStateOf(trimmedQuery.length >= 2) }
     LaunchedEffect(hub, trimmedQuery, singleFlavorForApi) {
-        if (trimmedQuery.length < 2) {
-            remoteSearchHits = emptyList()
-            remoteSearchScannedScope = null
-            searchingRemote = false
-            return@LaunchedEffect
-        }
-        searchingRemote = true
+        if (trimmedQuery.length < 2) return@LaunchedEffect
         delay(300L)
         try {
             val response = hub.session.api.searchSessions(
@@ -135,7 +122,7 @@ internal fun WorkbenchTab(
             throw cancelled
         } catch (_: Exception) {
             remoteSearchHits = emptyList()
-            remoteSearchScannedScope = null
+            remoteSearchScannedScope = "电脑端搜索暂不可用，当前仅显示本地匹配。"
         } finally {
             searchingRemote = false
         }
@@ -160,9 +147,11 @@ internal fun WorkbenchTab(
     val localQueryMatches = remember(filteredSessions, trimmedQuery) {
         WorkbenchSearchMerger.localMetadataMatches(filteredSessions, trimmedQuery)
     }
-    val mergedSearchRows = remember(localQueryMatches, remoteSearchHits, filter, readState, trimmedQuery) {
+    val mergedSearchRows = remember(localQueryMatches, remoteSearchHits, filter, readState, trimmedQuery, sessions) {
         if (trimmedQuery.isEmpty()) emptyList()
-        else WorkbenchSearchMerger.mergeLocalAndRemote(localQueryMatches, remoteSearchHits, filter, readState)
+        else WorkbenchSearchMerger.mergeLocalAndRemote(
+            localQueryMatches, remoteSearchHits, filter, readState, current = sessions.associateBy { it.id },
+        )
     }
 
     val pendingSessions = remember(localQueryMatches) {
@@ -190,34 +179,11 @@ internal fun WorkbenchTab(
     val cleanupTargets = remember(recentLocalOrStopped) {
         recentLocalOrStopped.filter(WorkbenchSearchMerger::canBulkDelete)
     }
-    val unreadSessions = remember(substantiveSessions, readState) {
-        substantiveSessions.filter { LastSeenStore.isUnread(it, readState) }
+    val unreadSessions = remember(localQueryMatches, readState) {
+        localQueryMatches.filter { LastSeenStore.isUnread(it, readState) }
     }
 
-    // Fetch real command / file preview for pending approvals (FR-1.3)
-    val pendingKeys = remember(pendingSessions) {
-        pendingSessions.mapNotNull { row -> row.pendingRequests.firstOrNull()?.let { "${row.id}:${it.id}" } }
-    }
-    LaunchedEffect(hub, pendingKeys) {
-        for (row in pendingSessions) {
-            val req = row.pendingRequests.firstOrNull() ?: continue
-            val key = "${row.id}:${req.id}"
-            if (approvalPreviews.containsKey(key)) continue
-            val existingDetail = hub.sessionStore.currentDetail(row.id)
-            val detail = existingDetail
-                ?: runCatching { hub.sessionStore.loadSessionDetail(row.id) }.getOrNull()
-            try {
-                val fullReq = detail?.agentState?.requests?.get(req.id)
-                if (fullReq != null) {
-                    approvalPreviews[key] = formatCommandPreview(fullReq.tool, fullReq.arguments)
-                }
-            } finally {
-                if (existingDetail == null && detail != null) {
-                    hub.sessionStore.releaseDetail(row.id)
-                }
-            }
-        }
-    }
+
 
     val preloadIds = remember(pendingSessions, activeSessions, recentLocalOrStopped) {
         (pendingSessions + activeSessions + recentLocalOrStopped.take(4))
@@ -337,14 +303,14 @@ internal fun WorkbenchTab(
                                 onClick = {
                                     scope.launch {
                                         unreadSessions.forEach { s ->
-                                            hub.lastSeenStore.markSeen(s.id, s.contentRevision ?: s.updatedAt)
+                                            hub.lastSeenStore.markSeen(s.id, s.contentRevision ?: 0, s.readState)
                                         }
                                         onShowSnackbar("已将 ${unreadSessions.size} 个会话全部标为已读", null, null)
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             ) {
-                                Text("全部标已读", fontSize = 12.sp)
+                                Text("当前列表标已读", fontSize = 12.sp)
                             }
                         }
                         if (cleanupTargets.size >= 2) {
@@ -400,7 +366,7 @@ internal fun WorkbenchTab(
             if (trimmedQuery.isNotEmpty()) {
                 item(key = "search-header") {
                     Text(
-                        text = "全文与元数据命中 (${mergedSearchRows.size})",
+                        text = "搜索结果 · ${mergedSearchRows.size}",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
@@ -477,61 +443,15 @@ internal fun WorkbenchTab(
                         )
                     }
                     items(pendingSessions, key = { "pending-${it.id}" }) { row ->
-                        val request = row.pendingRequests.firstOrNull()
-                        val reqKey = request?.let { "${row.id}:${it.id}" }
-                        val busy = reqKey != null && busyRequests[reqKey] == true
                         PendingApprovalCard(
+                            hub = hub,
+                            approvals = approvals,
                             session = row,
-                            busy = busy,
-                            commandPreview = reqKey?.let { approvalPreviews[it] },
+                            connected = connected && machines.any {
+                                it.active && (row.metadata?.machineId == null || row.metadata?.machineId == it.id)
+                            },
                             onOpen = { onOpenSession(row.id) },
-                            onAllow = if (request != null && request.kind == "permission") {
-                                {
-                                    if (reqKey != null && busyRequests[reqKey] != true) {
-                                        busyRequests[reqKey] = true
-                                        actionError = null
-                                        scope.launch {
-                                            try {
-                                                hub.session.api.approvePermission(row.id, request.id, ApprovePermissionRequest())
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (failure: Exception) {
-                                                actionError = failure.message ?: "审批提交失败，请进入窗口核对"
-                                            } finally {
-                                                busyRequests.remove(reqKey)
-                                            }
-                                        }
-                                    }
-                                }
-                            } else null,
-                            onDenyWithNote = if (request != null && request.kind == "permission") {
-                                { note ->
-                                    if (reqKey != null && busyRequests[reqKey] != true) {
-                                        busyRequests[reqKey] = true
-                                        actionError = null
-                                        scope.launch {
-                                            try {
-                                                hub.session.api.denyPermission(row.id, request.id)
-                                                val trimmed = note.trim()
-                                                if (trimmed.isNotEmpty()) {
-                                                    runCatching {
-                                                        hub.session.api.sendMessage(
-                                                            row.id,
-                                                            SendMessageRequest(text = trimmed, localId = UUID.randomUUID().toString()),
-                                                        )
-                                                    }
-                                                }
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (failure: Exception) {
-                                                actionError = failure.message ?: "打回提交失败，请进入窗口核对"
-                                            } finally {
-                                                busyRequests.remove(reqKey)
-                                            }
-                                        }
-                                    }
-                                }
-                            } else null,
+                            notify = { onShowSnackbar(it, null, null) },
                         )
                     }
                 }
@@ -539,7 +459,7 @@ internal fun WorkbenchTab(
                 if (activeSessions.isNotEmpty()) {
                     item(key = "header-active") {
                         Text(
-                            text = "正在运行 (${activeSessions.size})",
+                            text = "正在运行 · ${activeSessions.size}",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = if (pendingSessions.isNotEmpty()) 8.dp else 2.dp),

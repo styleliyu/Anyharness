@@ -122,6 +122,7 @@ object WorkbenchSearchMerger {
         filter: WorkbenchFilterState,
         readState: LastSeenState,
         nowMs: Long = System.currentTimeMillis(),
+        current: Map<String, SessionSummary> = emptyMap(),
     ): List<MergedSearchRow> {
         val remoteById = remoteHits.associateBy { it.session.id }
         val result = mutableListOf<MergedSearchRow>()
@@ -139,14 +140,11 @@ object WorkbenchSearchMerger {
             )
         }
 
-        val extraRemoteSessions = remoteHits
-            .filter { it.session.id !in seen }
-            .filter { applyFilters(listOf(it.session), filter, readState, nowMs).isNotEmpty() }
-
-        for (hit in extraRemoteSessions) {
-            seen += hit.session.id
+        for (hit in remoteHits) {
+            val session = current[hit.session.id] ?: hit.session
+            if (!seen.add(session.id) || applyFilters(listOf(session), filter, readState, nowMs).isEmpty()) continue
             result += MergedSearchRow(
-                session = hit.session,
+                session = session,
                 snippet = hit.snippet.takeIf { it.isNotBlank() },
                 matchStart = hit.matchStart,
                 matchEnd = hit.matchEnd,
