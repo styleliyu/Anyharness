@@ -2,7 +2,7 @@
 
 在 Windows 上运行 Antigravity、Codex 和 DeepSeek Harness，在 Android 上查看进度、回复消息和处理审批。项目文件、开发工具和执行进程留在电脑上。
 
-**v0.19.0** · Android 版本码 20 · [界面实拍](docs/anyharness/versions/v0.19.0/SCREENSHOTS.md) · [本地交付与验收](docs/anyharness/versions/v0.19.0/EXECUTION.md) · [全部文档](docs/anyharness/README.md)
+**v0.19.0** · Android 版本码 20 · [聊天审批对照](docs/anyharness/versions/v0.19.0/SCREENSHOTS.md#聊天里的审批) · [本地交付与验收](docs/anyharness/versions/v0.19.0/EXECUTION.md#stage-4-双端交付) · [全部文档](docs/anyharness/README.md)
 
 | Android 工作台 | Windows 任务视图 |
 | --- | --- |
@@ -11,7 +11,7 @@
 ## 第一次连接
 
 1. 在 Windows 打开 AnyHarness，进入「连接与设备」并启动服务。
-2. 在「Agent 环境」确认本机工具可用，在「工作目录」选择允许手机访问的项目。
+2. 在「Agent 环境」确认本机工具可用。在「工作目录」核对自动开放的项目，隐藏不希望手机访问的目录，也可手动补充目录。
 3. 安装同版本的 Android APK。手机与电脑连接同一网络后，用应用扫描电脑上的配对二维码，或选择「手动输入」。请勿公开配对码或二维码。
 4. 打开手机「工作台」，点顶部电脑名称切换已配对的主机。点「核对」展开实际目录、命令和参数。聊天里的短命令与审批操作同排，点「查看完整输入」核对长命令和附加参数。
 
@@ -26,7 +26,7 @@
 
 电脑已配置配套 APK 时，可在可信的局域网或 HTTPS 服务地址后加上 `/anyharness/update` 下载。源码仓库不包含安装包和个人配置。
 
-## 从源码运行检查
+## 从源码构建与检查
 
 使用 Windows、Bun 1.4.4、Node.js、JDK 17 和 Android SDK 36。在仓库根目录运行以下命令。
 
@@ -36,7 +36,7 @@ bun run verify --fast
 bun run verify:anyharness
 ```
 
-单独构建手机包可运行以下命令，输出为 `android/app/build/outputs/apk/debug/app-debug.apk`。
+先构建 Android 调试包。只需要手机端时，安装 `android/app/build/outputs/apk/debug/app-debug.apk` 即可。
 
 ```powershell
 Push-Location android
@@ -44,7 +44,15 @@ Push-Location android
 Pop-Location
 ```
 
-`bun run deliver --dry-run` 可预览版本和安装目标。**`bun run deliver` 会替换本机 Windows 安装目录和桌面快捷方式**，同时刷新配套 APK。请先查看 [Windows 交付说明](desktop/README.md)。
+需要 Windows 安装包时，保留 APK 和同目录的 `output-metadata.json`，再从仓库根目录运行以下命令。
+
+```powershell
+bun run desktop:package
+```
+
+安装包生成在 `desktop/dist/AnyHarness-Setup-0.19.0.exe`，包含配套 APK。首次打包可能需要联网下载依赖。
+
+**本机交付会替换 `D:\Tools\AnyHarnessDesktop` 和桌面快捷方式。** 如需在这台电脑上执行完整交付，请先查看 [Windows 交付说明](desktop/README.md)，用 `bun run deliver --dry-run` 核对目标后再执行 `bun run deliver`。
 
 ## 开发入口
 

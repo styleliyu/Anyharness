@@ -29,17 +29,17 @@ Pop-Location
 
 ## 手机操作
 
-- 工作台可按状态、Agent 和未读筛选。点「更多」可选近 24 小时或近 7 天，也可把当前列表标为已读，或确认清理历史窗口。窄屏时用 Agent 菜单多选。
+- 工作台可按状态、Agent 和未读筛选，窄屏时用 Agent 菜单多选。点「更多」可筛选近 24 小时或近 7 天、把当前列表标为已读或清理历史。删除前请核对[清理范围](../docs/anyharness/MOBILE.md#清理范围)。
 - 点击聊天标题打开窗口列表，按当前目录筛选，或直达文件和最近加载的工具输出。切换窗口时会保存当前输入框草稿。若本机草稿读写失败，点「重试读取」或「重试保存」。保存成功前，新输入只在当前应用进程暂存。
 - 模型与审批模式在输入框下方切换。空间不足时，点调节图标查看两项完整设置。等待指令插入、文件上传或分享导入时，发送和插队操作暂不可用。
 - 在工作台点「核对」展开电脑、分支、实际目录和命令参数。需要解释打回原因时点「附言」。电脑离线、请求替换或目录变化时，回到原窗口查看或重新核对。
 - 聊天里，短命令与审批操作同排，长命令最多预览两行。点「查看完整输入」核对命令和附加参数。空间不足时操作移到下一行。Codex 的「中止」直接中止本轮，「⋯ → 附言中止」需再点「确认中止」。提交前会检查连接、目录和请求。若附言发送结果待核对，先在原窗口确认送达情况。
-- 待回答的问题在详情页随正文滚动，可展开「源码」查看原文。灵动岛展开审批时只显示当前请求，多个请求可按序号切换，点「返回对话」查看上下文。
+- 请求仍有效且允许操作时，可在聊天或「详情」填写并提交回答。详情页的表单随正文滚动，失效快照只读。聊天、详情和灵动岛共用提问草稿。灵动岛按序号切换请求，点「返回对话」查看上下文。
 - 「新任务」支持从空项目启动。选中目录和 Agent 后可插入指令，草稿存放在本机。若未能确认首条消息的发送结果，先检查原窗口，避免重复派发。
 - 在「新任务」或聊天的「＋」菜单打开「常用指令」。全局短语在本机共用，当前目录的指令按配对目标、账号和机器分别保存。空项目或目录无法确认时可用全局短语。点「插入」会在光标处加入内容，保留原文、引用和附件，检查草稿后再手动发送。新建指令时可直接填入当前草稿。
 - 「动态」中的「最近动态」按最近更新时间排列，每个窗口显示一次。可在线标未读，已读操作可先在本机保存，恢复连接后同步。动态角标统计未读窗口，工作台角标统计待处理请求。
 - 在「动态 → 本机记录」按时间回看这台手机观测到的运行和请求变化，点一条记录回到对应窗口。可以搜索标题、目录、Agent 或事件名称，点「只看请求」隐藏运行变化。小屏显示「最近／未读／记录」。
-- 每台配对电脑的每个账号最多保留 200 条本机记录。首次连接、重连和恢复归档不补写进展，快速切换的状态可能被跳过。记录只保存窗口标识、事件类型和观测时间。清除会移除当前电脑和账号的全部记录，包含筛选隐藏的记录，保留会话和未读状态。
+- 每台配对电脑的每个账号最多保留 200 条本机记录，只保存窗口标识、事件类型和观测时间。首次连接、重连和恢复归档不补写进展，快速切换的状态可能被跳过。
 
 ## 修改入口
 
@@ -64,73 +64,31 @@ Pop-Location
 | `hapiUploadKeyPassword` | `HAPI_UPLOAD_KEY_PASSWORD` |
 
 <details>
-<summary>工具预览、计划审批与长消息分页</summary>
+<summary>工具详情、提问与计划审批</summary>
 
-## Tool previews
+- 点工具或工具组查看详情。返回上一级会保留阅读位置，关闭则回到聊天。工具组首次定位到最新一项，后续更新时点「最新工具」跳转。Agent 进程页按需加载子项。有效的权限请求也可在工具详情或进程页处理。
+- 详情与聊天共用 SSE 订阅。打开详情会暂停跟随新消息和加载更早的历史，收起键盘。超出已加载范围的内容以只读快照保留，会话重置后关闭失效页面。
+- 预览会解析带命名空间的命令、脚本、补丁和嵌套结果，保留退出状态。文件按语言高亮，网页和 Agent 文本按 Markdown 显示，混合媒体保留 JSON。「源码」可查看原始输入和结果。文件变更工具另有「查看当前文件」。
+- `request_user_input` 优先显示当前请求的答案，也能从历史结果恢复选项、自填答案和备注。已答卡片省略重复结果，保留错误和完整原文。Codex 选择题带 `isOther: true` 时追加「以上都不是」，选中后可留空备注，提交值始终为 `None of the above`。未设置该字段的 Pi 和 MCP 表单沿用原选项。
+- `ExitPlanMode` 和 `exit_plan_mode` 默认展开完整的 `input.plan`。聊天会预加载计划的 Markdown，计划正文不受普通工具输出的分页限制。点标题可折叠正文，操作菜单仍可见。
+- 活跃的共享 Codex 会话中，`agentState.codexPlanProposalId` 与当前工具调用 ID 匹配时显示计划操作。「执行计划」调用专用接口。「继续规划」在本机收起本次操作菜单，聚焦输入框并保留草稿和计划模式，等待手动发送。新提案有独立菜单。滚动后仍保留处理中和错误状态。已撤回、历史及子任务提案只读。
 
-Ordinary chat tools stay compact summaries. Tap a tool or tool group to open a native
-Navigation Compose page; Back returns one level, Close returns to the chat.
-Groups start at their latest tool, retain their position when returning from
-details, and never follow streaming updates automatically. The **Latest tool**
-toolbar action scrolls explicitly. Agent processes have their own page with
-lazy child rows. Review a tool permission inline on the workbench, in the
-conversation, or on a live process page. Open the conversation to answer a
-question or review a plan. Ordinary tool detail pages are read-only.
+</details>
 
-Plan proposals (`ExitPlanMode` / `exit_plan_mode`) start fully expanded in the
-conversation, rendering the complete `input.plan` Markdown before approval
-controls. Tapping the header folds the card. Plan documents are prewarmed in the
-chat Markdown cache and do not use the ordinary tool-output paging budget; raw
-input/result remains under Source.
-Shared Codex proposals also show **Implement plan** and **Continue planning**
-when the active session's `agentState.codexPlanProposalId` matches the tool-call
-id. Implementation uses the dedicated plan endpoint, not permission approval;
-continue hides that proposal’s action menu locally and focuses the composer,
-preserving its draft and plan mode without sending a message. The plan document
-remains readable, and a new proposal gets a fresh menu. The menu stays visible
-when the document is folded; pending/error state survives row recycling.
-Withdrawn, historical and child proposals remain read-only (an outstanding
-operation/error can still be shown).
+<details>
+<summary>长消息、分页与导出</summary>
 
-Details recognize namespaced command/script/patch calls, unwrap common
-nested result envelopes, and keep command exit/status metadata visible. File
-reads use source-language highlighting; web/agent prose uses Markdown. **Source**
-reveals the original input/result, including fields omitted from the preview.
-Mixed text/media results stay JSON instead of dropping non-text blocks.
+[分页规则](app/src/main/kotlin/app/hapi/companion/feature/chat/TextPaging.kt)同时限制 Unicode 字素簇数和原文行数。超出任一上限时显示预览或分页，保留原文的空白、CRLF、表情和组合字符。
 
-Question details show recorded selections, custom answers and notes with
-Markdown questions/options. Codex choice questions with `isOther: true` add
-**None of the above** and focus optional notes when selected; empty notes are
-valid. Translations never change the submitted `None of the above` wire value.
-Pi/MCP forms without `isOther` keep their existing choices. Recorded other
-answers and notes are also shown in question details.
-`request_user_input` also restores answers from
-historical results; live permission answers take precedence. Answered cards
-avoid duplicate results, but retain errors and the full input/result/answers
-under **Source**. Pending questions are answered in the conversation.
+| 内容 | 字素簇上限 | 行数上限 |
+| --- | ---: | ---: |
+| 聊天内完整显示的用户消息 | 8,000 | 120 |
+| 超长消息预览 | 2,000 | 24 |
+| 「查看完整消息」每页 | 4,000 | 80 |
+| 工具输入或输出每页 | 20,000 | 400 |
 
-Tool inputs/outputs display one part at a time, up to 20,000 Unicode graphemes
-or 400 source lines. Previous/Next replace the mounted part; visited parts do
-not accumulate. Large diffs/Markdown use paged source. JSON formatting and
-output preparation run off the UI thread. File mutation details also offer
-**View current file**, distinct from the recorded tool input/result.
+翻页时只显示当前页。大段 Diff 和 Markdown 按源码分页，JSON 格式化和输出准备在后台完成。
 
-Inspectors share the conversation's pipeline and SSE subscription. Opening one
-freezes tail following, cancels hidden history loading and recording, and hides
-the keyboard. Returning retains the transcript anchor. Trimmed selections remain
-readable as labeled snapshots; an epoch reset closes obsolete inspectors.
-
-## Long messages and reading layout
-
-User prompts remain inline through 8,000 graphemes and 120 source lines. Larger
-prompts show a 2,000-grapheme / 24-line preview and **View full message** opens a
-reader with one 4,000-grapheme / 80-line part mounted. Pagination preserves
-whitespace, CRLF, emoji and combining sequences exactly; character counts refer
-to Unicode graphemes, not UTF-16 offsets.
-
-**Copy full content** uses the clipboard up to 64 Ki UTF-16 code units. Larger
-content, or a failed clipboard operation, offers UTF-8 file export through
-FileProvider and Android's sharesheet; Binder receives a URI, not the text.
-Exports older than 24 hours are cleaned on the next export.
+[复制完整内容](app/src/main/kotlin/app/hapi/companion/ui/components/FullTextAction.kt)最多写入 65,536 个 UTF-16 代码单元。超限或复制失败时可导出 UTF-8 文本文件，通过 FileProvider 将文件 URI 交给系统分享。下次导出时会清理超过 24 小时的临时文件。
 
 </details>

@@ -11,6 +11,7 @@ Electron 提供「连接与设备」「工作目录」「Agent 环境」和「�
 | 命令 | 效果 |
 | --- | --- |
 | `bun run desktop:test` | 运行桌面端测试 |
+| `bun run desktop:package` | 先[构建配套 APK](../README.md#从源码构建与检查)，再生成 `desktop/dist` 下的 Windows 安装包，不替换本机安装 |
 | `bun run deliver --dry-run` | 预览版本与目标位置 |
 | `bun run deliver` | 执行完整检查，生成 Windows 安装包和调试 APK，切换本机安装，更新快捷方式 |
 | `bun run deliver:hot` | 同版本更新已安装文件，不重新生成 Windows 安装包 |
