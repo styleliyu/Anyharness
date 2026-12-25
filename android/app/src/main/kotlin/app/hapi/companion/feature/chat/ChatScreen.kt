@@ -184,8 +184,8 @@ internal fun ChatScreen(
         if (!chatSearchOpen || chatSearchQuery.isBlank()) emptyList()
         else TranscriptExporter.findMatchingBlockIndices(state.blocks, chatSearchQuery)
     }
-    val pendingApprovalIndex = remember(state.blocks) {
-        TranscriptExporter.findFirstPendingApprovalIndex(state.blocks)
+    val pendingApprovalIndex = remember(state.blocks, state.permissionOverrides) {
+        TranscriptExporter.findFirstPendingApprovalIndex(state.blocks, state.permissionOverrides)
     }
     val effectiveHub = hub ?: activeHubGraph
     var promptsOpen by remember(effectiveHub, viewModel) { mutableStateOf(false) }
@@ -315,11 +315,13 @@ internal fun ChatScreen(
         if (granted) launchCamera() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    val interactions = remember(state.flavor, state.permissionOverrides, codexPlanActions, viewModel) {
+    val review = rememberChatPermissionReview(effectiveHub, state.approvalSession)
+    val interactions = remember(state.flavor, state.permissionOverrides, codexPlanActions, viewModel, review) {
         ChatInteractions(
             flavor = state.flavor,
             permissionOverrides = state.permissionOverrides,
-            resolvePermission = viewModel::resolvePermission,
+            resolvePermission = { id, action -> if (review != null) viewModel.resolvePermission(id, action, review) },
+            permissionsEnabled = review != null,
             retryFailedMessage = viewModel::retryFailedMessage,
             codexPlanActions = codexPlanActions,
             implementCodexPlan = viewModel::implementCodexPlan,
@@ -467,7 +469,7 @@ internal fun ChatScreen(
                                     windowPopoverOpen = false
                                     showChangesTab = false
                                     readingState.followsTail = false
-                                    scope.launch { runCatching { transcriptList.animateScrollToItem(idx) } }
+                                    scope.launch { runCatching { transcriptList.animateScrollToItem(transcriptItemIndex(idx)) } }
                                 }
                             },
                             onExportMarkdown = {
@@ -531,13 +533,7 @@ internal fun ChatScreen(
             )
         },
     ) { padding ->
-        val questionDraftStorage = remember(activeHubGraph, viewModel.sessionId) {
-            activeHubGraph?.let {
-                app.hapi.companion.feature.chat.composer.QuestionDraftStorage(it.chatDrafts, viewModel.sessionId)
-            }
-        }
         CompositionLocalProvider(
-            app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage provides questionDraftStorage,
             LocalMarkdownRenderCache provides viewModel.markdownCache,
             LocalChatMedia provides media,
             LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = onOpenFile),
@@ -585,10 +581,11 @@ internal fun ChatScreen(
                             IconButton(
                                 enabled = chatSearchMatches.isNotEmpty(),
                                 onClick = {
-                                    val next = if (chatSearchCursor <= 0) chatSearchMatches.lastIndex else chatSearchCursor - 1
+                                    val next = if (chatSearchCursor <= 0) chatSearchMatches.lastIndex
+                                        else (chatSearchCursor - 1).coerceAtMost(chatSearchMatches.lastIndex)
                                     chatSearchCursor = next
                                     readingState.followsTail = false
-                                    scope.launch { runCatching { transcriptList.animateScrollToItem(chatSearchMatches[next]) } }
+                                    scope.launch { runCatching { transcriptList.animateScrollToItem(transcriptItemIndex(chatSearchMatches[next])) } }
                                 },
                             ) {
                                 Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上一条匹配")
@@ -599,7 +596,7 @@ internal fun ChatScreen(
                                     val next = if (chatSearchCursor >= chatSearchMatches.lastIndex) 0 else chatSearchCursor + 1
                                     chatSearchCursor = next
                                     readingState.followsTail = false
-                                    scope.launch { runCatching { transcriptList.animateScrollToItem(chatSearchMatches[next]) } }
+                                    scope.launch { runCatching { transcriptList.animateScrollToItem(transcriptItemIndex(chatSearchMatches[next])) } }
                                 },
                             ) {
                                 Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下一条匹配")

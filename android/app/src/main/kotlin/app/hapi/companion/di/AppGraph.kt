@@ -448,9 +448,7 @@ class AppGraph(context: Context) {
 
     /** Sequential by construction: only the [start] collector calls this. */
     private suspend fun swapActiveHub(activeHubUrl: String?, revision: Long) {
-        val previous = mutableActiveHubGraph.value
-        previous?.lastSeenStore?.flushPersistence()
-        previous?.close()
+        mutableActiveHubGraph.value?.flushAndClose()
         mutableActiveHubGraph.value = activeHubUrl?.let { hubUrl ->
             HubGraph(
                 hubUrl = hubUrl,

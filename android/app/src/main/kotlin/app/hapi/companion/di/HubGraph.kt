@@ -252,6 +252,15 @@ class HubGraph(
 
     /** Per-session composer drafts, keyed under this hub (process-wide DataStore). */
     val chatDrafts: ChatDrafts = DataStoreChatDrafts(context.chatDraftsDataStore, hubKey = session.hubUrl)
+    internal val questionDrafts = app.hapi.companion.feature.chat.composer.QuestionDraftStorage(chatDrafts, scope)
+
+    internal suspend fun flushAndClose() {
+        lastSeenStore.flushPersistence()
+        if (!questionDrafts.flushForClose()) {
+            app.hapi.companion.feature.settings.AppDiagnosticsLog.record("WARN", "QuestionDrafts", "切换电脑时部分回答草稿未能保存。")
+        }
+        close()
+    }
 
     override fun close() {
         networkMonitor.close()

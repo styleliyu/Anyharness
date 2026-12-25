@@ -3,8 +3,10 @@ package app.hapi.companion.feature.chat
 import androidx.compose.runtime.staticCompositionLocalOf
 import app.hapi.companion.feature.chat.blocks.isPlanProposalTool
 import app.hapi.protocol.chat.*
+import app.hapi.protocol.wire.AgentStateRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonNull
 
 internal data class Inspected<T>(val value: T, val stale: Boolean)
 
@@ -93,6 +95,23 @@ internal interface ChatInspectionActions {
 }
 
 internal val LocalChatInspection = staticCompositionLocalOf<ChatInspectionActions?> { null }
+
+/** The native tool call can predate a revised approval with the same toolCallId. */
+internal fun prepareChatBlocks(
+    blocks: List<ChatBlock>,
+    requests: Map<String, AgentStateRequest>?,
+): List<ChatBlock> = blocks.filterNot { it is AgentReasoningBlock && it.text.isBlank() }.onEach { block ->
+    if (block !is ToolCallBlock) return@onEach
+    if (block.children.isNotEmpty()) block.children = prepareChatBlocks(block.children, requests)
+    val tool = block.tool
+    val permission = tool.permission?.takeIf { it.status == "pending" } ?: return@onEach
+    val request = requests?.get(permission.id) ?: return@onEach
+    val name = request.tool.ifBlank { tool.name }
+    val input = if (request.arguments == JsonNull && name == tool.name) tool.input else request.arguments
+    if (name != tool.name || input != tool.input) {
+        block.tool = tool.copy(name = name, input = input, description = null, nativeTitle = null, nativeKind = null)
+    }
+}
 
 /** Protocol grouping remains authoritative. Only the conversation presentation omits payloads. */
 internal class TranscriptProjection {

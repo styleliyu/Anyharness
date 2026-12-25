@@ -9,6 +9,7 @@ import app.hapi.data.fakeJwt
 import app.hapi.data.push.PushActionOutcome
 import app.hapi.data.push.PushActionRunner
 import app.hapi.data.push.PushHubAccess
+import app.hapi.data.push.permissionSession
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -77,6 +78,7 @@ class BackgroundKeepAliveAndRoutingTest {
             }
             val liveSession = HubSession(liveServer.url("/"), creds)
             try {
+                liveServer.enqueue(permissionSession())
                 liveServer.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"ok":true}"""))
                 val access = PushHubAccess(
                     registry = registry,
@@ -85,7 +87,9 @@ class BackgroundKeepAliveAndRoutingTest {
                 )
                 val outcome = PushActionRunner(access, hubUrl).approve("s1", "r1")
                 assertEquals(PushActionOutcome.Success(hubUrl), outcome)
-                assertEquals(1, liveServer.requestCount)
+                assertEquals(2, liveServer.requestCount)
+                assertEquals("/api/sessions/s1", liveServer.takeRequest().path)
+                assertEquals("/api/sessions/s1/permissions/r1/approve", liveServer.takeRequest().path)
                 assertEquals(0, fallbackServer.requestCount)
             } finally {
                 liveSession.close()

@@ -52,6 +52,9 @@ import kotlinx.coroutines.withContext
 
 private const val HISTORY_KEY = "chat-history-control"
 
+// The fixed history control precedes every transcript block, including search hits.
+internal fun transcriptItemIndex(blockIndex: Int): Int = blockIndex + 1
+
 private data class TranscriptItem(val block: VisibleChatBlock) {
     val id: String get() = block.stableId
 }
@@ -240,8 +243,19 @@ internal fun ChatTranscript(
         stateKeys.addAll(retained)
     }
 
-    Box(modifier.fillMaxSize()) {
-        val distinctRows = remember(rows) { rows.distinctBy { it.id } }
+    val hasPendingApproval = remember(state.blocks, state.permissionOverrides) {
+        TranscriptExporter.findFirstPendingApprovalIndex(state.blocks, state.permissionOverrides) != null
+    }
+    val showJump = state.requiresLatestReset || jumpingLatest || !followsTail
+    TranscriptViewport(
+        modifier = modifier,
+        hasPending = hasPendingApproval,
+        showJump = showJump,
+        pendingAtTail = showJump && !state.requiresLatestReset && listState.canScrollForward &&
+            rows.lastOrNull()?.block?.hasPendingApproval(state.permissionOverrides) == true,
+        jumpingLatest = jumpingLatest,
+        onJumpToLatest = onJumpToLatest,
+    ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag("chat-transcript").layout { measurable, constraints ->
@@ -263,7 +277,7 @@ internal fun ChatTranscript(
             item(key = HISTORY_KEY, contentType = HISTORY_KEY) {
                 HistoryControl(paging.phase, state.hasMore, state.isSyncingTail, onRetryHistory)
             }
-            items(distinctRows, key = { it.id }, contentType = { it.block.contentKind }) { row ->
+            items(rows, key = { it.id }, contentType = { it.block.contentKind }) { row ->
                 rowState.SaveableStateProvider(row.id) {
                     val rowModifier = Modifier
                         .onSizeChanged { heights[row.id] = it.height }
@@ -291,46 +305,64 @@ internal fun ChatTranscript(
                 }
             }
         }
-        val hasPendingApproval = remember(rows) {
-            rows.any { row ->
-                when (val block = row.block) {
-                    is app.hapi.protocol.chat.ToolCallBlock -> block.tool.permission?.status == "pending"
-                    is app.hapi.protocol.chat.ToolGroupBlock -> block.tools.any { it.tool.permission?.status == "pending" }
-                    else -> false
-                }
+    }
+}
+
+@Composable
+private fun TranscriptViewport(
+    modifier: Modifier,
+    hasPending: Boolean,
+    showJump: Boolean,
+    pendingAtTail: Boolean,
+    jumpingLatest: Boolean,
+    onJumpToLatest: () -> Unit,
+    transcript: @Composable () -> Unit,
+) {
+    // A floating shortcut can intercept the denial and overflow buttons on a pending request.
+    Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.End) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            transcript()
+            if (showJump && !hasPending) {
+                JumpToLatest(false, jumpingLatest, onJumpToLatest, Modifier.align(Alignment.BottomEnd).padding(bottom = 10.dp))
             }
         }
-        if (!followsTail || state.requiresLatestReset || jumpingLatest) {
-            Surface(
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
-                color = if (hasPendingApproval) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = if (hasPendingApproval) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                border = if (hasPendingApproval) null else androidx.compose.foundation.BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = 3.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 10.dp),
-            ) {
-                TextButton(
-                    onClick = onJumpToLatest,
-                    enabled = !jumpingLatest,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("chat-latest"),
-                ) {
-                    if (jumpingLatest) {
-                        CircularProgressIndicator(
-                            Modifier.size(13.dp).padding(end = 4.dp),
-                            strokeWidth = 2.dp,
-                            color = if (hasPendingApproval) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    Text(
-                        text = if (hasPendingApproval) "直达待审批" else stringResource(R.string.chat_back_to_latest),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (hasPendingApproval) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+        if (showJump && hasPending) JumpToLatest(pendingAtTail, jumpingLatest, onJumpToLatest)
+    }
+}
+
+@Composable
+private fun JumpToLatest(
+    pendingAtTail: Boolean,
+    jumping: Boolean,
+    jump: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val content = if (pendingAtTail) colors.onPrimary else colors.onSurface
+    Surface(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+        color = if (pendingAtTail) colors.primary else colors.surfaceContainerHigh,
+        contentColor = content,
+        border = if (pendingAtTail) null else androidx.compose.foundation.BorderStroke(0.75.dp, colors.outlineVariant),
+        shadowElevation = 3.dp,
+        modifier = modifier.padding(end = 14.dp),
+    ) {
+        TextButton(
+            onClick = jump, enabled = !jumping,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.testTag("chat-latest"),
+        ) {
+            if (jumping) {
+                CircularProgressIndicator(
+                    Modifier.size(13.dp).padding(end = 4.dp),
+                    strokeWidth = 2.dp,
+                    color = if (pendingAtTail) content else colors.primary,
+                )
             }
+            Text(
+                text = if (pendingAtTail) "直达待审批" else stringResource(R.string.chat_back_to_latest),
+                style = MaterialTheme.typography.labelMedium, color = content,
+            )
         }
     }
 }

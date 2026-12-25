@@ -2,10 +2,77 @@ package app.hapi.companion.feature.chat
 
 import app.hapi.companion.feature.chat.blocks.previewToolCall
 import app.hapi.protocol.chat.*
+import app.hapi.protocol.wire.AgentStateRequest
 import kotlin.test.*
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 class ChatInspectionStateTest {
+    @Test fun approvalPreviewAndInspectorUseTheReviewedRequestOverAnOlderToolCall() {
+        val block = previewToolCall(
+            "native", "Bash", input = mapOf("command" to "git status"),
+            permission = ToolPermission(id = "request", status = "pending", presence = emptySet()),
+        )
+        block.tool = block.tool.copy(description = "git status", nativeTitle = "old title")
+        val args = buildJsonObject {
+            put("command", "git diff")
+            put("cwd", "/work/other")
+            put("timeout", 30000)
+        }
+        val requests = mapOf("request" to AgentStateRequest("Bash", args, toolCallId = "native"))
+        val visible = prepareChatBlocks(listOf(block), requests)
+        val inspection = ChatInspectionState().also { it.update(visible) }
+        val detail = assertNotNull(inspection.tool("native")).value.tool
+        val preview = (TranscriptProjection().project(visible).single() as ToolCallBlock).tool
+        for (tool in listOf(detail, preview)) {
+            assertEquals(args, tool.input)
+            assertEquals("request", tool.permission?.id)
+            assertNull(tool.description)
+            assertNull(tool.nativeTitle)
+        }
+    }
+
+    @Test fun nestedApprovalUsesItsOwnRequestAndPreservesCompletedToolHistory() {
+        val parent = tool("parent")
+        val completed = tool("complete")
+        val before = completed.tool
+        val pending = previewToolCall(
+            "native", "unknown", permission = ToolPermission(id = "r", status = "pending", presence = emptySet()),
+        )
+        parent.children = listOf(completed, pending)
+        val request = AgentStateRequest("request_user_input", buildJsonObject { put("new", true) })
+        prepareChatBlocks(listOf(parent), mapOf("r" to request, "complete" to request))
+        assertSame(before, completed.tool)
+        assertEquals("request_user_input", pending.tool.name)
+        assertEquals(request.arguments, pending.tool.input)
+    }
+
+    @Test fun pendingJumpSkipsHandledRequestsAndOffsetsTheHistoryControl() {
+        fun pending(id: String) = previewToolCall(id, "Bash",
+            permission = ToolPermission(id = id, status = "pending", presence = emptySet()))
+        val blocks = listOf(pending("a"), tool("complete"), pending("b"))
+        val handled = mapOf("a" to PermissionRowOverride.AlreadyHandled)
+        val index = assertNotNull(TranscriptExporter.findFirstPendingApprovalIndex(blocks, handled))
+        assertEquals(2, index)
+        assertEquals(3, transcriptItemIndex(index))
+        assertNull(TranscriptExporter.findFirstPendingApprovalIndex(blocks, handled + ("b" to PermissionRowOverride.AlreadyHandled)))
+    }
+
+    @Test fun approvalReturnRestoresOnlyAnUnchangedFollowingViewport() {
+        fun restored(following: Boolean = true, version: Long = 8L, reset: Boolean = false): Boolean {
+            val reading = TranscriptReadingState(following)
+            reading.pause(approvalVersion = 8L)
+            assertFalse(reading.followsTail)
+            reading.returnToThread(version, reset)
+            return reading.followsTail
+        }
+        assertTrue(restored())
+        assertFalse(restored(following = false))
+        assertFalse(restored(version = 9L))
+        assertFalse(restored(reset = true))
+    }
+
     private fun tool(id: String, output: String = "first", state: String = "running") =
         previewToolCall(id, "Read", state = state, input = mapOf("file_path" to "/repo/$id.kt")).also {
             it.tool = it.tool.copy(result = JsonPrimitive(output))

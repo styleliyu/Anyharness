@@ -8,12 +8,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.platform.app.InstrumentationRegistry
+import app.hapi.companion.R
 import app.hapi.companion.feature.chat.blocks.ToolCallBlockView
 import app.hapi.companion.feature.chat.blocks.previewToolCall
 import app.hapi.companion.ui.theme.HapiTheme
@@ -29,6 +32,24 @@ import org.junit.Test
 
 class PlanProposalTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun SemanticsNodeInteraction.visibleBounds(): androidx.compose.ui.geometry.Rect {
+        val root = compose.onRoot().fetchSemanticsNode()
+        val node = fetchSemanticsNode()
+        // Syntax highlighting can redraw while the instrumentation thread is reading geometry.
+        return compose.runOnIdle {
+            val bounds = node.boundsInWindow
+            assertTrue("Node is not displayed: $bounds", node.layoutInfo.isPlaced &&
+                bounds.width > 0 && bounds.height > 0 && bounds.overlaps(root.boundsInWindow))
+            bounds
+        }
+    }
+
+    private fun assertRendered(text: String) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text).visibleBounds()
+    }
 
     private fun ToolCallBlock.withTool(value: ChatToolCall) = ToolCallBlock(
         id = id, localId = localId, createdAt = createdAt, invokedAt = invokedAt,
@@ -46,30 +67,30 @@ class PlanProposalTest {
                 }
             }
         }
-        compose.onNodeWithText("实施计划").assertIsDisplayed()
-        compose.onNodeWithText("Read input.plan.").assertIsDisplayed()
-        compose.onNodeWithText("Input").assertDoesNotExist()
-        compose.onNodeWithText("Result").assertDoesNotExist()
-        compose.onNodeWithText("Awaiting approval").assertDoesNotExist()
-        compose.onNodeWithText("Plan proposal").performClick()
+        assertRendered("实施计划")
+        compose.onNodeWithText("Read input.plan.").visibleBounds()
+        compose.onNodeWithText(context.getString(R.string.settings_usage_input)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.chat_result)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.chat_tool_awaiting_approval)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.tool_plan_proposal)).performClick()
         compose.onNodeWithText("实施计划").assertDoesNotExist()
         // The same call keeps the user's explicit folding through updates.
         compose.runOnIdle {
             block.value = block.value.withTool(block.value.tool.copy(input = JsonObject(mapOf("plan" to JsonPrimitive("# Revised plan\n\nUpdated document.")))))
         }
         compose.onNodeWithText("Revised plan").assertDoesNotExist()
-        compose.onNodeWithText("Plan proposal").performClick()
-        compose.onNodeWithText("Revised plan").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.tool_plan_proposal)).performClick()
+        assertRendered("Revised plan")
         compose.onNodeWithText("实施计划").assertDoesNotExist()
-        compose.onNodeWithText("Source").performClick()
+        compose.onNodeWithText(context.getString(R.string.files_viewer_source)).performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("\"plan\"", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Input").assertIsDisplayed()
-        compose.onNodeWithText("Source").performClick()
+        compose.onNodeWithText(context.getString(R.string.settings_usage_input)).visibleBounds()
+        compose.onNodeWithText(context.getString(R.string.files_viewer_source)).performClick()
         compose.runOnIdle {
             block.value = block.value.withTool(block.value.tool.copy(state = "error", result = JsonPrimitive("Plan failed to apply")))
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Plan failed to apply", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Plan failed to apply", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Plan failed to apply", substring = true).performScrollTo().visibleBounds()
     }
 
     @Test fun lowercaseProposalOpensWhenInputArrivesAndPrecedesApproval() {
@@ -81,9 +102,9 @@ class PlanProposalTest {
             block.value = previewToolCall("proposal", "exit_plan_mode", input = mapOf("plan" to "## Review first\n\nThen approve."),
                 permission = ToolPermission(id = "approval", status = "pending", presence = emptySet()))
         }
-        compose.onNodeWithText("Review first").assertIsDisplayed()
-        val document = compose.onNodeWithText("Then approve.").fetchSemanticsNode().boundsInRoot
-        val approval = compose.onNodeWithText("⏳ Awaiting approval").fetchSemanticsNode().boundsInRoot
+        assertRendered("Review first")
+        val document = compose.onNodeWithText("Then approve.").visibleBounds()
+        val approval = compose.onNodeWithText(context.getString(R.string.chat_tool_awaiting_approval_badge)).visibleBounds()
         assertTrue("Read the plan before approval", document.bottom <= approval.top)
     }
 
@@ -94,10 +115,10 @@ class PlanProposalTest {
         compose.setContent {
             HapiTheme { Column(Modifier.verticalScroll(rememberScrollState())) { ToolCallBlockView(block, null) } }
         }
-        compose.onNodeWithText("Long plan").assertIsDisplayed()
-        compose.onNodeWithText("Last heading").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Load more content").assertDoesNotExist()
-        compose.onNodeWithText("Source").assertExists()
+        assertRendered("Long plan")
+        compose.onNodeWithText("Last heading").performScrollTo().visibleBounds()
+        compose.onNodeWithText(context.getString(R.string.chat_load_more_content)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.files_viewer_source)).assertExists()
     }
 
     @Test fun ordinaryToolsRemainCollapsedAndMalformedPlanInputStaysAccessible() {
@@ -105,10 +126,10 @@ class PlanProposalTest {
         compose.setContent {
             HapiTheme { Column(Modifier.verticalScroll(rememberScrollState())) { ToolCallBlockView(block.value, null) } }
         }
-        compose.onNodeWithText("Source").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.files_viewer_source)).assertDoesNotExist()
         compose.runOnIdle { block.value = previewToolCall("malformed", "ExitPlanMode", input = mapOf("unexpected" to "retained")) }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("retained", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("retained", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("retained", substring = true).visibleBounds()
     }
 
     @Test fun plansReflowAcrossThemeAndFontScaleChanges() {
@@ -123,13 +144,13 @@ class PlanProposalTest {
                 }
             }
         }
-        compose.onNodeWithText("实施计划").assertIsDisplayed()
-        val normalHeight = compose.onNodeWithText("End of plan").fetchSemanticsNode().boundsInRoot.height
+        assertRendered("实施计划")
+        val normalHeight = compose.onNodeWithText("End of plan").performScrollTo().visibleBounds().height
         compose.runOnIdle { dark.value = true }
-        compose.onNodeWithText("End of plan").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("End of plan").performScrollTo().visibleBounds()
         compose.runOnIdle { scale.value = 2f }
-        compose.onNodeWithText("实施计划").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("End of plan").performScrollTo().assertIsDisplayed()
-        assertTrue(compose.onNodeWithText("End of plan").fetchSemanticsNode().boundsInRoot.height > normalHeight)
+        compose.onNodeWithText("实施计划").performScrollTo().visibleBounds()
+        val enlargedHeight = compose.onNodeWithText("End of plan").performScrollTo().visibleBounds().height
+        assertTrue(enlargedHeight > normalHeight)
     }
 }

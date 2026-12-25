@@ -23,6 +23,7 @@ data class ChatInteractions(
     val implementCodexPlan: (planId: String) -> Unit = {},
     val continueCodexPlan: (planId: String) -> Unit = {},
     val quoteText: ((String) -> Unit)? = null,
+    val permissionsEnabled: Boolean = true,
 )
 
 /** Dynamic local: override churn invalidates readers only, not the whole tree. */

@@ -354,6 +354,7 @@
 
     <!-- Chat blocks (B-M2c/d) -->
     <string name="chat_tool_awaiting_approval">等待审批</string>
+    <string name="chat_approval_unavailable">审批暂不可用</string>
     <string name="chat_tool_awaiting_approval_badge">⏳ 等待审批</string>
     <string name="chat_tool_approved">✓ 已批准</string>
     <string name="chat_tool_approved_for_session">✓ 本会话已批准</string>

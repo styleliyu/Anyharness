@@ -15,11 +15,14 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
+import androidx.test.platform.app.InstrumentationRegistry
+import app.hapi.companion.R
 import app.hapi.companion.feature.chat.blocks.ToolCallBlockView
 import app.hapi.companion.feature.chat.blocks.previewToolCall
 import app.hapi.companion.feature.chat.composer.ChatComposer
@@ -31,6 +34,7 @@ import org.junit.Test
 
 class CodexPlanActionsTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     private fun proposal(name: String = "ExitPlanMode"): ToolCallBlock {
         val block = previewToolCall("message", name, input = mapOf("plan" to "# Plan document\n\nKeep the complete proposal."))
@@ -55,13 +59,14 @@ class CodexPlanActionsTest {
                 }
             }
         }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Plan document").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Plan document").assertIsDisplayed()
-        compose.onNodeWithText("Awaiting approval").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.chat_tool_awaiting_approval)).assertDoesNotExist()
         compose.onNodeWithTag("plan-implement-proposal").performScrollTo().assertIsEnabled()
         compose.onNodeWithTag("plan-continue-proposal").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf("proposal"), continued) }
         // Folding a plan only hides its document, not its action/status footer.
-        compose.onNodeWithText("Plan proposal").performScrollTo().performClick()
+        compose.onNodeWithText(context.getString(R.string.tool_plan_proposal)).performScrollTo().performClick()
         compose.onNodeWithText("Plan document").assertDoesNotExist()
         compose.onNodeWithTag("plan-implement-proposal").performScrollTo().performClick()
         compose.onNodeWithTag("plan-implement-proposal").assertIsNotEnabled()
@@ -74,7 +79,8 @@ class CodexPlanActionsTest {
         compose.runOnIdle { state.value = CodexPlanActions(errors = mapOf("proposal" to CodexPlanFailure("Not confirmed"))) }
         compose.onNodeWithTag("plan-implement-proposal").assertDoesNotExist()
         compose.onNodeWithText("Not confirmed").assertIsDisplayed()
-        compose.onNodeWithText("Plan proposal").performClick()
+        compose.onNodeWithText(context.getString(R.string.tool_plan_proposal)).performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Plan document").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Plan document").assertIsDisplayed()
         compose.runOnIdle { state.value = CodexPlanActions(proposalId = "child-plan") }
         compose.onNodeWithTag("plan-continue-proposal").assertDoesNotExist()

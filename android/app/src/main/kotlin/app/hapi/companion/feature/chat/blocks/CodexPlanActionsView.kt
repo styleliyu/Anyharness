@@ -2,11 +2,14 @@ package app.hapi.companion.feature.chat.blocks
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -29,7 +32,10 @@ import app.hapi.companion.feature.chat.ChatInteractions
 internal fun CodexPlanActionsView(planId: String, interactions: ChatInteractions) {
     val state = interactions.codexPlanActions.forPlan(planId)
     if (!state.isVisible) return
-    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         state.error?.let { error ->
             Text(
                 error.detail ?: stringResource(R.string.chat_notice_request_failed),
@@ -39,21 +45,29 @@ internal fun CodexPlanActionsView(planId: String, interactions: ChatInteractions
             )
         }
         if (state.available || state.pending) {
-            // Stacked, untruncated labels work on narrow phones and large fonts.
-            Button(
-                onClick = { interactions.implementCodexPlan(planId) }, enabled = state.canAct,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("plan-implement-$planId"),
+            val target = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            val padding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.pending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Button(
+                    onClick = { interactions.implementCodexPlan(planId) }, enabled = state.canAct,
+                    modifier = target.testTag("plan-implement-$planId"), contentPadding = padding,
+                ) {
+                    if (state.pending) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(stringResource(R.string.chat_plan_implement))
                 }
-            }
-            OutlinedButton(
-                onClick = { interactions.continueCodexPlan(planId) }, enabled = state.canAct,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("plan-continue-$planId"),
-            ) {
-                Text(stringResource(R.string.chat_plan_continue))
+                OutlinedButton(
+                    onClick = { interactions.continueCodexPlan(planId) }, enabled = state.canAct,
+                    modifier = target.testTag("plan-continue-$planId"), contentPadding = padding,
+                ) {
+                    Text(stringResource(R.string.chat_plan_continue))
+                }
             }
         }
     }

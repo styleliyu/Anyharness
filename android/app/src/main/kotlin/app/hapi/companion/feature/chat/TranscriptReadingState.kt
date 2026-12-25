@@ -11,6 +11,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 @Stable
 internal class TranscriptReadingState(followsTail: Boolean = true) {
     var followsTail by mutableStateOf(followsTail)
+    private var inspectedApprovalVersion: Long? = null
+
+    fun pause(approvalVersion: Long? = null) {
+        if (followsTail) inspectedApprovalVersion = approvalVersion
+        followsTail = false
+    }
+
+    fun returnToThread(messagesVersion: Long, requiresLatestReset: Boolean) {
+        if (!requiresLatestReset && inspectedApprovalVersion == messagesVersion) followsTail = true
+        inspectedApprovalVersion = null
+    }
 }
 
 @Composable

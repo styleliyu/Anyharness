@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.terminalCommand
 import app.hapi.companion.ui.components.DiffView
+import app.hapi.companion.ui.components.approvalCommand
 import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.ChatToolCall
@@ -38,8 +39,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Expanded tool-card body: input rendering per tool kind + the result section
- * (the read-only slice of `web/src/components/ToolCard/views/`):
+ * Expanded tool-card body: input rendering per tool kind + the result section.
  *
  * - terminal family → command as a bash code block, stdout/stderr terminal-styled;
  * - `Edit`/`MultiEdit` structured edits → before/after code blocks (the web
@@ -48,17 +48,22 @@ import kotlinx.serialization.json.JsonPrimitive
  * - `CodexDiff` (and any input/result that parses as a unified diff) → [DiffView];
  * - `TodoWrite`/`update_plan` → checklist rows;
  * - `ExitPlanMode`/`exit_plan_mode` → complete Markdown proposal from input;
- * - Ask/RequestUserInput → questions + selected answers, read-only;
+ * - Ask/RequestUserInput → read-only answers or the inspector's live question form;
  * - anything else → pretty-printed JSON input, then the generic result.
  */
 @Composable
-internal fun ToolCallBody(tool: ChatToolCall, basePath: String?, modifier: Modifier = Modifier) {
+internal fun ToolCallBody(
+    tool: ChatToolCall,
+    basePath: String?,
+    modifier: Modifier = Modifier,
+    questionForm: (@Composable () -> Unit)? = null,
+) {
     val questionTool = isQuestionDetailsTool(tool.name)
     val plan = planProposalMarkdown(tool)
     val answers = if (questionTool) tool.permission?.answers else null
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (questionTool) {
-            QuestionToolBody(tool)
+            QuestionToolBody(tool, questionForm)
         } else if (plan != null) {
             // Plans are reading documents, never paged/truncated tool source.
             Markdown(text = plan)
@@ -92,7 +97,7 @@ internal fun ToolCallBody(tool: ChatToolCall, basePath: String?, modifier: Modif
 }
 
 @Composable
-private fun QuestionToolBody(tool: ChatToolCall) {
+private fun QuestionToolBody(tool: ChatToolCall, questionForm: (@Composable () -> Unit)?) {
     val details by produceState<QuestionToolDetails?>(null, tool) {
         value = withContext(Dispatchers.Default) { questionToolDetails(tool) }
     }
@@ -100,9 +105,13 @@ private fun QuestionToolBody(tool: ChatToolCall) {
     if (prepared == null) {
         androidx.compose.material3.CircularProgressIndicator()
     } else {
-        SectionLabel(stringResource(if (prepared.hasAnswers) R.string.tool_questions_answers else R.string.settings_usage_input))
-        if (prepared.questions.isEmpty()) GenericJsonInput(tool.input)
-        else QuestionDetailsView(prepared.questions)
+        if (questionForm != null && QuestionCardState.of(tool, prepared, null) == QuestionCardState.Answering) {
+            questionForm()
+        } else {
+            SectionLabel(stringResource(if (prepared.hasAnswers) R.string.tool_questions_answers else R.string.settings_usage_input))
+            if (prepared.questions.isEmpty()) GenericJsonInput(tool.input)
+            else QuestionDetailsView(prepared.questions)
+        }
         if (prepared.showResult) ToolResultSection(tool)
     }
 }
@@ -114,6 +123,15 @@ private fun ToolInputSection(tool: ChatToolCall) {
     val input = tool.input
     val name = toolPresentationName(tool.name)
     when {
+        name in TERMINAL_TOOLS && tool.permission?.status == "pending" -> {
+            val parsed = remember(input) { approvalCommand(input) }
+            if (parsed == null) {
+                GenericJsonInput(input)
+            } else {
+                ToolTextContent(code = parsed.command, language = "bash")
+                parsed.parameters?.let { GenericJsonInput(it) }
+            }
+        }
         name in TERMINAL_TOOLS -> {
             val command = terminalCommand(input)
             if (command != null) ToolTextContent(code = command, language = "bash") else GenericJsonInput(input)

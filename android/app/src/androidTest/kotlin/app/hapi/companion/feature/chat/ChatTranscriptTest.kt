@@ -15,6 +15,7 @@ import androidx.compose.runtime.InternalComposeTracingApi
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -24,6 +25,8 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.protocol.chat.AgentTextBlock
@@ -32,6 +35,7 @@ import app.hapi.companion.ui.markdown.MarkdownRenderCache
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.ToolGroupBlock
+import app.hapi.protocol.chat.ToolPermission
 import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.buildVisibleChatBlocks
 import app.hapi.companion.feature.chat.blocks.previewToolCall
@@ -45,6 +49,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class ChatTranscriptTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     @get:Rule val compose = createComposeRule()
     private lateinit var list: LazyListState
     private lateinit var scope: CoroutineScope
@@ -194,10 +199,11 @@ class ChatTranscriptTest {
             .filterIsInstance<ToolGroupBlock>().single()
         assertTrue(!group.defaultOpen)
         mount(rows(0..24) + group + rows(25..79), restoration)
-        // Keep the preceding row outside the content-padding/spacing band.
-        // Exercise a partially visible summary, not an item-boundary ambiguity.
-        browse(26, 20)
-        compose.onNodeWithText("12 tools").performClick()
+        // Exclude the previous item's trailing spacing even on a high-density display.
+        val offset = compose.runOnIdle { list.layoutInfo.beforeContentPadding + 1 }
+        browse(26, offset)
+        assertEquals(group.id, anchor().first)
+        compose.onNodeWithText(context.getString(R.string.chat_group_tools_many, 12)).performClick()
         compose.waitForIdle()
         // Tapping a summary cannot change transcript membership or height.
         assertEquals(group.id, anchor().first)
@@ -254,6 +260,32 @@ class ChatTranscriptTest {
         compose.waitForIdle()
         compose.runOnIdle { assertTrue(!list.canScrollForward) }
         assertEquals(true, viewportReports.get().last())
+    }
+
+    @Test fun returningToApprovalAtTailNeverCoversActionsWithTheLatestShortcut() {
+        val pending = previewToolCall(
+            "pending", "Bash", input = mapOf("command" to "git status --short"),
+            permission = ToolPermission(id = "pending", status = "pending", presence = emptySet()),
+        )
+        val reading = TranscriptReadingState()
+        val ui = mutableStateOf(makeState(listOf(pending)))
+        reading.pause(ui.value.messagesVersion)
+        reading.returnToThread(ui.value.messagesVersion, requiresLatestReset = false)
+        compose.setContent {
+            HapiTheme {
+                ChatTranscript(
+                    state = ui.value, paging = ChatHistoryPagingState(), jumpToken = 0L,
+                    jumpingLatest = false, readingState = reading,
+                    onViewport = { _, _ -> }, onLayout = { _, _ -> }, onRetryHistory = {}, onJumpToLatest = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("chat-row-pending").assertIsDisplayed()
+        compose.onNodeWithTag("chat-latest").assertDoesNotExist()
+        compose.runOnIdle { ui.value = ui.value.copy(requiresLatestReset = true) }
+        val button = compose.onNodeWithTag("chat-latest").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row = compose.onNodeWithTag("chat-row-pending").getUnclippedBoundsInRoot()
+        assertTrue("Latest shortcut must stay below pending actions", row.bottom <= button.top)
     }
 
     @Test fun navigationReturnRestoresHistoryIntentAndDoesNotReplayConsumedJump() {
@@ -353,7 +385,7 @@ class ChatTranscriptTest {
         )
         mount(blocks)
         browse(26, 0)
-        compose.onNodeWithText("💭 Reasoning ▸").performClick()
+        compose.onNodeWithText(context.getString(R.string.chat_reasoning_collapsed)).performClick()
         compose.onNodeWithText("Retained reasoning content").assertIsDisplayed()
         browse(55, 0)
         browse(26, 0)

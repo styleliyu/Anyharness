@@ -1,6 +1,8 @@
 package app.hapi.companion.feature.home
 
 import app.hapi.companion.di.HubGraph
+import app.hapi.data.api.acceptsPermissionActions
+import app.hapi.data.api.permissionDenialDecision
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.wire.AgentStateRequest
 import app.hapi.protocol.wire.ApprovePermissionRequest
@@ -30,7 +32,7 @@ internal data class ApprovalTarget(
 ) {
     fun matches(detail: Session): Boolean {
         val meta = detail.metadata ?: return false
-        return detail.active && meta.lifecycleState != "archived" && detail.metadataVersion == metadataVersion &&
+        return detail.acceptsPermissionActions() && detail.metadataVersion == metadataVersion &&
             meta.machineId == machineId && meta.path == path && meta.worktree == worktree && meta.flavor == flavor
     }
 }
@@ -38,7 +40,7 @@ internal data class ApprovalTarget(
 internal fun SessionSummary.approvalTarget(): ApprovalTarget? {
     val meta = metadata ?: return null
     val machine = meta.machineId?.takeIf(String::isNotBlank) ?: return null
-    if (meta.path.isBlank() || meta.lifecycleState == "archived") return null
+    if (meta.path.isBlank() || meta.lifecycleState == "archived" || meta.lifecycleState == "stopped") return null
     return ApprovalTarget(machine, meta.path, meta.worktree, meta.flavor, metadataVersion)
 }
 
@@ -117,7 +119,7 @@ internal interface ApprovalActions {
     val sessions: StateFlow<List<SessionSummary>>
     suspend fun read(row: SessionSummary, connection: ApprovalConnection): ApprovalDetails?
     suspend fun approve(key: ApprovalKey)
-    suspend fun deny(key: ApprovalKey)
+    suspend fun deny(key: ApprovalKey, decision: String?)
     suspend fun sendNoteIfCurrent(row: SessionSummary, connection: ApprovalConnection, text: String): Boolean
     suspend fun refresh()
 }
@@ -143,8 +145,8 @@ private class HubApprovalActions(private val hub: HubGraph) : ApprovalActions {
         hub.session.api.approvePermission(key.sessionId, key.requestId, ApprovePermissionRequest())
     }
 
-    override suspend fun deny(key: ApprovalKey) {
-        hub.session.api.denyPermission(key.sessionId, key.requestId)
+    override suspend fun deny(key: ApprovalKey, decision: String?) {
+        hub.session.api.denyPermission(key.sessionId, key.requestId, decision)
     }
 
     override suspend fun sendNoteIfCurrent(row: SessionSummary, connection: ApprovalConnection, text: String): Boolean {
@@ -159,7 +161,7 @@ private class HubApprovalActions(private val hub: HubGraph) : ApprovalActions {
             hub.machineStore.machines.value.any { it.id == target.machineId && it.active && it.namespace == connection.namespace }
         if (!current) return false
         val sent = hub.session.api.sendMessage(row.id, SendMessageRequest(text = text, localId = UUID.randomUUID().toString()))
-        check(sent.ok) { "Note delivery not confirmed" }
+        check(sent.ok && (sent.sessionId == null || sent.sessionId == row.id)) { "Note delivery not confirmed" }
         return true
     }
 
@@ -205,7 +207,7 @@ internal class WorkbenchApprovals(
                 if (denyNote == null) {
                     actions.approve(key)
                 } else {
-                    actions.deny(key)
+                    actions.deny(key, permissionDenialDecision(row.metadata?.flavor))
                     denied = true
                     if (denyNote.isNotBlank() && !actions.sendNoteIfCurrent(row, connection, denyNote.trim())) {
                         submissions.finish(key, ApprovalStatus.NOTE_SKIPPED)

@@ -8,9 +8,8 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,7 +31,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,7 +61,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,26 +76,23 @@ import app.hapi.companion.feature.chat.ChatViewModel
 import app.hapi.companion.feature.chat.LocalChatInspection
 import app.hapi.companion.feature.chat.LocalChatInteractions
 import app.hapi.companion.feature.chat.LocalChatMedia
-import app.hapi.companion.feature.chat.PermissionAction
 import app.hapi.companion.feature.chat.SessionConfigSheetContent
 import app.hapi.companion.feature.chat.TranscriptReadingState
-import app.hapi.companion.feature.chat.blocks.QuestionAnswerFormView
+import app.hapi.companion.feature.chat.blocks.isQuestionDetailsTool
 import app.hapi.companion.feature.chat.chatNoticeText
+import app.hapi.companion.feature.chat.rememberChatPermissionReview
+import app.hapi.companion.feature.chat.samePendingRequest
 import app.hapi.companion.feature.chat.composer.ChatComposer
 import app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage
-import app.hapi.companion.feature.chat.composer.QuestionDraftStorage
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.home.agentDisplayName
 import app.hapi.companion.feature.home.sessionDisplayStatus
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
-import app.hapi.protocol.chat.ChatToolCall
-import app.hapi.protocol.chat.isAskUserQuestionToolName
-import app.hapi.protocol.chat.isRequestUserInputToolName
+import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.wire.SessionSummary
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 private fun stageColor(stage: WatchStage): Color = when (stage) {
     WatchStage.Approval, WatchStage.Input -> AnyHarnessColors.Amber
@@ -108,25 +103,6 @@ private fun stageColor(stage: WatchStage): Color = when (stage) {
     WatchStage.Stopped, WatchStage.Syncing -> AnyHarnessColors.MutedSlate
 }
 
-internal fun formatCommandPreview(toolName: String, arguments: kotlinx.serialization.json.JsonElement?): String {
-    val obj = arguments as? JsonObject
-    val preferred = listOf("command", "cmd", "path", "file_path", "pattern", "query")
-        .firstNotNullOfOrNull { key -> (obj?.get(key) as? JsonPrimitive)?.content }
-    if (!preferred.isNullOrBlank()) return preferred
-    return arguments?.toString()?.takeIf { it.isNotBlank() && it != "{}" } ?: toolName
-}
-
-/**
- * Five-state frosted charcoal-glass Dynamic Island panel matching
- * docs/anyharness/design/{five-states-v2,interaction-v3,navigation-menu-v3,composer-menu-v2}.png
- * and DESIGN.md §4.5:
- * 1. Compact Pill (with cross-task amber approval radar badge & global swipe)
- * 2. Overview Card (header `Status · Agent`, concise transcript, bottom composer)
- * 3. Input / Composer Active (IME-aware height shrink + attachment/quote chips)
- * 4. Approval Focus (monospace command box + large dual frosted Deny/Allow glass buttons)
- * 5. Task Switcher & Floating Popover `+` Menu
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CapsulePanel(
     hub: HubGraph,
@@ -172,7 +148,12 @@ internal fun CapsulePanel(
     val jumping by model.jumpingLatest.collectAsState()
     val sessions by hub.sessionStore.sessions.collectAsState()
     val machines by hub.machineStore.machines.collectAsState()
-    val detail by hub.sessionStore.sessionDetail(model.sessionId).collectAsState(initial = null)
+    val detail by remember(hub, model) { hub.sessionStore.sessionDetail(model.sessionId) }.collectAsState(initial = null)
+    val sessionConnection = remember(hub, model) {
+        hub.sseEngine.connectionState(SseSubscriptionKey.Session(model.sessionId))
+    }
+    val connection by sessionConnection.collectAsState()
+    val namespace by hub.namespace.collectAsState()
 
     var module by remember(model.sessionId) { mutableStateOf("") }
     var popoverMenuOpen by remember(model.sessionId) { mutableStateOf(false) }
@@ -189,15 +170,22 @@ internal fun CapsulePanel(
     }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var selectedRequest by remember { mutableStateOf<String?>(null) }
+    var selectedRequest by remember(model.sessionId) { mutableStateOf<String?>(null) }
     var showTitle by remember { mutableStateOf(false) }
     val quotes by model.quotes.collectAsState()
     var newTask by remember { mutableStateOf<NewTaskChoice?>(null) }
 
     val pending = detail?.agentState?.requests.orEmpty().entries.sortedBy { it.value.createdAt ?: 0 }
     val activeRequest = pending.firstOrNull { it.key == selectedRequest } ?: pending.firstOrNull()
+    val reviewing = module == "request" && activeRequest != null
     val ready = watch.stage !in listOf(WatchStage.Disconnected, WatchStage.Syncing, WatchStage.Unavailable) &&
         control?.settled != false && !controlBusy
+    val reviewed = detail
+    val epoch = connection.connectedEpoch
+    val review = rememberChatPermissionReview(hub, if (reviewing) reviewed else state.approvalSession)
+    val approvalProblem = capsuleApprovalProblem(
+        reviewed, model.sessionId, namespace, epoch, ready && watch.stage != WatchStage.Stopped,
+    ) ?: if (reviewing && review == null) stringResource(R.string.chat_approval_unavailable) else null
     val flavorLabel = agentDisplayName(watch.flavor ?: state.flavor ?: detail?.metadata?.flavor)
     val accentColor = stageColor(watch.stage)
 
@@ -240,13 +228,26 @@ internal fun CapsulePanel(
     }
     val capHeight = minOf(screenHeight * heightFraction, (screenHeight - keyboardHeight - 36.dp).coerceAtLeast(210.dp))
 
-    val interaction = remember(state, model) {
+    val interaction = remember(state, model, review, epoch, approvalProblem) {
         ChatInteractions(
             state.flavor,
             state.permissionOverrides,
-            model::resolvePermission,
-            model::retryFailedMessage,
+            resolvePermission = { requestId, decision ->
+                val latest = hub.sessionStore.currentDetail(model.sessionId)
+                val liveEpoch = sessionConnection.value.connectedEpoch
+                val issue = approvalProblem ?: capsuleApprovalProblem(
+                    latest, model.sessionId, hub.namespace.value, liveEpoch,
+                    hub.scope.isActive && !model.queueBusy.value && model.queueControl.value?.settled != false,
+                )
+                if (issue != null || review == null || !samePendingRequest(review.displayed, latest, requestId, epoch, liveEpoch)) {
+                    notice = issue ?: "连接、目录或请求已变化，请重新核对"
+                } else {
+                    model.resolvePermission(requestId, decision, review)
+                }
+            },
+            retryFailedMessage = model::retryFailedMessage,
             quoteText = model::addQuote,
+            permissionsEnabled = approvalProblem == null && review != null,
         )
     }
     val inspectionActions = remember(model) {
@@ -320,7 +321,7 @@ internal fun CapsulePanel(
         LocalChatInteractions provides interaction,
         LocalChatInspection provides inspectionActions,
         LocalMarkdownRenderCache provides model.markdownCache,
-        LocalQuestionDraftStorage provides QuestionDraftStorage(hub.chatDrafts, model.sessionId),
+        LocalQuestionDraftStorage provides remember(hub, model.sessionId) { hub.questionDrafts.session(model.sessionId) },
         LocalChatMedia provides ChatMedia(hub.imageLoader, { hub.generatedImageUrl(model.sessionId, it) }),
     ) {
         val gestureModifier = Modifier
@@ -367,7 +368,11 @@ internal fun CapsulePanel(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (expanded) Modifier.height(capHeight) else Modifier.heightIn(min = 42.dp))
+                .then(when {
+                    !expanded -> Modifier.heightIn(min = 42.dp)
+                    reviewing -> Modifier.heightIn(max = capHeight)
+                    else -> Modifier.height(capHeight)
+                })
                 .clip(shape)
                 .background(glassBrush, shape)
                 .border(1.dp, AnyHarnessColors.GlassBorder, shape),
@@ -453,8 +458,8 @@ internal fun CapsulePanel(
                 // ============================================ States 2–5: Expanded Glass ==
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = if (reviewing) 6.dp else 12.dp),
                 ) {
                     if (module != "tasks") {
                         Row(
@@ -485,7 +490,9 @@ internal fun CapsulePanel(
                                     Text(
                                         text = buildString {
                                             append(" · ").append(flavorLabel)
-                                            watch.directoryName?.let { append(" · ").append(it) }
+                                            if (!reviewing || detail?.metadata?.path.isNullOrBlank()) {
+                                                watch.directoryName?.let { append(" · ").append(it) }
+                                            }
                                         },
                                         color = Color(0xFFA79E91),
                                         fontSize = 12.sp,
@@ -527,7 +534,7 @@ internal fun CapsulePanel(
 
                         if (showTitle) {
                             Text(
-                                "${detail?.metadata?.path.orEmpty()}\n$sync",
+                                if (reviewing) sync else "${detail?.metadata?.path.orEmpty()}\n$sync",
                                 color = Color(0xFFA79E91),
                                 fontSize = 11.sp,
                                 maxLines = 2,
@@ -545,7 +552,7 @@ internal fun CapsulePanel(
                         Text(it, color = AnyHarnessColors.IceBlue, fontSize = 12.sp, maxLines = 2, modifier = Modifier.clickable { notice = null }.padding(top = 4.dp))
                     }
 
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f, fill = !reviewing).fillMaxWidth()) {
                         when (module) {
                             // ======================== State 5: Task Switcher ==
                             "tasks" -> TaskSelector(
@@ -567,155 +574,23 @@ internal fun CapsulePanel(
                                 },
                             )
 
-                            // ======================== State 4: Approval Focus ==
-                            "request" -> Column(Modifier.fillMaxSize()) {
-                                // Show compact recent transcript context above approval box
-                                Box(Modifier.fillMaxWidth().weight(0.45f)) {
-                                    ChatTranscript(
-                                        state, paging, jump, jumping,
-                                        model::readingViewportChanged, model::historyLaidOut,
-                                        model::loadOlder, model::jumpToLatest,
-                                        onTailDisplayed = model::markDisplayed,
-                                        listState = transcriptList, readingState = reading,
-                                    )
-                                }
-                                HorizontalDivider(color = Color(0x22FFFFFF), modifier = Modifier.padding(vertical = 8.dp))
-                                activeRequest?.let { entry ->
-                                    val request = entry.value
-                                    val tool = ChatToolCall(entry.key, request.tool, "running", request.arguments, request.createdAt ?: 0, description = null)
-                                    val submitting = state.permissionOverrides.containsKey(entry.key)
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().weight(0.55f).verticalScroll(rememberScrollState()),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        if (pending.size > 1) {
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                pending.forEach { item ->
-                                                    Surface(
-                                                        onClick = { selectedRequest = item.key },
-                                                        shape = RoundedCornerShape(50),
-                                                        color = if (item.key == entry.key) AnyHarnessColors.AmberTint else AnyHarnessColors.GlassCard,
-                                                    ) {
-                                                        Text(
-                                                            item.value.tool,
-                                                            fontSize = 11.sp,
-                                                            color = if (item.key == entry.key) AnyHarnessColors.Amber else Color(0xFFCBD5E1),
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if (isAskUserQuestionToolName(request.tool) || isRequestUserInputToolName(request.tool)) {
-                                            QuestionAnswerFormView(tool, entry.key, ready, submitting, null, {
-                                                model.resolvePermission(entry.key, it)
-                                            })
-                                        } else {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(
-                                                    request.tool,
-                                                    color = Color(0xFFF3F6FA),
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                Text(
-                                                    "返回对话",
-                                                    color = Color(0xFF94A3B8),
-                                                    fontSize = 12.sp,
-                                                    modifier = Modifier.clickable { module = "" },
-                                                )
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = AnyHarnessColors.GlassCodeBg,
-                                                border = BorderStroke(1.dp, Color(0x1CFFFFFF)),
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) {
-                                                SelectionContainer {
-                                                    Text(
-                                                        text = formatCommandPreview(request.tool, request.arguments),
-                                                        fontFamily = FontFamily.Monospace,
-                                                        fontSize = 12.5.sp,
-                                                        color = Color(0xFFE2E8F0),
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                    )
-                                                }
-                                            }
-                                            watch.directoryName?.let { dir ->
-                                                Text(
-                                                    "工作目录：$dir",
-                                                    color = Color(0xFF94A3B8),
-                                                    fontSize = 12.sp,
-                                                )
-                                            }
-                                            Spacer(Modifier.height(2.dp))
-                                            // Large dual-color frosted glass buttons (matches five-states-v2.png)
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            ) {
-                                                Surface(
-                                                    onClick = { if (ready && !submitting) model.resolvePermission(entry.key, PermissionAction.Deny) },
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = AnyHarnessColors.GlassDenyBg,
-                                                    border = BorderStroke(1.dp, AnyHarnessColors.GlassDenyBorder),
-                                                    modifier = Modifier.weight(1f).height(44.dp),
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Text("拒绝", color = Color(0xFFFEE2E2), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                                    }
-                                                }
-                                                Surface(
-                                                    onClick = { if (ready && !submitting) model.resolvePermission(entry.key, PermissionAction.Allow) },
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = AnyHarnessColors.GlassAllowBg,
-                                                    border = BorderStroke(1.dp, AnyHarnessColors.GlassAllowBorder),
-                                                    modifier = Modifier.weight(1f).height(44.dp),
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Text(
-                                                            if (submitting) "提交中…" else "允许",
-                                                            color = Color.White,
-                                                            fontSize = 15.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            // Codex-specific secondary actions: AllowForSession & Abort (FR-1.3)
-                                            if (state.flavor.equals("codex", ignoreCase = true)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Surface(
-                                                        onClick = { if (ready && !submitting) model.resolvePermission(entry.key, PermissionAction.AllowForSession) },
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        color = AnyHarnessColors.GlassCard,
-                                                        border = BorderStroke(0.75.dp, Color(0x30FFFFFF)),
-                                                        modifier = Modifier.weight(1f).height(36.dp),
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Text("本会话允许", color = Color(0xFFE2E8F0), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                                                        }
-                                                    }
-                                                    Surface(
-                                                        onClick = { if (ready && !submitting) model.resolvePermission(entry.key, PermissionAction.Abort) },
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        color = AnyHarnessColors.GlassCard,
-                                                        border = BorderStroke(0.75.dp, AnyHarnessColors.GlassDenyBorder.copy(alpha = 0.7f)),
-                                                        modifier = Modifier.weight(1f).height(36.dp),
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Text("中止本轮", color = Color(0xFFFCA5A5), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                                                        }
-                                                    }
-                                                }
-                                            }
+                            "request" -> activeRequest?.let { entry ->
+                                val metadata = detail?.metadata
+                                key(model.sessionId, entry.key, entry.value, metadata?.machineId, metadata?.path, metadata?.worktree) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        CapsuleApprovalLocation(metadata)
+                                        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                                            CapsuleRequestPanel(
+                                                pending = pending,
+                                                selected = entry,
+                                                codex = (metadata?.flavor ?: state.flavor).equals("codex", ignoreCase = true),
+                                                problem = approvalProblem,
+                                                override = state.permissionOverrides[entry.key],
+                                                maxHeight = maxHeight,
+                                                onSelect = { selectedRequest = it },
+                                                onBack = { module = "" },
+                                                onAction = { action -> interaction.resolvePermission(entry.key, action) },
+                                            )
                                         }
                                     }
                                 }
@@ -794,7 +669,8 @@ internal fun CapsulePanel(
                                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                         ) {
                                             Text(
-                                                "等待审批：${activeRequest.value.tool} · 点击处理",
+                                                (if (isQuestionDetailsTool(activeRequest.value.tool)) "等待回答" else "等待审批") +
+                                                    " · ${activeRequest.value.tool} · 点击处理",
                                                 color = AnyHarnessColors.Amber,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,

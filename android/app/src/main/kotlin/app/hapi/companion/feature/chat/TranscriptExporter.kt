@@ -9,6 +9,14 @@ import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.getEventPresentation
 
+internal fun VisibleChatBlock.hasPendingApproval(overrides: Map<String, PermissionRowOverride>): Boolean = when (this) {
+    is ToolCallBlock -> tool.permission?.let {
+        it.status == "pending" && overrides[it.id] != PermissionRowOverride.AlreadyHandled
+    } == true
+    is ToolGroupBlock -> tools.any { it.hasPendingApproval(overrides) }
+    else -> false
+}
+
 /**
  * Pure Kotlin helpers for in-chat search, jump-to-approval, and clean Markdown
  * transcript export (PRD v0.9.0 FR-1.2 & NFR-3.3).
@@ -29,17 +37,10 @@ object TranscriptExporter {
     }
 
     /** Returns the first block index holding a pending tool permission, or null. */
-    fun findFirstPendingApprovalIndex(blocks: List<VisibleChatBlock>): Int? {
-        blocks.forEachIndexed { index, block ->
-            val hasPending = when (block) {
-                is ToolCallBlock -> block.tool.permission?.status == "pending"
-                is ToolGroupBlock -> block.tools.any { it.tool.permission?.status == "pending" }
-                else -> false
-            }
-            if (hasPending) return index
-        }
-        return null
-    }
+    fun findFirstPendingApprovalIndex(
+        blocks: List<VisibleChatBlock>,
+        overrides: Map<String, PermissionRowOverride> = emptyMap(),
+    ): Int? = blocks.indexOfFirst { it.hasPendingApproval(overrides) }.takeIf { it >= 0 }
 
     /** Renders [blocks] into a clean, shareable `.md` transcript. */
     fun exportToMarkdown(

@@ -2,8 +2,6 @@ package app.hapi.companion.feature.chat.blocks
 
 import android.content.Context
 import android.content.Intent
-import app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage
-import app.hapi.protocol.wire.HapiJson
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +16,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,8 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberUpdatedState
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +73,8 @@ import app.hapi.companion.R
 import app.hapi.companion.feature.chat.LocalChatInspection
 import app.hapi.companion.feature.chat.LocalChatInteractions
 import app.hapi.companion.feature.chat.PermissionAction
+import app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage
+import app.hapi.companion.feature.chat.composer.QuestionDraftStorage
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
@@ -105,7 +106,7 @@ internal fun QuestionToolCard(block: ToolCallBlock, modifier: Modifier = Modifie
             QuestionAnswerFormView(
                 tool = tool,
                 requestId = permission.id,
-                enabled = interactions != null,
+                enabled = interactions?.permissionsEnabled == true,
                 submitting = state == QuestionCardState.Submitting,
                 openDetails = inspection?.let { { it.openTool(block.id) } },
                 onSubmit = { action -> interactions?.resolvePermission?.invoke(permission.id, action) },
@@ -121,8 +122,8 @@ private fun QuestionSummary(details: QuestionToolDetails, state: QuestionCardSta
     val otherLabel = stringResource(R.string.chat_perm_none_of_the_above)
     val emptyLabel = stringResource(R.string.chat_empty_snippet)
     Column(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val (icon, tint) = when (state) {
@@ -193,32 +194,28 @@ internal fun QuestionAnswerFormView(
     modifier: Modifier = Modifier,
 ) {
     val form = remember(tool.name, tool.input) { QuestionAnswerForm(tool) }
-    var draft by rememberSaveable(requestId, stateSaver = QuestionAnswerDraft.Saver) { mutableStateOf(QuestionAnswerDraft()) }
     val storage = LocalQuestionDraftStorage.current
-    var restored by remember(requestId) { mutableStateOf(false) }
-    LaunchedEffect(requestId, storage) {
-        storage?.let { saved ->
-            saved.drafts.loadState(saved.sessionId, "question:$requestId")?.let { raw ->
-                runCatching { HapiJson.decodeFromString(QuestionAnswerDraft.serializer(), raw) }.getOrNull()?.let { draft = it }
-            }
-        }
-        restored = true
+    var shared by remember(storage, requestId) { mutableStateOf<QuestionDraftStorage.Entry?>(null) }
+    DisposableEffect(storage, requestId) {
+        val entry = storage?.open(requestId)
+        shared = entry
+        onDispose { entry?.close() }
     }
-    LaunchedEffect(draft, restored) {
-        if (restored) storage?.let { saved -> saved.drafts.saveState(saved.sessionId, "question:$requestId", HapiJson.encodeToString(QuestionAnswerDraft.serializer(), draft)) }
+    val entry = shared
+    val state = entry?.state?.collectAsState()?.value
+    val local = if (storage == null) {
+        rememberSaveable(requestId, stateSaver = QuestionAnswerDraft.Saver) { mutableStateOf(QuestionAnswerDraft()) }
+    } else null
+    val draft = state?.draft ?: local?.value
+    if (draft == null) {
+        CircularProgressIndicator(modifier.padding(12.dp).size(18.dp), strokeWidth = 2.dp)
+        return
     }
-    val latestDraft by rememberUpdatedState(draft)
-    val latestRestored by rememberUpdatedState(restored)
-    DisposableEffect(requestId, storage) {
-        onDispose {
-            if (latestRestored && storage != null) {
-                val saved = HapiJson.encodeToString(QuestionAnswerDraft.serializer(), latestDraft)
-                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
-                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching { storage.drafts.saveState(storage.sessionId, "question:$requestId", saved) }
-                }
-            }
-        }
+    val index = draft.currentPage(form)
+    fun edit(change: (QuestionAnswerDraft) -> QuestionAnswerDraft) {
+        fun update(current: QuestionAnswerDraft) = if (current.currentPage(form) == index) change(current) else current
+        if (entry != null) entry.edit(::update)
+        else if (local != null) local.value = update(local.value)
     }
     var error by remember(requestId) { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
@@ -226,15 +223,33 @@ internal fun QuestionAnswerFormView(
     var focusRequests by remember(requestId) { mutableIntStateOf(0) }
     val context = LocalContext.current
     val interactive = enabled && !submitting
-    val index = draft.currentPage(form)
-
     LaunchedEffect(focusRequests) { if (focusRequests > 0) runCatching { textFocus.requestFocus() } }
-    LaunchedEffect(draft.page) { focusManager.clearFocus() }
+    val prompt = remember(requestId) { BringIntoViewRequester() }
+    var previousPage by remember(requestId) { mutableIntStateOf(index) }
+    LaunchedEffect(index) {
+        focusManager.clearFocus()
+        if (index != previousPage) {
+            previousPage = index
+            prompt.bringIntoView()
+        }
+    }
     LaunchedEffect(submitting) { if (submitting) focusManager.clearFocus() }
 
-    Column(modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val field = form.fields.getOrNull(index)
         FormHeader(field?.header, index, form.fields.size, openDetails, requestId)
+        state?.failure?.let { failure ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (failure == QuestionDraftStorage.Failure.Read) "回答草稿读取失败，仍可回答，本次编辑不会保存。"
+                    else "回答草稿尚未保存。",
+                    modifier = Modifier.weight(1f), style = HapiTypography.caption, color = MaterialTheme.colorScheme.error,
+                )
+                if (state.canRetry) {
+                    TextButton(onClick = entry::retry, enabled = interactive) { Text("重试") }
+                }
+            }
+        }
         if (field == null) {
             Text(
                 stringResource(R.string.chat_question_unavailable),
@@ -243,7 +258,7 @@ internal fun QuestionAnswerFormView(
             return@Column
         }
 
-        Column(Modifier.semantics { heading() }.testTag("question-prompt-$index")) {
+        Column(Modifier.bringIntoViewRequester(prompt).semantics { heading() }.testTag("question-prompt-$index")) {
             QuestionMarkdown(field.question.ifEmpty { stringResource(R.string.chat_perm_type_answer) })
         }
         val hints = listOfNotNull(
@@ -255,7 +270,7 @@ internal fun QuestionAnswerFormView(
         }
 
         if (field.options.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 field.options.forEachIndexed { optionIndex, option ->
                     val other = field.isOtherOption(optionIndex)
                     QuestionSelectionRow(
@@ -266,7 +281,7 @@ internal fun QuestionAnswerFormView(
                         enabled = interactive,
                         onClick = {
                             error = null
-                            draft = draft.select(optionIndex, index, form)
+                            edit { it.select(optionIndex, index, form) }
                             if (other) focusRequests++ else focusManager.clearFocus()
                         },
                         modifier = Modifier.testTag("question-$index-choice-$optionIndex"),
@@ -279,15 +294,14 @@ internal fun QuestionAnswerFormView(
         if (draft.showsText(index, form)) {
             OutlinedTextField(
                 value = draft.text(index, form),
-                onValueChange = {
+                onValueChange = { text ->
                     error = null
-                    draft = draft.withText(it, index, form)
+                    edit { it.withText(text, index, form) }
                 },
                 enabled = interactive,
                 placeholder = { Text(field.placeholder ?: textLabel) },
                 textStyle = MaterialTheme.typography.bodyMedium,
                 shape = RoundedCornerShape(10.dp),
-                minLines = 2,
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth().focusRequester(textFocus).testTag("question-$index-text"),
             )
@@ -306,7 +320,7 @@ internal fun QuestionAnswerFormView(
         ) {
             if (index > 0) {
                 IconButton(
-                    onClick = { draft = draft.previous(form) },
+                    onClick = { edit { it.previous(form) } },
                     enabled = interactive,
                     modifier = Modifier.testTag("question-previous"),
                 ) {
@@ -321,8 +335,8 @@ internal fun QuestionAnswerFormView(
                 val expanded = draft.showsText(index, form)
                 TextButton(
                     onClick = {
-                        draft = draft.toggleText(index, form)
-                        if (draft.showsText(index, form)) focusRequests++ else focusManager.clearFocus()
+                        edit { it.toggleText(index, form) }
+                        if (!expanded) focusRequests++ else focusManager.clearFocus()
                     },
                     enabled = interactive,
                     modifier = Modifier.testTag("question-$index-expand-text"),
@@ -341,8 +355,9 @@ internal fun QuestionAnswerFormView(
             Spacer(Modifier.weight(1f))
             Button(
                 onClick = {
+                    if (entry != null && entry.state.value?.draft != draft) return@Button
                     if (!last) {
-                        draft = draft.next(form)
+                        edit { it.next(form) }
                         return@Button
                     }
                     val action = submission ?: return@Button
@@ -439,7 +454,7 @@ private fun QuestionSelectionRow(
             .background(if (selected) accent.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface, shape)
             .border(BorderStroke(1.dp, if (selected) accent else MaterialTheme.hapi.divider), shape)
             .selectable(selected = selected, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -8,6 +8,7 @@ import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.wire.CapabilityExtensions
 import app.hapi.protocol.wire.CodexDeviceAuthResponse
 import app.hapi.protocol.wire.HarnessTaskIdentity
+import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionReadState
 
 /** Chat top-bar model: title cascade + status + meta line. */
@@ -67,6 +68,7 @@ data class ChatUiState(
     val messageAggregates: Map<String, AggregatedAssistantMeta> = emptyMap(),
     val managedIdentity: HarnessTaskIdentity? = null,
     val contextUsage: ContextUsageIndicator? = null,
+    val approvalSession: Session? = null,
 )
 
 /** Composer bar state (M3a). */

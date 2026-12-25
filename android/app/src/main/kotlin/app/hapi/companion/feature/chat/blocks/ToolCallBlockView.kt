@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,20 +87,18 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
     val override = permission?.let { interactions?.permissionOverrides?.get(it.id) }
     val steps = processSteps ?: block.children.size.takeIf { app.hapi.companion.feature.chat.opensToolProcess(block) }
     val planProposal = isPlanProposalTool(tool.name)
+    val inlineApproval = pending && !planProposal && override != PermissionRowOverride.AlreadyHandled
     // An output-first placeholder can acquire its real tool name later. Open a
     // newly recognized plan, but retain explicit folding across input updates.
     var expanded by rememberSaveable(block.id, planProposal) { mutableStateOf(planProposal) }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (inlineApproval) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column {
-            if (pending && !planProposal && override != PermissionRowOverride.AlreadyHandled) {
-                val preview = remember(presentation, tool.name, tool.input) { presentation.approvalPreview(tool) }
-                ApprovalSummary(preview, inspection != null) { inspection?.openTool(block.id) }
-            } else {
+            if (!inlineApproval) {
                 ToolSummaryRow(
                     presentation, tool.state, expanded = expanded.takeIf { planProposal },
                     onClick = {
@@ -121,13 +120,22 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
             }
 
             if (pending) {
-                if (planProposal && override != PermissionRowOverride.AlreadyHandled) {
-                    ApprovalSummary(null, inspection != null) { inspection?.openTool(block.id) }
+                val summary: @Composable () -> Unit = {
+                    val preview = if (planProposal) null else remember(presentation, tool.name, tool.input) {
+                        presentation.approvalPreview(tool)
+                    }
+                    ApprovalSummary(preview, inspection != null, interactions.permissionsEnabled) { inspection?.openTool(block.id) }
                 }
-                PendingPermissionFooter(
-                    tool = tool, requestId = permission.id, flavor = interactions.flavor,
-                    override = override, onAction = interactions.resolvePermission,
-                )
+                if (!interactions.permissionsEnabled && override != PermissionRowOverride.AlreadyHandled) {
+                    summary()
+                } else {
+                    PermissionActionsRow(
+                        tool = tool, requestId = permission.id, flavor = interactions.flavor,
+                        override = override, onAction = interactions.resolvePermission,
+                        modifier = if (planProposal) Modifier.padding(horizontal = 10.dp) else Modifier,
+                        summary = summary,
+                    )
+                }
             } else if (permission != null) PermissionStateRow(permission, tool, interactions?.flavor)
             if (steps != null) {
                 androidx.compose.material3.TextButton(onClick = { inspection?.openTool(block.id) }) {
@@ -139,18 +147,18 @@ private fun ActivityToolCard(block: ToolCallBlock, basePath: String?, modifier: 
 }
 
 @Composable
-private fun ApprovalSummary(preview: String?, canInspect: Boolean, inspect: () -> Unit) {
+private fun ApprovalSummary(preview: String?, canInspect: Boolean, available: Boolean, inspect: () -> Unit) {
     val fullInput = stringResource(R.string.chat_view_full_input)
     Column(
-        Modifier.fillMaxWidth()
+        Modifier
             .clickable(enabled = canInspect, onClickLabel = fullInput, onClick = inspect)
-            .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            .heightIn(min = 48.dp).padding(end = 8.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                stringResource(R.string.chat_tool_awaiting_approval), Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary,
+                stringResource(if (available) R.string.chat_tool_awaiting_approval else R.string.chat_approval_unavailable),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (canInspect) {
                 Text(fullInput, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
@@ -266,31 +274,8 @@ private fun StatusChip(text: String, container: androidx.compose.ui.graphics.Col
     )
 }
 
-/**
- * Read-only permission verdict: highlighted banner while pending (renders
- * only without a [LocalChatInteractions] provider — previews/tests; the live
- * chat replaces it with [PendingPermissionFooter]), subdued line once decided.
- * Settled labels come from [PermissionVerdicts.classify] — the web
- * `formatPermissionSummary` port covering codex/claude decision, mode and
- * allowedTools (`Bash(command)` qualifier) inference.
- */
 @Composable
 private fun PermissionStateRow(permission: ToolPermission, tool: ChatToolCall, flavor: String?) {
-    if (permission.status == "pending") {
-        Surface(
-            color = MaterialTheme.colorScheme.tertiaryContainer,
-            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Text(
-                    text = stringResource(R.string.chat_tool_awaiting_approval_badge),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-        }
-        return
-    }
     val verdict = remember(permission, tool.name, tool.input, flavor) {
         PermissionVerdicts.classify(permission, tool.name, tool.input, flavor)
     }

@@ -3,19 +3,21 @@ package app.hapi.companion.feature.chat.blocks
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.PermissionAction
 import app.hapi.companion.feature.chat.PermissionRowOverride
+import app.hapi.companion.ui.components.ApprovalButton
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.ChatToolCall
@@ -94,14 +97,16 @@ private val EDIT_TOOLS = setOf("Edit", "MultiEdit", "Write", "NotebookEdit")
 private val HIDE_ALLOW_FOR_SESSION = EDIT_TOOLS +
     setOf("exit_plan_mode", "ExitPlanMode")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PermissionActionsRow(
+internal fun PermissionActionsRow(
     tool: ChatToolCall,
     requestId: String,
     flavor: String?,
     override: PermissionRowOverride?,
     onAction: (String, PermissionAction) -> Unit,
     modifier: Modifier = Modifier,
+    summary: (@Composable () -> Unit)? = null,
 ) {
     if (override == PermissionRowOverride.AlreadyHandled) {
         AlreadyHandledLine(modifier)
@@ -112,67 +117,59 @@ private fun PermissionActionsRow(
     var overflowOpen by remember(requestId) { mutableStateOf(false) }
     var showDenyNote by remember(requestId) { mutableStateOf(false) }
     var denyNote by remember(requestId) { mutableStateOf("") }
-    val shape = RoundedCornerShape(10.dp)
-    val padding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
     val colors = MaterialTheme.colorScheme
+    val target = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+    val rejectColors = ButtonDefaults.textButtonColors(contentColor = colors.error)
 
-    Column(
-        modifier = modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (showDenyNote) {
+    if (showDenyNote) {
+        Column(modifier.fillMaxWidth()) {
+            summary?.invoke()
             OutlinedTextField(
                 value = denyNote,
                 onValueChange = { denyNote = it },
                 placeholder = { Text(if (codex) "中止附言（可选）" else "打回附言（可选）", style = MaterialTheme.typography.bodySmall) },
                 maxLines = 3,
                 enabled = !resolving,
-                shape = shape,
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showDenyNote) {
-                TextButton(
-                    onClick = { showDenyNote = false },
-                    enabled = !resolving,
-                    modifier = Modifier.weight(1f),
-                ) { Text("取消") }
-                Button(
-                    onClick = { onAction(requestId, denialAction(codex, denyNote)) },
-                    enabled = !resolving,
-                    shape = shape, contentPadding = padding,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
-                    modifier = Modifier.weight(1.5f),
-                ) { Text(if (codex) "确认中止" else "确认打回") }
-            } else {
-                Button(
-                    onClick = { onAction(requestId, PermissionAction.Allow) },
-                    enabled = !resolving,
-                    shape = shape, contentPadding = padding,
-                    modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.chat_perm_allow)) }
-                OutlinedButton(
-                    onClick = { onAction(requestId, denialAction(codex)) },
-                    enabled = !resolving,
-                    shape = shape, contentPadding = padding,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(if (codex) R.string.chat_perm_abort else R.string.chat_perm_deny), color = colors.error)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showDenyNote = false }, enabled = !resolving, modifier = target) {
+                    Text("取消")
                 }
+                TextButton(
+                    onClick = { onAction(requestId, denialAction(codex, denyNote)) },
+                    enabled = !resolving, modifier = target, colors = rejectColors,
+                ) { Text(if (codex) "确认中止" else "确认打回") }
+                if (resolving) PermissionProgress()
+            }
+        }
+        return
+    }
+
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = if (summary == null) Arrangement.End else Arrangement.SpaceBetween,
+    ) {
+        summary?.invoke()
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            ApprovalButton(
+                label = stringResource(R.string.chat_perm_allow),
+                onClick = { onAction(requestId, PermissionAction.Allow) },
+                enabled = !resolving,
+            )
+            TextButton(
+                onClick = { onAction(requestId, denialAction(codex)) },
+                enabled = !resolving, modifier = target, colors = rejectColors,
+                contentPadding = PaddingValues(horizontal = 4.dp),
+            ) {
+                Text(stringResource(if (codex) R.string.chat_perm_abort else R.string.chat_perm_deny))
             }
             if (resolving) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            } else if (!showDenyNote) {
+                PermissionProgress()
+            } else {
                 Box {
-                    TextButton(
-                        onClick = { overflowOpen = true },
-                        contentPadding = padding,
-                    ) {
+                    IconButton(onClick = { overflowOpen = true }, modifier = target) {
                         Text("⋯", Modifier.clearAndSetSemantics { contentDescription = "更多审批选项" })
                     }
                     DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
@@ -196,6 +193,13 @@ private fun PermissionActionsRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PermissionProgress() {
+    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
     }
 }
 

@@ -28,6 +28,7 @@ import androidx.navigation.navArgument
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.FullTextAction
 import app.hapi.companion.feature.chat.blocks.*
+import app.hapi.companion.feature.chat.composer.LocalQuestionDraftStorage
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.companion.ui.theme.HapiTypography
@@ -80,8 +81,8 @@ internal fun ChatHost(
         }
     }
 
-    fun pauseReading() {
-        reading.followsTail = false
+    fun pauseReading(approvalVersion: Long? = null) {
+        reading.pause(approvalVersion)
         viewModel.beginInspection()
         latestKeyboard?.hide()
     }
@@ -105,9 +106,11 @@ internal fun ChatHost(
     val actions = remember(viewModel, navigation, reading) {
         object : ChatInspectionActions {
             override fun openTool(id: String) {
-                pauseReading()
                 viewModel.inspection.retainTool(id)
-                val process = viewModel.inspection.tool(id)?.value?.let(::opensToolProcess) == true
+                val tool = viewModel.inspection.tool(id)?.value
+                val current = viewModel.uiState.value
+                pauseReading(current.messagesVersion.takeIf { tool?.hasPendingApproval(current.permissionOverrides) == true })
+                val process = tool?.let(::opensToolProcess) == true
                 navigation.navigate("${if (process) "process" else "tool"}/${Uri.encode(id)}")
             }
             override fun openGroup(id: String) {
@@ -127,7 +130,11 @@ internal fun ChatHost(
         onDispose { viewModel.setTranscriptVisible(false) }
     }
     LaunchedEffect(entry?.destination?.route) {
-        if (entry?.destination?.route == "thread") viewModel.inspection.clearSelections()
+        if (entry?.destination?.route == "thread") {
+            val current = viewModel.uiState.value
+            reading.returnToThread(current.messagesVersion, current.requiresLatestReset)
+            viewModel.inspection.clearSelections()
+        }
     }
     LaunchedEffect(reset) {
         // Consume each epoch reset once. Recreation must not dismiss a new
@@ -135,13 +142,21 @@ internal fun ChatHost(
         if (reset > handledReset) navigation.popBackStack("thread", false)
         handledReset = reset
     }
-    val interactions = remember(state.flavor, state.permissionOverrides, viewModel) {
-        ChatInteractions(state.flavor, state.permissionOverrides, viewModel::resolvePermission, viewModel::retryFailedMessage)
+    val review = rememberChatPermissionReview(hub, state.approvalSession)
+    val interactions = remember(state.flavor, state.permissionOverrides, viewModel, review) {
+        ChatInteractions(
+            state.flavor, state.permissionOverrides,
+            resolvePermission = { id, action -> if (review != null) viewModel.resolvePermission(id, action, review) },
+            retryFailedMessage = viewModel::retryFailedMessage,
+            permissionsEnabled = review != null,
+        )
     }
     val openFile: (String, Int?) -> Unit = { path, line -> pauseReading(); onOpenFile(path, line) }
+    val questionDrafts = remember(hub, viewModel.sessionId) { hub?.questionDrafts?.session(viewModel.sessionId) }
     CompositionLocalProvider(
         LocalChatInspection provides actions,
         LocalChatInteractions provides interactions,
+        LocalQuestionDraftStorage provides questionDrafts,
         LocalChatMedia provides media,
         LocalMarkdownRenderCache provides viewModel.markdownCache,
         LocalMarkdownLinkHandler provides rememberChatLinkHandler(onOpenFile = openFile),
@@ -310,7 +325,7 @@ internal fun MessageReader(text: String, stale: Boolean, back: () -> Unit, close
 }
 
 @Composable
-private fun ToolReader(
+internal fun ToolReader(
     inspected: Inspected<ToolCallBlock>, process: Boolean, basePath: String?,
     openFile: (String, Int?) -> Unit, back: () -> Unit, close: () -> Unit,
 ) {
@@ -320,32 +335,31 @@ private fun ToolReader(
     val name = toolPresentationName(tool.name)
     val interactions = LocalChatInteractions.current
     val permission = tool.permission
-    val showPendingApprovalBar = !inspected.stale && permission?.status == "pending" && interactions != null
+    val override = permission?.let { interactions?.permissionOverrides?.get(it.id) }
+    val pending: (@Composable () -> Unit)? = if (!inspected.stale && permission?.status == "pending" && interactions?.permissionsEnabled == true) {
+        { PendingPermissionFooter(tool, permission.id, interactions.flavor, override, interactions.resolvePermission) }
+    } else null
+    val inlineQuestion = pending != null && isQuestionDetailsTool(tool.name) && override != PermissionRowOverride.AlreadyHandled
     InspectionScaffold(
         title = stringResource(if (process) R.string.chat_agent_process else R.string.chat_tool_details),
         back = back,
         close = close,
         bottomBar = {
-            if (showPendingApprovalBar) {
+            if (pending != null && !inlineQuestion) {
                 Surface(
                     tonalElevation = 2.dp,
                     shadowElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    ReadingColumn(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        PendingPermissionFooter(
-                            tool,
-                            permission.id,
-                            interactions.flavor,
-                            interactions.permissionOverrides[permission.id],
-                            interactions.resolvePermission,
-                        )
+                    ReadingColumn(Modifier.navigationBarsPadding().imePadding().padding(vertical = 4.dp)) {
+                        pending()
                     }
                 }
             }
         },
     ) { padding ->
-        ReadingColumn(Modifier.padding(padding)) {
+        val content = Modifier.padding(padding).consumeWindowInsets(padding)
+        ReadingColumn(if (inlineQuestion) content.imePadding() else content) {
             LazyColumn(Modifier.fillMaxSize().testTag("inspection-detail"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item("notice") { InspectionNotice(inspected.stale) }
                 item("body") {
@@ -355,7 +369,7 @@ private fun ToolReader(
                         if (path != null && name in setOf("Edit", "MultiEdit", "Write", "NotebookEdit")) {
                             TextButton(onClick = { openFile(path, null) }) { Text(stringResource(R.string.chat_view_current_file)) }
                         }
-                        ToolCallBody(tool, basePath)
+                        ToolCallBody(tool, basePath, questionForm = if (inlineQuestion) pending else null)
                     }
                 }
                 if (process) items(block.children, key = { it.id }, contentType = { it.kind }) { child ->

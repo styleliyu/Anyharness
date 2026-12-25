@@ -1,16 +1,19 @@
 package app.hapi.companion.feature.home
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -18,17 +21,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.ui.components.ApprovalButton
+import app.hapi.companion.ui.components.approvalArgumentText
+import app.hapi.companion.ui.components.approvalScrollHint
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.SessionSummary
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-
-internal fun approvalScrollHint(maxValue: Int, canScrollForward: Boolean): String? = when {
-    maxValue == 0 || maxValue == Int.MAX_VALUE -> null
-    canScrollForward -> "上滑查看后续参数"
-    else -> "已到参数末尾"
-}
 
 @Composable
 internal fun PendingApprovalCard(
@@ -79,31 +77,56 @@ internal fun PendingApprovalCard(
         canReview -> "${request.tool} · ${displayNameForPath(target.path)}"
         else -> "请在原窗口核对"
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = 0.38f)),
-    ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+    val title = sessionShortTitle(session)
+    val summary = if (session.pendingRequestsCount > 1) "${session.pendingRequestsCount} 项 · $preview" else preview
+    val type = MaterialTheme.typography
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        val inline = canReview && reviewed == null && status == null &&
+            maxWidth >= 310.dp && LocalDensity.current.fontScale < 1.25f
+        val actionWidth = maxWidth * 0.44f
+        val titleWidth = maxWidth * 0.43f
+        Column(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Column(
-                    Modifier.weight(1f).clickable(onClick = onOpen).padding(vertical = 5.dp),
-                ) {
-                    Text(sessionShortTitle(session), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (reviewed == null) {
-                        val count = if (session.pendingRequestsCount > 1) " · ${session.pendingRequestsCount} 项" else ""
-                        Text(preview + count, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (canReview && status == null) {
-                    TextButton(onClick = { expanded.value = if (reviewing) null else key }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text(if (reviewing) "收起" else "核对请求")
+                val openSession = Modifier.weight(1f).clickable(onClickLabel = "打开会话", onClick = onOpen).heightIn(min = 48.dp)
+                if (inline) {
+                    Row(openSession, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.size(6.dp).background(colors.tertiary, CircleShape))
+                        Text(title, Modifier.widthIn(max = titleWidth), style = type.titleSmall, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(summary, Modifier.weight(1f), style = type.bodySmall, color = colors.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
-                    TextButton(enabled = status != ApprovalStatus.SUBMITTING, onClick = onOpen) {
+                    Column(openSession, verticalArrangement = Arrangement.Center) {
+                        Text(title, style = type.titleSmall, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (reviewed != null && target != null) {
+                            ApprovalContext(reviewed, target)
+                        } else {
+                            Text(summary, style = type.bodySmall, color = colors.onSurfaceVariant,
+                                maxLines = if (canReview) 1 else 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                val action = Modifier.widthIn(max = actionWidth).heightIn(min = 48.dp)
+                val padding = PaddingValues(horizontal = 4.dp)
+                if (canReview && status == null) {
+                    TextButton(
+                        onClick = { expanded.value = if (reviewing) null else key },
+                        modifier = action, contentPadding = padding,
+                    ) {
+                        Text(
+                            if (reviewing) "收起" else "核对",
+                            modifier = Modifier.clearAndSetSemantics {
+                                contentDescription = if (reviewing) "收起核对详情" else "核对请求"
+                            },
+                        )
+                    }
+                } else {
+                    TextButton(
+                        enabled = status != ApprovalStatus.SUBMITTING, onClick = onOpen,
+                        modifier = action, contentPadding = padding,
+                    ) {
                         Text(status?.label ?: if (input && connection != null) "进入回答" else "查看会话")
                     }
                 }
@@ -111,28 +134,13 @@ internal fun PendingApprovalCard(
             if (reviewing && reviewed == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (target != null && connection != null && reviewed != null) {
                 val detail = reviewed.permission
-                val machineName = reviewed.machine.metadata?.displayName?.takeIf(String::isNotBlank)
-                    ?: reviewed.machine.metadata?.host?.takeIf(String::isNotBlank) ?: target.machineId
                 var showNote by remember { mutableStateOf(false) }
                 var note by remember { mutableStateOf("") }
-                Text(
-                    listOfNotNull(machineName, target.worktree?.let { "分支 ${it.branch}" }, detail.tool).joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium, color = colors.tertiary,
-                )
-                Text(target.path, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                target.worktree?.worktreePath?.takeIf { it != target.path }?.let {
-                    Text("工作树 · $it", style = MaterialTheme.typography.bodySmall)
-                }
-                val args = detail.arguments as? JsonObject
-                val command = (args?.get("command") as? JsonPrimitive)?.takeIf { it.isString }
-                val content = if (command == null) detail.arguments.toString() else buildString {
-                    append(command.content)
-                    if (args.size > 1) append("\n").append(JsonObject(args - "command"))
-                }
+                val content = remember(detail.arguments) { approvalArgumentText(detail.arguments) }
                 val scroll = rememberScrollState()
                 androidx.compose.foundation.text.selection.SelectionContainer {
                     Text(
-                        content, Modifier.fillMaxWidth().padding(vertical = 6.dp).heightIn(max = 192.dp)
+                        content, Modifier.fillMaxWidth().padding(top = 2.dp).heightIn(max = 128.dp)
                             .verticalScroll(scroll),
                         fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
                     )
@@ -149,25 +157,49 @@ internal fun PendingApprovalCard(
                         maxLines = 3, modifier = Modifier.fillMaxWidth())
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { showNote = !showNote }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                        Text(if (showNote) "取消附言" else "附言")
+                    val touchTarget = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    val buttonLabel = MaterialTheme.typography.labelLarge
+                    TextButton(
+                        onClick = { showNote = !showNote },
+                        modifier = touchTarget, contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) {
+                        Text(if (showNote) "取消附言" else "附言", style = buttonLabel)
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = {
-                        expanded.value = null
-                        approvals.submit(session, connection, detail, if (showNote) note else "")
-                    }) {
-                        Text(if (showNote && note.isNotBlank()) "附言打回" else "打回", color = colors.error)
+                    TextButton(
+                        onClick = {
+                            expanded.value = null
+                            approvals.submit(session, connection, detail, if (showNote) note else "")
+                        },
+                        modifier = touchTarget, contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) {
+                        Text(if (showNote && note.isNotBlank()) "附言打回" else "打回", color = colors.error, style = buttonLabel)
                     }
                     if (!showNote) {
-                        Button(
+                        ApprovalButton(
+                            label = "允许一次",
                             onClick = { expanded.value = null; approvals.submit(session, connection, detail, null) },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp),
-                            shape = RoundedCornerShape(10.dp),
-                        ) { Text("允许一次") }
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ApprovalContext(reviewed: ApprovalDetails, target: ApprovalTarget) {
+    val machine = reviewed.machine.metadata
+    val name = machine?.displayName?.takeIf(String::isNotBlank)
+        ?: machine?.host?.takeIf(String::isNotBlank) ?: target.machineId
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    Text(
+        listOfNotNull(name, target.worktree?.let { "分支 ${it.branch}" }, reviewed.permission.tool).joinToString(" · "),
+        style = type.labelMedium, color = colors.tertiary,
+    )
+    Text(target.path, style = type.bodySmall, color = colors.onSurfaceVariant)
+    target.worktree?.worktreePath?.takeIf { it != target.path }?.let {
+        Text("工作树 · $it", style = type.bodySmall, color = colors.onSurfaceVariant)
     }
 }

@@ -2,6 +2,8 @@ package app.hapi.data.push
 
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.HapiApi
+import app.hapi.data.api.acceptsPermissionActions
+import app.hapi.data.api.permissionDenialDecision
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.SendMessageRequest
 import java.io.IOException
@@ -13,15 +15,10 @@ sealed interface PushActionOutcome {
     /** The call succeeded against [hubUrl]. */
     data class Success(val hubUrl: String) : PushActionOutcome
 
-    /**
-     * A hub recognized the session but the permission request is gone —
-     * decided elsewhere (web, another device) or expired. 404 `Request not
-     * found` from `hub/src/web/routes/permissions.ts`, which the session
-     * guard has already passed, so the answer is authoritative.
-     */
+    /** The request was absent on refresh or disappeared before the write. */
     data class AlreadyHandled(val hubUrl: String) : PushActionOutcome
 
-    /** A hub recognized the session but it is inactive (409 `session_inactive`). */
+    /** The session is inactive or archived, or the write returned 409 `session_inactive`. */
     data class SessionInactive(val hubUrl: String) : PushActionOutcome
 
     /** The bound origin is no longer paired or cannot find the session. Permanent. */
@@ -41,29 +38,46 @@ sealed interface PushActionOutcome {
 /** Actions are bound to one paired origin. A miss or outage never redirects a write. */
 class PushActionRunner(private val hubAccess: PushHubAccess, private val sourceHubUrl: String) {
 
-    /** `POST /sessions/:id/permissions/:rid/approve` with an empty options body. */
     suspend fun approve(sessionId: String, requestId: String): PushActionOutcome =
-        callBoundHub { api ->
-            api.approvePermission(sessionId, requestId, ApprovePermissionRequest())
-        }
+        resolvePermission(sessionId, requestId, approve = true)
 
-    /** `POST /sessions/:id/permissions/:rid/deny` with an empty options body. */
     suspend fun deny(sessionId: String, requestId: String): PushActionOutcome =
-        callBoundHub { api ->
-            api.denyPermission(sessionId, requestId, decision = null)
+        resolvePermission(sessionId, requestId, approve = false)
+
+    private suspend fun resolvePermission(
+        sessionId: String,
+        requestId: String,
+        approve: Boolean,
+    ): PushActionOutcome = callBoundHub { api ->
+        val session = api.getSession(sessionId).session
+        if (session.id != sessionId || sourceHubUrl !in hubAccess.registry.state.value.hubs) {
+            return@callBoundHub PushActionOutcome.SessionNotFound
         }
+        if (!session.acceptsPermissionActions()) {
+            return@callBoundHub PushActionOutcome.SessionInactive(sourceHubUrl)
+        }
+        if (session.agentState?.requests?.containsKey(requestId) != true) {
+            return@callBoundHub PushActionOutcome.AlreadyHandled(sourceHubUrl)
+        }
+        if (approve) {
+            api.approvePermission(sessionId, requestId, ApprovePermissionRequest())
+        } else {
+            api.denyPermission(sessionId, requestId, permissionDenialDecision(session.metadata?.flavor))
+        }
+        PushActionOutcome.Success(sourceHubUrl)
+    }
 
     /** `POST /sessions/:id/messages` `{text, localId}` (notification reply). */
     suspend fun sendMessage(sessionId: String, text: String, localId: String): PushActionOutcome =
         callBoundHub { api ->
             api.sendMessage(sessionId, SendMessageRequest(text = text, localId = localId))
+            PushActionOutcome.Success(sourceHubUrl)
         }
 
-    private suspend fun callBoundHub(call: suspend (HapiApi) -> Unit): PushActionOutcome {
+    private suspend fun callBoundHub(call: suspend (HapiApi) -> PushActionOutcome): PushActionOutcome {
         if (sourceHubUrl !in hubAccess.registry.state.value.hubs) return PushActionOutcome.SessionNotFound
         return try {
             hubAccess.withApi(sourceHubUrl, call)
-            PushActionOutcome.Success(sourceHubUrl)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: ApiError) {

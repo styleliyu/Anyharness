@@ -174,6 +174,7 @@ private class RecordingChatApi : ChatSessionApi {
     val sendCalls = MutableStateFlow<List<Pair<String, SendMessageRequest>>>(emptyList())
     val sendFailures = ArrayDeque<Exception?>()
     var sendOk = true
+    var sendResponseSessionId: String? = null
     var lastSendJob: Job? = null
 
     var resumeResult: ResumeSessionResponse? = null
@@ -222,7 +223,7 @@ private class RecordingChatApi : ChatSessionApi {
         lastSendJob = kotlin.coroutines.coroutineContext[Job]
         sendCalls.value = sendCalls.value + (sessionId to message)
         sendFailures.removeFirstOrNull()?.let { throw it }
-        return SendMessageResponse(ok = sendOk, sessionId = sessionId)
+        return SendMessageResponse(ok = sendOk, sessionId = sendResponseSessionId ?: sessionId)
     }
 
     override suspend fun cancelMessage(sessionId: String, messageId: String): CancelMessageResponse {
@@ -473,6 +474,18 @@ private class InteractionHarness(
     )
 
     suspend fun window() = messageWindows.open(IX_SESSION)
+
+    var permissionEpoch: Long? = 1L
+    var readPermissionSession: suspend () -> Session? = { detail }
+    private val review = ChatPermissionReview(
+        displayed = detail,
+        epoch = 1L,
+        currentEpoch = { permissionEpoch },
+        readSession = { readPermissionSession() },
+    )
+
+    fun resolvePermission(requestId: String, action: PermissionAction) =
+        viewModel.resolvePermission(requestId, action, review)
 }
 
 // ------------------------------------------------------------------ tests --
@@ -1889,6 +1902,130 @@ class ChatViewModelInteractionTest {
     private fun approvedBodies(harness: InteractionHarness): List<String> =
         harness.api.approveCalls.value.map { (_, body) -> HapiJson.encodeToString(body) }
 
+    private fun InteractionHarness.recordNotices(): List<ChatNotice> {
+        val notices = mutableListOf<ChatNotice>()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            viewModel.events.filterIsInstance<ChatEvent.Notice>().collect { notices += it.notice }
+        }
+        return notices
+    }
+
+    @Test fun `approval rejects a lost or replaced connection before and during the detail read`() = runTest {
+        val original = detail(agentState = AgentState(requests = mapOf("r" to bashRequest("git status"))))
+        for (epoch in listOf(null, 2L)) {
+            for (duringRead in listOf(false, true)) {
+                val harness = InteractionHarness(this, original)
+                harness.viewModel.start()
+                testScheduler.runCurrent()
+                var reads = 0
+                harness.readPermissionSession = {
+                    reads++
+                    harness.permissionEpoch = epoch
+                    original
+                }
+                if (!duringRead) harness.permissionEpoch = epoch
+                harness.resolvePermission("r", PermissionAction.DenyWithNote("check"))
+                testScheduler.runCurrent()
+                assertEquals(if (duringRead) 1 else 0, reads)
+                assertTrue(harness.api.denyCalls.value.isEmpty())
+                assertTrue(harness.api.sendCalls.value.isEmpty())
+                harness.viewModel.stop()
+            }
+        }
+    }
+
+    private enum class DetailChange { LOCAL_BEFORE_READ, LOCAL_DURING_READ, SERVER }
+
+    @Test fun `approval rejects changed remote or local targets even when request id and versions match`() = runTest {
+        val original = detail(agentState = AgentState(requests = mapOf("r" to bashRequest("git status"))))
+        val changes = mapOf(
+            "session" to original.copy(id = "sess-2"),
+            "namespace" to original.copy(namespace = "other"),
+            "directory" to original.copy(metadata = original.metadata!!.copy(path = "/repo/other")),
+            "arguments" to original.copy(agentState = AgentState(requests = mapOf("r" to bashRequest("git diff")))),
+            "withdrawn" to original.copy(agentState = AgentState(requests = emptyMap())),
+        )
+        for ((reason, changed) in changes) {
+            for (change in DetailChange.entries) {
+                val harness = InteractionHarness(this, original)
+                harness.viewModel.start()
+                testScheduler.runCurrent()
+                if (change == DetailChange.LOCAL_BEFORE_READ) harness.sessionStore.updateDetailLocal(IX_SESSION) { changed }
+                val response = CompletableDeferred<Session>()
+                var reads = 0
+                harness.readPermissionSession = {
+                    reads++
+                    response.await()
+                }
+                harness.resolvePermission("r", PermissionAction.Allow)
+                testScheduler.runCurrent()
+                assertEquals(if (change == DetailChange.LOCAL_BEFORE_READ) 0 else 1, reads, "$reason, $change")
+                if (change == DetailChange.LOCAL_DURING_READ) harness.sessionStore.updateDetailLocal(IX_SESSION) { changed }
+                response.complete(if (change == DetailChange.SERVER) changed else original)
+                testScheduler.runCurrent()
+                assertTrue(harness.api.approveCalls.value.isEmpty(), "$reason, $change")
+                harness.viewModel.stop()
+            }
+        }
+    }
+
+    @Test fun `changed target or connection after denial skips the note and never repeats the decision`() = runTest {
+        val original = detail(agentState = AgentState(requests = mapOf("r" to bashRequest())))
+        val moved = original.copy(metadata = original.metadata!!.copy(path = "/repo/other"))
+        for (disconnect in listOf(false, true)) {
+            val harness = InteractionHarness(this, original)
+            val notices = harness.recordNotices()
+            var reads = 0
+            harness.readPermissionSession = {
+                if (++reads == 1) original else {
+                    if (disconnect) harness.permissionEpoch = null
+                    if (disconnect) original else moved
+                }
+            }
+            harness.viewModel.start()
+            harness.resolvePermission("r", PermissionAction.DenyWithNote("check"))
+            testScheduler.runCurrent()
+            assertEquals(2, reads)
+            assertTrue(assertIs<ChatNotice.SendFailed>(notices.single()).detail.orEmpty().contains("附言未发送"))
+            harness.permissionEpoch = 1L
+            harness.readPermissionSession = { original }
+            harness.resolvePermission("r", PermissionAction.Allow)
+            harness.resolvePermission("r", PermissionAction.DenyWithNote("duplicate"))
+            testScheduler.runCurrent()
+            assertEquals(listOf("r" to null), harness.api.denyCalls.value)
+            assertTrue(harness.api.approveCalls.value.isEmpty())
+            assertTrue(harness.api.sendCalls.value.isEmpty())
+            harness.viewModel.stop()
+        }
+    }
+
+    @Test fun `a settled request permits a note only to the reviewed session and a mismatched acknowledgement is uncertain`() = runTest {
+        val original = detail(agentState = AgentState(requests = mapOf("r" to bashRequest())))
+        val settled = original.copy(agentState = AgentState(requests = emptyMap()), agentStateVersion = 2)
+        for (acknowledged in listOf(IX_SESSION, "sess-2")) {
+            val harness = InteractionHarness(this, original)
+            val notices = harness.recordNotices()
+            harness.api.sendResponseSessionId = acknowledged
+            var reads = 0
+            harness.readPermissionSession = {
+                if (++reads == 1) original else settled.also { harness.sessionStore.setDetail(it) }
+            }
+            harness.viewModel.start()
+            testScheduler.runCurrent()
+            harness.resolvePermission("r", PermissionAction.DenyWithNote("check"))
+            testScheduler.runCurrent()
+            assertEquals(2, reads)
+            assertEquals(listOf("r" to null), harness.api.denyCalls.value)
+            assertTrue(harness.api.approveCalls.value.isEmpty())
+            val (sessionId, note) = harness.api.sendCalls.value.single()
+            assertEquals(IX_SESSION, sessionId)
+            assertEquals("check", note.text)
+            if (acknowledged == IX_SESSION) assertTrue(notices.isEmpty())
+            else assertTrue(assertIs<ChatNotice.SendFailed>(notices.single()).detail.orEmpty().contains("附言发送结果待核对"))
+            harness.viewModel.stop()
+        }
+    }
+
     @Test
     fun `claude approve bodies match the web PermissionFooter exactly`() = runTest {
         val requests = mapOf(
@@ -1900,13 +2037,13 @@ class ChatViewModelInteractionTest {
         val harness = InteractionHarness(this, detail(flavor = "claude", agentState = AgentState(requests = requests)))
         harness.viewModel.start()
 
-        harness.viewModel.resolvePermission("r-allow", PermissionAction.Allow)
+        harness.resolvePermission("r-allow", PermissionAction.Allow)
         harness.api.approveCalls.first { it.size == 1 }
-        harness.viewModel.resolvePermission("r-session", PermissionAction.AllowForSession)
+        harness.resolvePermission("r-session", PermissionAction.AllowForSession)
         harness.api.approveCalls.first { it.size == 2 }
-        harness.viewModel.resolvePermission("r-edits", PermissionAction.AllowAllEdits)
+        harness.resolvePermission("r-edits", PermissionAction.AllowAllEdits)
         harness.api.approveCalls.first { it.size == 3 }
-        harness.viewModel.resolvePermission("r-deny", PermissionAction.Deny)
+        harness.resolvePermission("r-deny", PermissionAction.Deny)
         harness.api.denyCalls.first { it.size == 1 }
 
         assertEquals(
@@ -1930,11 +2067,11 @@ class ChatViewModelInteractionTest {
         val harness = InteractionHarness(this, detail(flavor = "codex", agentState = AgentState(requests = requests)))
         harness.viewModel.start()
 
-        harness.viewModel.resolvePermission("r-yes", PermissionAction.Allow)
+        harness.resolvePermission("r-yes", PermissionAction.Allow)
         harness.api.approveCalls.first { it.size == 1 }
-        harness.viewModel.resolvePermission("r-yes-session", PermissionAction.AllowForSession)
+        harness.resolvePermission("r-yes-session", PermissionAction.AllowForSession)
         harness.api.approveCalls.first { it.size == 2 }
-        harness.viewModel.resolvePermission("r-abort", PermissionAction.Abort)
+        harness.resolvePermission("r-abort", PermissionAction.Abort)
         harness.api.denyCalls.first { it.size == 1 }
 
         assertEquals(
@@ -1945,6 +2082,32 @@ class ChatViewModelInteractionTest {
             approvedBodies(harness),
         )
         assertEquals(listOf("r-abort" to "abort"), harness.api.denyCalls.value)
+    }
+
+    @Test fun `only Codex needs an explicit rejection and abort always cancels the turn`() = runTest {
+        val actions = linkedMapOf(
+            "reject" to PermissionAction.Deny,
+            "reject-note" to PermissionAction.DenyWithNote("inspect first"),
+            "abort" to PermissionAction.Abort,
+            "abort-note" to PermissionAction.DenyWithNote("stop here", abort = true),
+        )
+        val state = AgentState(requests = actions.mapValues { bashRequest() })
+        for (flavor in listOf("codex", "agy", "dsh")) {
+            val harness = InteractionHarness(this, detail(flavor = flavor, agentState = state))
+            harness.viewModel.start()
+            for ((id, action) in actions) {
+                harness.resolvePermission(id, action)
+                testScheduler.runCurrent()
+            }
+            val rejection = if (flavor == "codex") "denied" else null
+            assertEquals(
+                listOf("reject" to rejection, "reject-note" to rejection, "abort" to "abort", "abort-note" to "abort"),
+                harness.api.denyCalls.value,
+            )
+            assertEquals(listOf("inspect first", "stop here"), harness.api.sendCalls.value.map { it.second.text })
+            assertTrue(harness.api.approveCalls.value.isEmpty())
+            harness.viewModel.stop()
+        }
     }
 
     @Test fun `a failed denial note reports uncertainty without reopening the completed decision`() = runTest {
@@ -1958,10 +2121,10 @@ class ChatViewModelInteractionTest {
                 vm.events.filterIsInstance<ChatEvent.Notice>().collect { notices += it.notice }
             }
             vm.start()
-            vm.resolvePermission("note", PermissionAction.DenyWithNote("  check again  ", abort))
+            harness.resolvePermission("note", PermissionAction.DenyWithNote("  check again  ", abort))
             testScheduler.runCurrent()
-            vm.resolvePermission("note", PermissionAction.Allow)
-            vm.resolvePermission("note", PermissionAction.DenyWithNote("duplicate", abort))
+            harness.resolvePermission("note", PermissionAction.Allow)
+            harness.resolvePermission("note", PermissionAction.DenyWithNote("duplicate", abort))
             testScheduler.runCurrent()
 
             val decision = if (abort) "已中止" else "已打回"
@@ -1983,7 +2146,7 @@ class ChatViewModelInteractionTest {
             harness.viewModel.events.filterIsInstance<ChatEvent.Notice>().collect { notices += it.notice }
         }
         harness.viewModel.start()
-        harness.viewModel.resolvePermission("note", PermissionAction.DenyWithNote("check"))
+        harness.resolvePermission("note", PermissionAction.DenyWithNote("check"))
         testScheduler.runCurrent()
         assertTrue(checkNotNull(harness.api.lastSendJob).isCancelled)
         assertTrue(notices.isEmpty())
@@ -1998,10 +2161,10 @@ class ChatViewModelInteractionTest {
         val harness = InteractionHarness(this, detail(agentState = state))
         harness.api.denyFailure = java.io.IOException("offline")
         harness.viewModel.start()
-        harness.viewModel.resolvePermission("note", PermissionAction.DenyWithNote("check"))
+        harness.resolvePermission("note", PermissionAction.DenyWithNote("check"))
         testScheduler.runCurrent()
         harness.api.denyFailure = null
-        harness.viewModel.resolvePermission("note", PermissionAction.DenyWithNote("  "))
+        harness.resolvePermission("note", PermissionAction.DenyWithNote("  "))
         testScheduler.runCurrent()
         assertEquals(2, harness.api.denyCalls.value.size)
         assertTrue(harness.api.sendCalls.value.isEmpty())
@@ -2017,12 +2180,12 @@ class ChatViewModelInteractionTest {
         val harness = InteractionHarness(this, detail(flavor = "claude", agentState = AgentState(requests = requests)))
         harness.viewModel.start()
 
-        harness.viewModel.resolvePermission(
+        harness.resolvePermission(
             "r-ask",
             PermissionAction.FlatAnswers(linkedMapOf("0" to listOf("Option A", "free text"))),
         )
         harness.api.approveCalls.first { it.size == 1 }
-        harness.viewModel.resolvePermission(
+        harness.resolvePermission(
             "r-input",
             PermissionAction.NestedAnswers(linkedMapOf("field1" to listOf("Yes", "user_note: extra note"))),
         )
@@ -2044,7 +2207,7 @@ class ChatViewModelInteractionTest {
         harness.api.approveFailure = ApiError(404, code = "Request not found")
         harness.viewModel.start()
 
-        harness.viewModel.resolvePermission("r-gone", PermissionAction.Allow)
+        harness.resolvePermission("r-gone", PermissionAction.Allow)
         harness.viewModel.uiState.first {
             it.permissionOverrides["r-gone"] == PermissionRowOverride.AlreadyHandled
         }
@@ -2056,7 +2219,7 @@ class ChatViewModelInteractionTest {
         val harness = InteractionHarness(this, detail(agentState = AgentState(requests = requests)))
         harness.viewModel.start()
 
-        harness.viewModel.resolvePermission("r-live", PermissionAction.Allow)
+        harness.resolvePermission("r-live", PermissionAction.Allow)
         harness.viewModel.uiState.first {
             it.permissionOverrides["r-live"] == PermissionRowOverride.Resolving
         }

@@ -16,6 +16,7 @@ import app.hapi.companion.feature.share.SharedFileStatus
 import app.hapi.companion.ui.markdown.MarkdownRenderCache
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
+import app.hapi.data.api.permissionDenialDecision
 import app.hapi.data.sse.SseEngine
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.data.sse.SyncEventRouter
@@ -32,7 +33,6 @@ import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.AggregatedAssistantMeta
-import app.hapi.protocol.chat.ChatBlock
 import app.hapi.protocol.chat.NormalizedMessage
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupBlock
@@ -807,19 +807,26 @@ class ChatViewModel(
 
     // ---------------------------------------------------------- permissions --
 
-    fun resolvePermission(requestId: String, action: PermissionAction) {
+    internal fun resolvePermission(requestId: String, action: PermissionAction, review: ChatPermissionReview) {
         permissionOverrides.update { current ->
             if (requestId in current) return
             current + (requestId to PermissionRowOverride.Resolving)
         }
         scope.launch {
+            if (!verifyPermissionTarget(review, requestId)) {
+                permissionOverrides.update { it - requestId }
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed("未能核对当前连接、目录和请求，尚未提交。请重新核对。")))
+                return@launch
+            }
             try {
                 when (action) {
-                    PermissionAction.Deny -> api.denyPermission(sessionId, requestId)
                     PermissionAction.Abort -> api.denyPermission(sessionId, requestId, decision = "abort")
-                    is PermissionAction.DenyWithNote ->
-                        api.denyPermission(sessionId, requestId, decision = if (action.abort) "abort" else null)
-                    else -> api.approvePermission(sessionId, requestId, approveBody(requestId, action))
+                    PermissionAction.Deny, is PermissionAction.DenyWithNote -> {
+                        val decision = if (action is PermissionAction.DenyWithNote && action.abort) "abort"
+                            else permissionDenialDecision(review.displayed.metadata?.flavor)
+                        api.denyPermission(sessionId, requestId, decision)
+                    }
+                    else -> api.approvePermission(sessionId, requestId, approveBody(review.displayed, requestId, action))
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -838,29 +845,42 @@ class ChatViewModel(
                 }
                 return@launch
             }
-            if (action is PermissionAction.DenyWithNote) sendDenialNote(action)
+            if (action is PermissionAction.DenyWithNote) sendDenialNote(action, review)
         }
     }
 
-    private suspend fun sendDenialNote(action: PermissionAction.DenyWithNote) {
+    private suspend fun verifyPermissionTarget(review: ChatPermissionReview, requestId: String?): Boolean = try {
+        review.verify(sessionId, requestId) { sessionStore.currentDetail(sessionId) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private suspend fun sendDenialNote(action: PermissionAction.DenyWithNote, review: ChatPermissionReview) {
         val note = action.note.trim()
         if (note.isEmpty()) return
+        val decision = if (action.abort) "已中止" else "已打回"
+        if (!verifyPermissionTarget(review, requestId = null)) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.SendFailed("$decision，无法确认原执行目标，附言未发送。")))
+            return
+        }
         val confirmed = try {
-            api.sendMessage(sessionId, SendMessageRequest(text = note)).ok
+            val sent = api.sendMessage(sessionId, SendMessageRequest(text = note, localId = UUID.randomUUID().toString()))
+            sent.ok && (sent.sessionId == null || sent.sessionId == sessionId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             false
         }
         if (!confirmed) {
-            val decision = if (action.abort) "已中止" else "已打回"
             _events.tryEmit(ChatEvent.Notice(ChatNotice.SendFailed("$decision，附言发送结果待核对")))
         }
     }
 
-    private fun approveBody(requestId: String, action: PermissionAction): ApprovePermissionRequest {
-        val flavor = capabilityController.currentFlavor()
-        val request = capabilityController.currentDetail()?.agentState?.requests?.get(requestId)
+    private fun approveBody(displayed: Session, requestId: String, action: PermissionAction): ApprovePermissionRequest {
+        val flavor = displayed.metadata?.flavor
+        val request = displayed.agentState?.requests?.get(requestId)
         val toolName = request?.tool
         val codexUx = isCodexPermissionUx(flavor, toolName)
         return when (action) {
@@ -1096,9 +1116,9 @@ class ChatViewModel(
         val agentState = inputs.detail?.agentState
         val reduced = reduceChatBlocks(normalized, agentState)
         val visibleBlocks = buildVisibleChatBlocks(
-            filterEmptyReasoning(reduced.blocks),
+            prepareChatBlocks(reduced.blocks, agentState?.requests),
             ToolGroupingOptions(hasMoreMessages = window.hasMore, previousGroups = previousGroups),
-        )
+        ).distinctBy { it.stableId }
         previousGroups = visibleBlocks.filterIsInstance<ToolGroupBlock>()
         inspection.update(visibleBlocks, window.epoch)
         val sources = visibleBlocks.mapNotNull { block ->
@@ -1147,15 +1167,9 @@ class ChatViewModel(
             readThroughRevision = window.readThroughRevision,
             renderedReadState = SessionReadState.merge(inputs.detail?.readState, inputs.summary?.readState),
             contextUsage = contextUsage,
+            approvalSession = inputs.detail?.takeUnless { agentState?.requests.isNullOrEmpty() },
         )
     }
-
-    private fun filterEmptyReasoning(blocks: List<ChatBlock>): List<ChatBlock> =
-        blocks.filterNot { it is AgentReasoningBlock && it.text.isBlank() }.onEach { block ->
-            if (block is ToolCallBlock && block.children.isNotEmpty()) {
-                block.children = filterEmptyReasoning(block.children)
-            }
-        }
 
     private fun prunePermissionOverrides(
         agentState: AgentState?,
