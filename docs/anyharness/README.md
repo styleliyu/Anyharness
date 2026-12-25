@@ -4,7 +4,7 @@
 
 ## v0.18.0 任务工作台
 
-[执行与验收](versions/v0.18.0/EXECUTION.md) · [需求](versions/v0.18.0/PRD.md) · [设计](versions/v0.18.0/DESIGN.md) · [移动端功能对照](MOBILE.md)
+[界面实拍](versions/v0.18.0/SCREENSHOTS.md) · [执行与验收](versions/v0.18.0/EXECUTION.md) · [需求](versions/v0.18.0/PRD.md) · [设计](versions/v0.18.0/DESIGN.md) · [移动端功能对照](MOBILE.md)
 
 ## v0.17.0 双端工作台
 

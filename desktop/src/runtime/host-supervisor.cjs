@@ -23,6 +23,7 @@ function sameRoots(actual, expected) {
 class HostSupervisor {
     constructor({
         spawnChild,
+        stopChild = stopProcessGracefully,
         api,
         waitFor,
         checkHealth,
@@ -31,6 +32,7 @@ class HostSupervisor {
         maxAutoRestarts = MAX_AUTO_RESTARTS
     }) {
         this.spawnChild = spawnChild;
+        this.stopChild = stopChild;
         this.api = api;
         this.waitFor = waitFor;
         this.checkHealth = checkHealth;
@@ -131,7 +133,7 @@ class HostSupervisor {
         const proc = this.process;
         this.process = null;
         this.machineId = null;
-        await stopProcessGracefully(proc, 5000);
+        await this.stopChild(proc, 5000);
     }
 }
 

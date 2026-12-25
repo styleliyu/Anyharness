@@ -179,6 +179,10 @@ describe('persistent desktop configuration', () => {
 
         const supervisor = new HostSupervisor({
             spawnChild: (args) => { spawned.push(args); return proc; },
+            stopChild: async (child) => {
+                expect(child).toBe(proc);
+                child.kill();
+            },
             waitFor: async (probe) => probe(),
             checkHealth: async () => true,
             authenticateManager: async () => 'jwt',
@@ -198,6 +202,7 @@ describe('persistent desktop configuration', () => {
         expect(started.machine.id).toBe('m-1');
         expect(supervisor.pid).toBe(9191);
         await supervisor.stop();
+        expect(proc.exitCode).toBe(0);
         expect(supervisor.isAlive()).toBe(false);
     });
 

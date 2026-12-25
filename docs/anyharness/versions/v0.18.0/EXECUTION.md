@@ -82,4 +82,19 @@
 
 ### Handoff Snapshot
 
-待执行。
+0.18.0（Android 19）已完成本地交付。桌面程序为 `D:\Tools\AnyHarnessDesktop\AnyHarness.exe`，桌面快捷方式目标已核对。该次交付的安装包与 APK 保留在 `D:\Tools\AnyHarnessDesktop-Delivery\v0.18.0\`。构建输出 `android/app/build/outputs/apk/debug/app-debug.apk` 和 `D:\Tools\AnyHarnessDesktop\resources\updates\android.apk` 会随下次交付更新。
+
+| 命令或检查 | 退出码与结果 |
+| --- | --- |
+| `bun run deliver --dry-run` | 0，目标为本机已安装目录 |
+| `bun run deliver` | 1 → 0。首次 16/17，HostSupervisor 单测把模拟 PID 交给系统停止程序，超时 5 秒。改为注入模拟停止函数并断言子进程退出。单跑 `bun run desktop:test` 63 项全过，完整重跑 17/17。icacls 设置标签被拒，脚本复查目录和两个程序的有效完整性均为 Medium 后切换成功 |
+| `bun run verify:anyharness` | 0，hub-auth-and-security、hub-sse-and-sessions、desktop-workbench-ui、android-protocol-conformance、cleanup 均 PASS |
+| 安装版 `AnyHarness.exe --hidden-test` 和 `hapi.exe hub --no-relay` | 隔离目录中桌面启动退出 0，回环检查页面、清单与 APK 下载均为 200。外部校验脚本初次因 ArrayBuffer 类型退出 1，改用 Uint8Array 后退出 0。下载、归档、OTA 和构建四份一致，20,428,284 字节，SHA-256 为 `fcdb7ab28fba116cfaa67f38c18312d61696d16e9c494ee280e3b76790f9c43b` |
+| `adb -s emulator-5586 install -r`、`dumpsys package` | 0，0.18.0 / 19。保留配对，在 API 35 检查[双端实拍](SCREENSHOTS.md)中的操作入口 |
+| `bun run verify --fast`、Python 本地文档链接检查、`git -c core.whitespace=cr-at-eol diff --cached --check` | 0，10/10、文档链接通过、按仓库已有 CRLF 格式检查差异 |
+
+补测了两个回环 Hub 的切换。新版代码在版本号对齐前的模拟器上，从聊天点同目录新建，选 Codex 后连续点两次创建并发送。模拟执行端接管预分配窗口，只收到一次新建，两次读取新窗口都只有一条首发消息。
+
+限制为 Windows 本地未签名安装包和 Android 调试包。未验证实体手机、跨网 HTTPS、真实模型、真实 Git 文件读取及审批执行。未发布到远端。未签收，暂不打标签或转只读。
+
+下一步检查工作目录变化时的审批失效，并使聊天和新任务都可选用目录与全局常用指令。
