@@ -98,7 +98,6 @@ class TaskWatchService : Service() {
      * always satisfies Android 12+/15 foreground service contract immediately inside `onStartCommand`.
      */
     private fun minimalBootstrapNotification(): Notification {
-        ensureNotificationChannel()
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_hapi)
             .setContentTitle("AnyHarness")
@@ -157,7 +156,7 @@ class TaskWatchService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val startedAsForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
         // Only promote immediately when started via startForegroundService(); never promote ACTION_STOP or release intents.
-        if (startedAsForeground) {
+        if (startedAsForeground && !isForegroundStarted) {
             if (!promoteToForegroundImmediate()) {
                 stopSafely(startId)
                 return START_NOT_STICKY
@@ -199,12 +198,11 @@ class TaskWatchService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_KEEP_ALIVE -> {
-                if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
-                    stopSafely(startId)
+                keepAliveRequested = graph.automaticKeepAlive.acceptStart(notificationsEnabled(this))
+                if (!keepAliveRequested) {
+                    if (overlayTargetFlow.value == null) stopSafely(startId)
                     return START_NOT_STICKY
                 }
-                keepAliveRequested = true
-                ensureForeground(overlayTargetFlow.value, current)
                 ensureMonitorLoop()
                 return START_NOT_STICKY
             }
@@ -325,7 +323,7 @@ class TaskWatchService : Service() {
         ) { sessions, conn, decision ->
             Triple(sessions, conn, decision)
         }.collect { (sessions, conn, decision) ->
-            if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            if (!notificationsEnabled(this)) {
                 stopSafely()
                 return@collect
             }
@@ -669,6 +667,7 @@ class TaskWatchService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        graph.automaticKeepAlive.serviceStopped()
         activeHubForKeepAlive?.setBackgroundKeepAlive(false)
         activeHubForKeepAlive = null
         monitorJob?.cancel()
@@ -702,14 +701,17 @@ class TaskWatchService : Service() {
         private const val CHANNEL = "task_watch"
         private const val ID = 0x5741
 
-        fun ensureKeepAlive(context: Context, hubUrl: String): Boolean {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        private fun notificationsEnabled(context: Context): Boolean = runCatching {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }.getOrDefault(false)
+
+        fun ensureKeepAlive(context: Context): Boolean {
+            if (!notificationsEnabled(context)) return false
             return runCatching {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, TaskWatchService::class.java)
                         .setAction(ACTION_KEEP_ALIVE)
-                        .putExtra(EXTRA_HUB, hubUrl)
                         .putExtra(EXTRA_FOREGROUND_START, true),
                 )
             }.isSuccess

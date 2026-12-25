@@ -33,7 +33,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,25 +41,47 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.di.HubGraph
-import app.hapi.companion.feature.sessions.SessionListViewModel
 import app.hapi.companion.feature.settings.UnifiedSettingsTab
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
 import app.hapi.data.auth.JwtPeek
 import app.hapi.data.store.LastSeenStore
+import app.hapi.data.store.MachineListStore
+import app.hapi.data.store.SessionListStore
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class HomeTab { Workbench, Directories, Activity, Settings }
 
+/** SSE resume can skip the REST snapshot. Refresh silently even during predictive back. */
+@Composable
+internal fun HomeEntryRefresh(sessionStore: SessionListStore, machineStore: MachineListStore) {
+    LaunchedEffect(sessionStore, machineStore) {
+        withContext(Dispatchers.Default) {
+            try {
+                sessionStore.refresh()
+                ensureActive()
+                machineStore.refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Each store keeps its latest rows, including sessions refreshed before a machine failure.
+            }
+        }
+    }
+}
+
 @Composable
 fun HomeScreen(
-    viewModel: SessionListViewModel,
     activeHubUrl: String,
     pairedHubs: List<String>,
     onSwitchHub: (String) -> Unit,
@@ -95,11 +116,8 @@ fun HomeScreen(
     val sessions = hubGraph?.sessionStore?.sessions?.collectAsState()?.value.orEmpty()
     val machines = hubGraph?.machineStore?.machines?.collectAsState()?.value.orEmpty()
 
-    if (unifiedMode) {
-        DisposableEffect(viewModel) {
-            viewModel.start()
-            onDispose { viewModel.stop() }
-        }
+    if (hubGraph != null) {
+        HomeEntryRefresh(hubGraph.sessionStore, hubGraph.machineStore)
     }
 
     LaunchedEffect(hubGraph?.hubUrl) {

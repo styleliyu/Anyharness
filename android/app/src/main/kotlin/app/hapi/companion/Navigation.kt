@@ -24,9 +24,12 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.view.OneShotPreDrawListener
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -77,7 +80,6 @@ import app.hapi.companion.feature.settings.UsageScreen
 import app.hapi.companion.feature.settings.UsageViewModel
 import app.hapi.data.auth.AuthTerminalReason
 import app.hapi.protocol.wire.HarnessTask
-import app.hapi.data.sse.SseSubscriptionKey
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -182,6 +184,22 @@ fun HapiNavigation() {
     val activeHubGraph by rememberUpdatedState(observedGraph?.takeIf {
         it.hubUrl == registryState.activeHubUrl && it.pairingRevision == registryState.pairingRevision
     })
+    // A loading frame may be drawn before the paired workspace is ready.
+    activeHubGraph?.let { hub ->
+        val view = LocalView.current
+        LifecycleStartEffect(hub, view) {
+            val owner = Any()
+            val keepAlive = graph.automaticKeepAlive
+            keepAlive.windowStarted(owner)
+            val listener = OneShotPreDrawListener.add(view) {
+                view.post { keepAlive.windowDrawn(owner) }
+            }
+            onStopOrDispose {
+                listener.removeListener()
+                keepAlive.windowStopped(owner)
+            }
+        }
+    }
     val shares by graph.shareInbox.batches.collectAsState()
     val pendingShare = shares.firstOrNull()
     val shareIntakeFailed by graph.shareIntakeFailed.collectAsState()
@@ -361,13 +379,8 @@ fun HapiNavigation() {
                 WorkspaceLoading()
                 return@composable
             }
-            val holder = viewModel<SessionListViewModelHolder>(
-                key = "sessions",
-                factory = viewModelFactory { SessionListViewModelHolder() },
-            )
             HomeScreen(
                 hubGraph = hubGraph,
-                viewModel = holder.forHub(hubGraph),
                 activeHubUrl = activeHubUrl,
                 pairedHubs = registryState.hubs,
                 onSwitchHub = { hub -> navigationScope.launch { switchHub(hub) } },
@@ -754,41 +767,7 @@ private class ShareViewModelHolder : ViewModel() {
 
 // ------------------------------------------------------ ViewModel holders --
 
-/**
- * Androidx-lifecycle shell around the plain [SessionListViewModel]: survives
- * config changes with the nav entry. Retain only the current graph: returning
- * to the same URL creates a new HubGraph and must not revive a closed store
- * or its old filter. The global SSE pipe still belongs to HubGraph.
- */
-private class SessionListViewModelHolder : ViewModel() {
-    private var graph: HubGraph? = null
-    private var scope: CoroutineScope? = null
-    private var model: SessionListViewModel? = null
-
-    fun forHub(hubGraph: HubGraph): SessionListViewModel {
-        model?.takeIf { graph === hubGraph }?.let { return it }
-        model?.stop()
-        scope?.cancel()
-        val nextScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        graph = hubGraph
-        scope = nextScope
-        return SessionListViewModel(
-            sessionStore = hubGraph.sessionStore,
-            machineStore = hubGraph.machineStore,
-            lastSeenStore = hubGraph.lastSeenStore,
-            scope = nextScope,
-            hubKey = hubGraph.hubUrl,
-            connectionState = hubGraph.sseEngine.connectionState(SseSubscriptionKey.Global),
-        ).also { model = it }
-    }
-
-    override fun onCleared() {
-        model?.stop()
-        scope?.cancel()
-    }
-}
-
-/** Same shell for the per-session [ChatViewModel]. */
+/** Retain the per-session [ChatViewModel] across configuration changes. */
 private class ChatViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,

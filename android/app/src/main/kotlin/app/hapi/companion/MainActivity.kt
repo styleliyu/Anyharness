@@ -52,9 +52,8 @@ class MainActivity : ComponentActivity() {
     private var openSessionJob: Job? = null
 
     private val notificationPermissionRequest =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            // Denial is respected silently: pushes still arrive and update in-app
-            // state via SSE; only the OS notification surface stays quiet.
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) appGraph.automaticKeepAlive.reconcile()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
