@@ -2,24 +2,27 @@
 
 在 Windows 上运行 Antigravity、Codex 和 DeepSeek Harness，在 Android 上查看进度、回复消息和处理审批。项目文件、开发工具和执行进程留在电脑上。
 
-**v0.18.0** · Android 版本码 19 · [界面实拍](docs/anyharness/versions/v0.18.0/SCREENSHOTS.md) · [本地交付与验收](docs/anyharness/versions/v0.18.0/EXECUTION.md) · [全部文档](docs/anyharness/README.md)
+**v0.19.0** · Android 版本码 20 · [界面实拍](docs/anyharness/versions/v0.19.0/SCREENSHOTS.md) · [本地交付与验收](docs/anyharness/versions/v0.19.0/EXECUTION.md) · [全部文档](docs/anyharness/README.md)
 
 | Android 工作台 | Windows 任务视图 |
 | --- | --- |
-| <img src="docs/anyharness/versions/v0.18.0/screenshots/workbench-dark.png" width="210" alt="工作台上的待处理请求、进度与历史窗口"> | <img src="docs/anyharness/versions/v0.18.0/screenshots/tasks-dark.png" width="640" alt="按状态查看各项目的任务，点项目名定位目录"> |
+| <img src="docs/anyharness/versions/v0.19.0/screenshots/workbench.png" width="210" alt="手机工作台上的筛选、审批请求、运行进度与历史窗口"> | <img src="docs/anyharness/versions/v0.19.0/screenshots/tasks-dark.png" width="640" alt="在 Windows 按状态查看各项目的任务，点项目名定位目录"> |
 
 ## 第一次连接
 
 1. 在 Windows 打开 AnyHarness，进入「连接与设备」并启动服务。
 2. 在「Agent 环境」确认本机工具可用，在「工作目录」选择允许手机访问的项目。
 3. 安装同版本的 Android APK。手机与电脑连接同一网络后，用应用扫描电脑上的配对二维码，或选择「手动输入」。请勿公开配对码或二维码。
-4. 打开手机「工作台」，点顶部电脑名称可切换已配对的主机。点「待处理」查看请求，再核对目录、命令和参数。
+4. 打开手机「工作台」，点顶部电脑名称切换已配对的主机。点「核对」展开实际目录、命令和参数。聊天里的短命令与审批操作同排，点「查看完整输入」核对长命令和附加参数。
 
 ## 接着做或另开任务
 
-- **继续旧任务**。在「历史」搜索窗口标题、Agent 或路径。进入聊天后点标题切换窗口，也可以直接打开文件、改动和任务结果。
-- **发起新任务**。点底栏「新任务」或聊天标题下的「同目录新建」。选择目录与工具，可插入常用指令。留空只创建窗口，填入指令后点「创建并发送」。
-- **稍后跟进**。在「动态」把需要回看的窗口标未读。搜索后批量标已读只影响当前结果。回到电脑，在「工作目录 → 任务」查看进度，点项目名定位到目录。
+- 在「历史」搜索窗口标题、Agent 或路径。进入聊天后点标题切换窗口，或打开文件、改动和任务结果。
+- 点底栏「新任务」或在聊天窗口列表选「同目录新建」。选好目录和工具后，可以留空创建窗口，也可以填写指令后点「创建并发送」。
+- 从新任务或聊天「＋」打开「常用指令」。选择当前目录或全局短语，预览后插入草稿。检查内容后再发送。
+- 用「动态 → 未读」跟进还没看过的窗口。用「动态 → 本机记录」回看这台手机观测到的运行和审批变化，点记录回到对应窗口。回到电脑后，在「工作目录 → 任务」跨项目查看进度。
+
+更多操作见[手机使用指南](docs/anyharness/MOBILE.md)。
 
 电脑已配置配套 APK 时，可在可信的局域网或 HTTPS 服务地址后加上 `/anyharness/update` 下载。源码仓库不包含安装包和个人配置。
 

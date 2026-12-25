@@ -75,4 +75,47 @@
 
 ### Handoff Snapshot
 
-待执行。
+#### 聊天与工作台
+
+- 聊天审批已改为行内显示。短命令和操作同排，长输入可展开看命令、目录和其他参数。预览和详情优先使用该请求实际提交的参数。离线可读，操作前复核原连接、主机、会话、工作树、工作目录和请求，拒绝后发附言会再查一次。Codex 的「拒绝」「打回」只拒绝该请求，「中止」结束本轮。提问草稿在聊天、详情和灵动岛共用，切换电脑前会等待草稿写入本机。
+- [界面对照](SCREENSHOTS.md)使用 Android 15 API 35 模拟器与隔离测试数据。900 × 1950、365 dpi、字号 1.0，聊天同一短命令从 436 px 经 239 px 缩至 110 px，操作点击区各 110 × 110 px。核对 320 dp 宽、字号 1.5、浅色、深色、长参数、附言取消、选项跨页面及覆盖安装恢复。工作台同类待处理条目由 341 px 缩至 110 px，首屏完整窗口 3 个增至 6 个。
+- `cd android` 后执行 `./gradlew.bat --no-daemon :app:testDebugUnitTest :app:assembleDebug :core:protocol:test :core:data:testDebugUnitTest --max-workers=2 --continue :app:assembleDebugAndroidTest --console=plain` 退出 0。应用 723、协议 412、数据 234，共 1,369 项，无失败或跳过。首次布局编译使用了错误作用域的 `maxWidth`，修正后重跑。曾出现既有 `GeneratedMediaTest.kt` 的可空文件告警。
+- 在 API 35 上运行下方 7 组界面测试，最终退出 0，42/42 通过，用时 504 秒。早期运行遇到异步内容尚未显示、跨线程读取布局和锚点落入列表内边距。测试改为等待标题渲染，在界面线程读取边界，并按实际内边距核对阅读位置。`:app:assembleDebugAndroidTest` 重建测试包退出 0。已卸载本次安装的测试包，保留应用。
+- `bun run verify --fast` 退出 0，10/10。运行验收首次因等待 Windows 进程退出超时返回 1。改为按进程创建时间识别本次启动的 Electron 及子进程，等待输出流和子进程关闭。`bun test scripts/verify-anyharness.test.ts` 退出 0，5 项测试、17 个断言。对脚本及测试执行 `tsc --noEmit --strict --noImplicitReturns` 退出 0。
+- `bun run verify:anyharness` 重跑退出 0。通过 Hub 授权与命名空间隔离、REST、SSE、CLI 创建及重放、Electron 工作台、Android 协议与数据测试及清理。Hub 和桌面均使用临时配置。
+- 在隔离的真实 Hub 上用模拟执行端核对请求。打开完整输入并返回，聊天布局与原画面一致。点一次「允许」只收到一次调用，完成后操作消失。测试电脑断开时可读详情、未发请求，重新连接后由用户再点一次。提问从聊天进入详情修改选项，返回和覆盖安装均保留新选择，未自动提交。
+
+<details>
+<summary>复跑聊天审批与小窗测试</summary>
+
+在仓库根目录运行 PowerShell。只连接一台专用模拟器，使用上一步生成的应用包和测试包。
+
+```powershell
+adb -e install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -e install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+$feature = 'app.hapi.companion.feature'
+$classes = @(
+    "$feature.chat.PlanProposalTest", "$feature.chat.ChatTranscriptTest",
+    "$feature.chat.CompactPermissionTest", "$feature.chat.QuestionDetailsTest",
+    "$feature.chat.CodexPlanActionsTest", "$feature.chat.RequestUserInputUrlTest",
+    "$feature.taskwatch.CapsuleRequestPanelTest"
+)
+adb -e shell am instrument -w -e class ($classes -join ',') run.hapi.companion.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+</details>
+
+#### 安装与升级
+
+- `bun run deliver` 退出 0，构建前 17/17 检查通过。桌面已安装到 `D:/Tools/AnyHarnessDesktop/AnyHarness.exe`，快捷方式、工作目录、内部版本清单和临时目录清理均已核对。写入显式完整性标签时系统拒绝访问，交付脚本核对了候选目录、桌面程序和后端程序的有效完整性级别均为 Medium。程序文件属性显示 Electron 45.2.3，应用版本以 `resources/runtime/versions.json` 为准。
+- 用隔离的安装版 `AnyHarness.exe --hidden-test` 实测 4 个导航入口和 4 个模拟窗口的分组、筛选及进度。首次观察页面时超时，同一命令重跑退出 0。用安装版 `hapi.exe` 在回环地址验证更新页、清单、HEAD、下载与指纹，HTTP 直连及本机测试证书的 HTTPS 反向代理共 5/5，退出 0。
+- 保留 `D:/Tools/AnyHarnessDesktop-Delivery/v0.18.0/` 两个文件，指纹与交付前相同。`aapt dump badging` 与 `apksigner verify --print-certs` 退出 0，0.18.0（19）与 0.19.0（20）调试签名一致。用第二台临时模拟器安装 0.18.0，连接安装版 Hub，通过「设置」下载更新并由系统安装器确认。重新打开保留原连接，显示「已确认安装更新」，复查显示无需更新。两台模拟器的 `base.apk` 均与电脑提供的文件指纹一致。临时模拟器和隔离 Hub 已关闭，临时 AVD 已移除。
+- Android 调试包 `android/app/build/outputs/apk/debug/app-debug.apk`、已安装的局域网和 HTTPS 更新副本 `D:/Tools/AnyHarnessDesktop/resources/updates/android.apk`、归档 `D:/Tools/AnyHarnessDesktop-Delivery/v0.19.0/app-debug.apk` 用 `fc.exe /B` 两次比较均退出 0。大小 21,965,004 字节，SHA-256 为 `dcc0481dbc3e9072a8e52afa432c678b4a29045ee70e0d1a084b53a49d50e5d6`。
+- Windows 本地安装包 `D:/Tools/AnyHarnessDesktop-Delivery/v0.19.0/AnyHarness-Setup-0.19.0.exe` 未签名，SHA-256 为 `d3bd085a54be91d3c9e0b27c2176645ad79643c7e74998064afbda65450e89cb`。
+- 复核 `git status`、提交范围与 `git -c core.whitespace=cr-at-eol diff --check`，仅保留原有的嵌套工作树 `bonito/` 在提交范围之外。检查 11 份 Markdown 的 145 处本地链接、锚点及图片，退出 0。
+
+#### 验收范围
+
+- 隔离的 Hub 与 CLI 通道验证了请求送达和状态同步，测试工具由模拟执行端接收。设备使用模拟器。没有覆盖实体手机、真实输入法、生产网络、锁屏通知、系统悬浮窗权限以及 Antigravity、Codex、DeepSeek Harness 的真实任务执行。快速注入文本有两次在进入草稿前丢字符，逐字输入复核通过。模拟器覆盖安装后的首帧约 41–46 秒，此观察仅适用于该测试环境。
+- 正常切换会等待问题草稿落盘。切换时若本机写入与重试都失败，最新编辑可能未保存。本机动态不回填离线事件，极短变化可能合并。发送附言和审批分两次完成，回执不一致时需到原窗口核对。
+- 自动审批以策略限制为由拒绝递归删除临时 Electron 副本，约 397 MB 留在 `D:/Tools/AnyHarnessAcceptance/v019-my2vwmto/desktop-capture-copy`，未进入项目与安装包。交付仅限本地。等待签收后再归档版本文档和打标签。

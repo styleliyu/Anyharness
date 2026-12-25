@@ -2,13 +2,13 @@
 
 [首次连接与构建](../../README.md) · [产品职责](PRODUCT.md) · [版本管理与范围](ROADMAP.md) · [设计参考](design/)
 
-## v0.19.0 手机指令与活动记录
+## v0.19.0 行内审批、常用指令与本机记录
 
-[执行与验收](versions/v0.19.0/EXECUTION.md) · [需求](versions/v0.19.0/PRD.md) · [设计](versions/v0.19.0/DESIGN.md)
+[手机使用指南](MOBILE.md) · [界面实拍](versions/v0.19.0/SCREENSHOTS.md) · [执行与验收](versions/v0.19.0/EXECUTION.md) · [需求](versions/v0.19.0/PRD.md) · [设计](versions/v0.19.0/DESIGN.md)
 
 ## v0.18.0 任务工作台
 
-[界面实拍](versions/v0.18.0/SCREENSHOTS.md) · [执行与验收](versions/v0.18.0/EXECUTION.md) · [需求](versions/v0.18.0/PRD.md) · [设计](versions/v0.18.0/DESIGN.md) · [移动端功能对照](MOBILE.md)
+[界面实拍](versions/v0.18.0/SCREENSHOTS.md) · [执行与验收](versions/v0.18.0/EXECUTION.md) · [需求](versions/v0.18.0/PRD.md) · [设计](versions/v0.18.0/DESIGN.md)
 
 ## v0.17.0 双端工作台
 
