@@ -73,6 +73,7 @@ internal fun WorkbenchTab(
     hub: HubGraph,
     searchQuery: String,
     onOpenSession: (String) -> Unit,
+    onNewInDirectory: (SessionSummary) -> Unit,
     onWatchSession: (String) -> Unit,
     onShowSnackbar: (message: String, actionLabel: String?, onAction: (() -> Unit)?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
@@ -426,6 +427,7 @@ internal fun WorkbenchTab(
                         val isArch = WorkbenchSearchMerger.isArchived(row)
                         SessionWindowRow(
                             session = row,
+                            onNewInDirectory = { onNewInDirectory(row) },
                             unread = LastSeenStore.isUnread(row, readState),
                             offline = offline,
                             showDirectory = true,
@@ -546,6 +548,7 @@ internal fun WorkbenchTab(
                     items(activeSessions, key = { "active-${it.id}" }) { row ->
                         SessionWindowRow(
                             session = row,
+                            onNewInDirectory = { onNewInDirectory(row) },
                             unread = LastSeenStore.isUnread(row, readState),
                             offline = offline,
                             showDirectory = true,
@@ -618,6 +621,7 @@ internal fun WorkbenchTab(
                     items(displayed, key = { "recent-${it.id}" }) { row ->
                         SessionWindowRow(
                             session = row,
+                            onNewInDirectory = { onNewInDirectory(row) },
                             unread = LastSeenStore.isUnread(row, readState),
                             offline = offline,
                             showDirectory = true,

@@ -318,6 +318,7 @@ internal fun SessionWindowRow(
     onOpen: () -> Unit,
     onWatch: () -> Unit,
     onTogglePin: () -> Unit,
+    onNewInDirectory: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onArchive: (() -> Unit)? = null,
     onUnarchive: (() -> Unit)? = null,
@@ -431,6 +432,13 @@ internal fun SessionWindowRow(
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     if (onUnarchive == null) {
+                        if (onNewInDirectory != null && !session.metadata?.machineId.isNullOrBlank() &&
+                            !session.metadata?.path.isNullOrBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("在同一目录新建任务") },
+                                onClick = { menuOpen = false; onNewInDirectory() },
+                            )
+                        }
                         DropdownMenuItem(text = { Text("在灵动岛中关注") }, onClick = { menuOpen = false; onWatch() })
                         DropdownMenuItem(
                             text = { Text(if (session.pinned == true) "取消置顶" else "置顶") },

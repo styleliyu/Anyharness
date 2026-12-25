@@ -85,8 +85,8 @@ fun HomeScreen(
     var selectedDirectoryKey by rememberSaveable(activeHubUrl) { mutableStateOf<String?>(null) }
     var homeSearchQuery by rememberSaveable(activeHubUrl) { mutableStateOf("") }
     var watchSessionId by remember { mutableStateOf<String?>(null) }
-    var newWindowRequest by remember { mutableStateOf<DirectoryCandidate?>(null) }
-    var showQuickNewWindow by remember { mutableStateOf(false) }
+    var newWindowRequest by remember(activeHubUrl) { mutableStateOf<DirectoryCandidate?>(null) }
+    var showQuickNewWindow by remember(activeHubUrl) { mutableStateOf(false) }
     var deviceId by remember(activeHubUrl) { mutableStateOf<String?>(null) }
 
     val unifiedMode = hubGraph != null
@@ -258,7 +258,7 @@ fun HomeScreen(
                                 modifier = Modifier.padding(end = 12.dp),
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null)
-                                Text("新窗口")
+                                Text("新任务")
                             }
                         }
                     }
@@ -319,6 +319,16 @@ fun HomeScreen(
                             hub = hubGraph,
                             searchQuery = homeSearchQuery,
                             onOpenSession = onOpenSession,
+                            onNewInDirectory = { row ->
+                                val machineId = row.metadata?.machineId
+                                val path = row.metadata?.path
+                                if (!machineId.isNullOrBlank() && !path.isNullOrBlank()) {
+                                    newWindowRequest = DirectoryCandidate(
+                                        machineId, path, displayNameForPath(path), hostLabel, preferredAgent = row.metadata?.flavor,
+                                    )
+                                    showQuickNewWindow = true
+                                }
+                            },
                             onWatchSession = { id -> watchSessionId = id },
                             onShowSnackbar = ::showUndoSnackbar,
                             modifier = Modifier.fillMaxSize(),
@@ -364,10 +374,8 @@ fun HomeScreen(
     if (unifiedMode && hubGraph != null && showQuickNewWindow) {
         QuickNewWindowSheet(
             hub = hubGraph,
-            initialMachineId = newWindowRequest?.machineId,
-            initialDirectory = newWindowRequest?.path,
-            initialDisplayName = newWindowRequest?.displayName,
-            initialAgent = selectedFlavors.singleOrNull(),
+            initial = newWindowRequest,
+            initialAgent = newWindowRequest?.preferredAgent ?: selectedFlavors.singleOrNull(),
             onDismiss = { showQuickNewWindow = false; newWindowRequest = null },
             onCreated = onOpenSession,
             onOpenAdvancedForm = onNewSession,

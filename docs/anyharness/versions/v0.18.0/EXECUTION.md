@@ -34,7 +34,11 @@
 
 ### Handoff Snapshot
 
-待执行。
+按主机、机器 ID、目录和 Agent 隔离快捷草稿。新增同目录独立任务、空项目和自定义 Agent 入口。已建窗口的首条消息失败后保留原 ID，进入核对状态。只对明确的两种 409 启动拒绝重试。
+
+- `./gradlew.bat --no-configuration-cache :app:testDebugUnitTest --tests "*QuickLaunchTest" :app:assembleDebug` 首次退出 1，缺少新选择逻辑。补齐实现并修正面板高度后退出 0，5 项通过。
+- API 35 模拟器 `adb install -r`、`am force-stop`、`am start` 均退出 0。插入快捷指令、切换目录、切回、弹出软键盘和强停重启后，观察到指令隔离、输入框与底栏可见、草稿恢复。没有向真实 Agent 发送消息。
+- 仅写入应用私有本机偏好，未实现跨设备同步。下一步处理审批反馈与主机切换。
 
 ## Stage 3 从连接到审批
 
