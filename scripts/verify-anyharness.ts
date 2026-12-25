@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { readWindowsProcessTable, windowsGenerationMayBeAlive, type WindowsProcessTable } from '../cli/src/utils/windowsProcessStop'
 import { PROTOCOL_VERSION } from '../shared/src/index'
 
 const root = resolve(import.meta.dir, '..')
@@ -160,32 +161,48 @@ function launch(command: string, args: string[], runtime: Runtime, cwd = root, s
     return { child, closed }
 }
 
-function pidAlive(pid: number): boolean {
-    try { process.kill(pid, 0); return true } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
-        throw error
-    }
+type ChildState = Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode' | 'killed'>
+
+function running(child: ChildState): boolean {
+    return child.exitCode === null && child.signalCode === null && !child.killed
 }
 
-function descendants(pid: number): number[] {
-    if (process.platform !== 'win32') return []
-    const rows = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        'Get-CimInstance Win32_Process | ForEach-Object { "{0},{1}" -f $_.ProcessId,$_.ParentProcessId }'], {
-        encoding: 'utf8', windowsHide: true, timeout: 10_000
-    }).trim().split(/\r?\n/).filter(line => /^\d+,\d+$/.test(line)).map(line => line.split(',').map(Number))
-    const owned = new Set([pid])
-    for (const parent of owned) for (const [id, ppid] of rows) if (ppid === parent) owned.add(id!)
-    return [...owned].filter(id => id !== pid)
-}
-
-async function stop({ child, closed }: { child: ChildProcess; closed: Promise<number | null> }, tree = false): Promise<void> {
+export function ownedWindowsDescendants(
+    child: ChildState, parentPid: number, launchMarker: string | null, table: WindowsProcessTable | null
+): Map<number, string> | null {
     const pid = child.pid
-    if (!pid) return
-    const owned = [pid, ...(tree ? descendants(pid) : [])]
-    if (pidAlive(pid)) {
-        if (tree && process.platform === 'win32') {
-            execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 10_000 })
-        } else child.kill()
+    if (!pid || pid === parentPid || !running(child) || !launchMarker || !table) return null
+    const root = table.get(pid)
+    if (root?.parentPid !== parentPid || root.marker !== launchMarker) return null
+    const owned = new Map([[pid, launchMarker]])
+    for (const [parent, created] of owned) {
+        for (const [id, row] of table) {
+            if (row.parentPid !== parent) continue
+            // A child predating its apparent parent points to a recycled parent PID.
+            if (id === parentPid || owned.has(id) || !row.marker || row.marker < created) return null
+            owned.set(id, row.marker)
+        }
+    }
+    owned.delete(pid)
+    return owned
+}
+
+export function remainingWindowsDescendants(owned: ReadonlyMap<number, string>, table: WindowsProcessTable | null) {
+    return new Map([...owned].filter(([pid, marker]) => windowsGenerationMayBeAlive(table, pid, marker)))
+}
+
+async function stop({ child, closed }: ReturnType<typeof launch>, windowsLaunchMarker?: Promise<string | null>): Promise<void> {
+    const pid = child.pid
+    let pending = new Map<number, string>()
+    if (windowsLaunchMarker && pid) {
+        const marker = await windowsLaunchMarker
+        const table = await readWindowsProcessTable(10_000)
+        const descendants = ownedWindowsDescendants(child, process.pid, marker, table)
+        assert(descendants, `PID ${pid} process tree ownership unconfirmed`)
+        pending = descendants
+        execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 10_000 })
+    } else if (pid && running(child)) {
+        child.kill()
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -195,7 +212,16 @@ async function stop({ child, closed }: { child: ChildProcess; closed: Promise<nu
     } finally {
         clearTimeout(timer)
     }
-    await poll(`PID ${pid} process tree cleanup`, async () => owned.some(pidAlive) ? undefined : true)
+    const deadline = performance.now() + 20_000
+    while (pending.size) {
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) {
+            throw new Error(`PID ${pid} process tree cleanup timed out, unconfirmed PIDs: ${[...pending.keys()].join(', ')}`)
+        }
+        const table = await readWindowsProcessTable(Math.min(5_000, remaining), [...pending.keys()])
+        pending = remainingWindowsDescendants(pending, table)
+        if (pending.size) await Bun.sleep(200)
+    }
 }
 
 async function evaluate<T>(wsUrl: string, expression: string, capture = false): Promise<T> {
@@ -229,6 +255,10 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
     const port = await freePort()
     const base = `http://127.0.0.1:${port}`
     const app = launch(executable, [desktop, ...(process.env.ANYHARNESS_UI_CAPTURE ? [] : ['--hidden']), `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1'], runtime)
+    const pid = app.child.pid
+    const windowsLaunchMarker = process.platform === 'win32' && pid
+        ? readWindowsProcessTable(5_000, [pid]).then(table => table?.get(pid)?.marker ?? null)
+        : undefined
     try {
         const page = await poll('Electron workbench CDP target', async () => {
             const response = await request(base, '/json/list')
@@ -327,7 +357,7 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
             writeFileSync(join(output, 'sessions-dark.png'), Buffer.from(directory, 'base64'))
         }
     } finally {
-        await stop(app, true)
+        await stop(app, windowsLaunchMarker)
     }
     return '隔离 Electron 加载 workbench，检查四项导航、窗口状态、目录搜索、自由对话和主题，进程树已退出'
 }
