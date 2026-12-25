@@ -29,7 +29,13 @@
 
 ### Handoff Snapshot
 
-待执行。
+2026-12-25。聊天「＋」与新任务共用本机指令库，按光标插入多行内容。全局短语保留原 JSON 列表，目录指令按 Hub、账号、机器与实际路径隔离。写入时核对原值，延迟恢复的草稿先还原引用、附件与选区。
+
+- 按使用反馈收紧[工作台](screenshots/workbench-dark.png)和新建面板，审批改为[卡片内展开](screenshots/inline-approval.png)。一次只展开一条，附言按需显示，长参数可滚动，打回后单独核对附言目标。Stage 1 的弹窗图保留作调整前对照。
+- 在 `android/` 运行 `.\gradlew.bat :app:testDebugUnitTest --tests '*QuickPromptPrefsTest' --tests '*PromptInsertionTest' --tests '*ChatViewModelInteractionTest' --tests '*WorkbenchTrustTest' --tests '*Stage1UxAndSearchTest' :app:assembleDebug --max-workers=2`，退出 0，合计 100 项通过。覆盖全局格式、损坏保护、并发修改、目录隔离、恢复中切窗、选区与附件保留及零自动发送。
+- 在同一隔离模拟器用 `adb -s emulator-5586 install -r` 更新测试包并运行 `python check.py`。在 AnyHarness 目录保存多行指令，两处均只插入输入框。Notes 目录中不可见，切回和重启后草稿仍在。
+- `bun run second.ts` 使用独立数据目录。切到第二个 Hub 的同路径窗口后，原目录指令和草稿不可见，全局短语仍在。[多参数审批](screenshots/review-params.png)显示完整命令和其余参数，14 行命令出现滚动提示。上述界面检查 `python check.py` 退出 0。
+- 320 dp 宽、1.5 倍字号下审批操作完整。底栏工作台标签换行，极窄时缩短为「首页」。模拟器批量输入英文曾缺字，插入前已可见。逐键输入 `original` 再插入「继续」结果完整。未在实体手机验证输入法。下一步为本机活动记录。
 
 ## Stage 3 活动记录
 

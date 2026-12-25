@@ -118,9 +118,7 @@ fun ChatComposer(
     onInsertMention: (() -> Unit)? = null,
     /** 5th `+` menu item: 5h cooldown auto-continue mini-plugin (PRD #fr-2). */
     onOpenCooldownResume: (() -> Unit)? = null,
-    /** One-handed quick reply phrases shown inside the `+` menu (v0.9.0 FR-1.2). */
-    quickPrompts: List<String> = emptyList(),
-    onSendQuickPrompt: ((String) -> Unit)? = null,
+    onOpenPrompts: (() -> Unit)? = null,
 ) {
     if (compact) {
         CompactChatComposer(
@@ -137,8 +135,6 @@ fun ChatComposer(
             slashSuggestions = slashSuggestions,
             onSlashCommandSelected = onSlashCommandSelected,
             onRetry = onAttachmentRetry,
-            quickPrompts = quickPrompts,
-            onSendQuickPrompt = onSendQuickPrompt,
         )
         return
     }
@@ -147,7 +143,8 @@ fun ChatComposer(
     // Do not replay an old focus intent when returning from an inspector.
     var handledFocusRequest by remember { mutableLongStateOf(state.focusRequest) }
     var plusMenuOpen by remember { mutableStateOf(false) }
-    val hasInlinePlusMenu = onPickPhotos != null || onTakePhoto != null || onPickFiles != null || onInsertMention != null || onOpenCooldownResume != null
+    val hasInlinePlusMenu = onPickPhotos != null || onTakePhoto != null || onPickFiles != null ||
+        onInsertMention != null || onOpenCooldownResume != null || onOpenPrompts != null
     LaunchedEffect(state.focusRequest) {
         if (state.focusRequest != handledFocusRequest) {
             handledFocusRequest = state.focusRequest
@@ -163,14 +160,13 @@ fun ChatComposer(
     var field by remember { mutableStateOf(TextFieldValue(state.text, TextRange(
         state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length,
         state.caretPosition.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length))) }
-    LaunchedEffect(state.text) {
+    LaunchedEffect(state.text, state.selectionStart, state.caretPosition) {
+        val caret = state.caretPosition.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length
+        val selection = TextRange(state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: caret, caret)
         if (field.text != state.text) {
-            val caret = if (state.caretPosition >= 0) {
-                state.caretPosition.coerceIn(0, state.text.length)
-            } else {
-                state.text.length
-            }
-            field = TextFieldValue(state.text, TextRange(state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: caret, caret))
+            field = TextFieldValue(state.text, selection)
+        } else if (field.selection != selection && field.composition == null) {
+            field = field.copy(selection = selection)
         }
     }
     Surface(color = MaterialTheme.colorScheme.background, modifier = modifier.fillMaxWidth()) {
@@ -341,6 +337,14 @@ fun ChatComposer(
                                                     plusMenuOpen = false
                                                     insertMention()
                                                 },
+                                            )
+                                        }
+                                        onOpenPrompts?.let { openPrompts ->
+                                            DropdownMenuItem(
+                                                text = { Text("常用指令", style = MaterialTheme.typography.bodyMedium) },
+                                                leadingIcon = { Icon(WindowStatusGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = !state.isImportingShare && !state.isSending,
+                                                onClick = { plusMenuOpen = false; openPrompts() },
                                             )
                                         }
                                         onOpenCooldownResume?.let { openCooldown ->

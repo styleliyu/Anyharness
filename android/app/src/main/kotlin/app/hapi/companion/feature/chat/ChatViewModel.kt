@@ -440,7 +440,10 @@ class ChatViewModel(
                     runCatching { store.reconcileQueuedState() }
                 }
             }
-            launch(workerContext) { restoreDraft() }
+            if (!composerController.draftReady.isCompleted) launch {
+                withContext(workerContext) { restoreDraft() }
+                composerController.finishDraftRestore()
+            }
             withContext(workerContext) { loadDetail() }
             withContext(workerContext) { capabilityController.refreshTaskControl() }
         }
@@ -633,7 +636,6 @@ class ChatViewModel(
     }
 
     private suspend fun restoreDraft() {
-        if (composerController.draftReady.isCompleted) return
         try {
             capabilityController.pendingTaskControl = drafts?.loadState(sessionId, "task-control")?.let {
                 runCatching { HapiJson.decodeFromString(SavedTaskControl.serializer(), it) }.getOrNull()
@@ -646,8 +648,6 @@ class ChatViewModel(
             throw cancelled
         } catch (_: Exception) {
             // Ordinary chat remains usable when local draft storage fails.
-        } finally {
-            composerController.draftReady.complete(Unit)
         }
     }
 
@@ -666,6 +666,10 @@ class ChatViewModel(
         prepare: suspend (SharedFile) -> PrepareResult,
     ): ShareImportFailure? = composerController.importShare(share, complete, prepare)
     fun insertComposerText(text: String) = composerController.insertComposerText(text)
+    @MainThread
+    fun insertSavedPrompt(body: String) {
+        if (started || !everStarted) composerController.insertSavedPrompt(body)
+    }
     fun selectSlashCommand(command: SlashCommand) = composerController.selectSlashCommand(command)
     fun selectMentionSuggestion(suggestion: MentionSuggestion) = composerController.selectMentionSuggestion(suggestion)
     fun setPendingSchedule(pending: PendingSchedule?) = composerController.setPendingSchedule(pending)

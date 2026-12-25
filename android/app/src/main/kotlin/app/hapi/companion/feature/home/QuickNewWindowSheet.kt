@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -48,11 +47,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.ui.components.AgentFlavorIcon
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.settings.PromptLibrarySheet
+import app.hapi.companion.feature.settings.insertPrompt
+import app.hapi.companion.feature.settings.promptScope
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.NewTaskChoice
 import app.hapi.companion.feature.taskwatch.createDirectoryTask
@@ -129,11 +133,19 @@ internal fun QuickNewWindowSheet(
     }
 
     val draftKey = selectedAgent?.let { selectedCandidate?.draftKey(hub.hubUrl, it) }
-    var promptText by remember(draftKey) { mutableStateOf(draftKey?.let { local.getString(it, null) }.orEmpty()) }
+    var promptField by remember(hub, draftKey) {
+        val saved = draftKey?.let { local.getString(it, null) }.orEmpty()
+        mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
+    }
+    val promptText = promptField.text
+    var promptsOpen by remember(hub, draftKey) { mutableStateOf(false) }
     var reviewId by remember(draftKey) { mutableStateOf(draftKey?.let { local.getString("review:$it", null) }) }
-    fun updatePrompt(value: String) {
+    fun updatePrompt(field: TextFieldValue) {
         if (draftKey == null || creating || reviewId != null) return
-        promptText = value
+        val value = field.text
+        val changed = value != promptField.text
+        promptField = field
+        if (!changed) return
         local.edit().apply {
             if (value.isEmpty()) remove(draftKey) else putString(draftKey, value)
             putString(homeKey, directoryKey)
@@ -178,19 +190,18 @@ internal fun QuickNewWindowSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f).navigationBarsPadding().imePadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("新建任务", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("新建任务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (onOpenAdvancedForm != null) {
                     TextButton(enabled = !creating, onClick = { onDismiss(); onOpenAdvancedForm() }) { Text("高级选项") }
                 }
             }
             Column(
-                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (allCandidates.isEmpty()) {
                     Text(
@@ -232,8 +243,6 @@ internal fun QuickNewWindowSheet(
                     )
                 }
                 if (selectedCandidate != null) {
-                    HorizontalDivider()
-                    Text("Agent", style = MaterialTheme.typography.labelLarge)
                     if (loadingAgents) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     } else if (availableAgents.isEmpty()) {
@@ -259,22 +268,27 @@ internal fun QuickNewWindowSheet(
 
                 if (draftKey != null) {
                     OutlinedTextField(
-                        value = promptText,
+                        value = promptField,
                         onValueChange = ::updatePrompt,
                         readOnly = creating || reviewId != null,
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("首条指令 · 可选") },
                         placeholder = { Text("留空时只创建窗口") },
                         shape = RoundedCornerShape(14.dp),
-                        minLines = 2,
+                        minLines = 1,
                         maxLines = 5,
                     )
                     if (reviewId == null) {
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AssistChip(
+                                enabled = !creating,
+                                onClick = { promptsOpen = true },
+                                label = { Text("常用指令", color = MaterialTheme.colorScheme.primary) },
+                            )
                             quickPrompts.forEach { phrase ->
                                 AssistChip(
                                     enabled = !creating,
-                                    onClick = { updatePrompt(if (promptText.isBlank()) phrase else "${promptText.trimEnd()}\n$phrase") },
+                                    onClick = { updatePrompt(insertPrompt(promptField.text, promptField.selection.end, phrase)) },
                                     label = { Text(phrase, maxLines = 1) },
                                 )
                             }
@@ -301,7 +315,7 @@ internal fun QuickNewWindowSheet(
                     TextButton(onClick = {
                         local.edit().remove("review:$draftKey").remove(draftKey).apply()
                         reviewId = null
-                        promptText = ""
+                        promptField = TextFieldValue()
                     }) { Text("清除草稿") }
                     Button(onClick = { onDismiss(); onCreated(review) }) { Text("打开原窗口") }
                 } else {
@@ -314,6 +328,17 @@ internal fun QuickNewWindowSheet(
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    if (promptsOpen && draftKey != null && reviewId == null && !creating) {
+        val namespace by hub.namespace.collectAsState()
+        val machine = machines.firstOrNull { it.id == targetMachineId && it.namespace == namespace }
+        PromptLibrarySheet(
+            directory = promptScope(hub.hubUrl, namespace, machine?.id, selectedCandidate?.takeUnless { it.isScratch }?.path),
+            draft = promptField.text,
+            onInsert = { updatePrompt(insertPrompt(promptField.text, promptField.selection.end, it)) },
+            onDismiss = { promptsOpen = false },
+        )
     }
 
     if (browsingMachineFolder && targetMachineId != null) {

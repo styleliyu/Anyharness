@@ -13,6 +13,7 @@ import app.hapi.companion.feature.chat.composer.SavedInput
 import app.hapi.companion.feature.chat.composer.ScheduleSend
 import app.hapi.companion.feature.chat.composer.SlashCommands
 import app.hapi.companion.feature.chat.composer.appendSharedText
+import app.hapi.companion.feature.settings.insertPrompt
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
 import app.hapi.companion.feature.share.SharedFileStatus
@@ -86,6 +87,7 @@ internal class ChatComposerController(
     val attachments = ComposerAttachments(api = api, sessionId = sessionId, scope = scope)
 
     val draftReady = CompletableDeferred<Unit>()
+    private val pendingSavedPrompts = mutableListOf<String>()
 
     private var parkedNormal: SavedInput? = null
     private var parkedEdit: SavedInput? = null
@@ -284,6 +286,7 @@ internal class ChatComposerController(
     }
 
     fun flushPendingDraft() {
+        pendingSavedPrompts.clear()
         val store = drafts ?: return
         if (!draftReady.isCompleted && drafts.live(sessionId)?.value == null &&
             composerDraft.value.text.isEmpty() && attachments.snapshot().isEmpty() && quotes.value.isEmpty()
@@ -299,11 +302,18 @@ internal class ChatComposerController(
 
     suspend fun restoreComposerDraft() {
         val draft = drafts?.load(sessionId)
+        val shared = drafts?.live(sessionId)
+        val stored = if (shared?.value == null) try {
+            drafts?.loadState(sessionId, "composer")?.let { HapiJson.decodeFromString(SavedComposer.serializer(), it) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } else null
+        // Do not expose a half-restored draft to the stop-time flush while the second read is suspended.
         if (composerDraft.value.text.isEmpty() && draft != null) replaceComposerTextRaw(draft)
-        val live = drafts?.live(sessionId)?.value
-        val saved = live ?: drafts?.loadState(sessionId, "composer")?.let {
-            runCatching { HapiJson.decodeFromString(SavedComposer.serializer(), it) }.getOrNull()
-        }
+        val live = shared?.value
+        val saved = live ?: stored
         if (saved != null && (live != null || composerDraft.value.text == saved.current.text ||
                 (composerDraft.value.text.isBlank() && saved.current.text.isBlank()))
         ) {
@@ -348,6 +358,27 @@ internal class ChatComposerController(
         } finally {
             importingShare.value = false
         }
+    }
+
+    fun insertSavedPrompt(body: String) {
+        if (body.isBlank()) return
+        if (drafts != null && !draftReady.isCompleted) {
+            pendingSavedPrompts += body
+            return
+        }
+        insertPromptAtCaret(body)
+    }
+
+    fun finishDraftRestore() {
+        pendingSavedPrompts.forEach(::insertPromptAtCaret)
+        pendingSavedPrompts.clear()
+        draftReady.complete(Unit)
+    }
+
+    private fun insertPromptAtCaret(body: String) {
+        val draft = composerDraft.value
+        val edit = insertPrompt(draft.text, draft.selectionEnd, body)
+        setComposerText(edit.text, edit.selection.end)
     }
 
     fun insertComposerText(text: String) {

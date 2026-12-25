@@ -37,7 +37,13 @@ internal data class ApprovalTarget(
     val worktree: WorktreeMetadata?,
     val flavor: String?,
     val metadataVersion: Long,
-)
+) {
+    fun matches(detail: Session): Boolean {
+        val meta = detail.metadata ?: return false
+        return detail.active && meta.lifecycleState != "archived" && detail.metadataVersion == metadataVersion &&
+            meta.machineId == machineId && meta.path == path && meta.worktree == worktree && meta.flavor == flavor
+    }
+}
 
 internal fun SessionSummary.approvalTarget(): ApprovalTarget? {
     val meta = metadata ?: return null
@@ -48,11 +54,8 @@ internal fun SessionSummary.approvalTarget(): ApprovalTarget? {
 
 internal fun verifiedPermission(row: SessionSummary, detail: Session): AgentStateRequest? {
     val target = row.approvalTarget() ?: return null
-    val meta = detail.metadata ?: return null
-    if (!WindowPhase.PENDING.matches(row) || row.id != detail.id || !detail.active ||
-        meta.lifecycleState == "archived" || detail.agentStateVersion != row.agentStateVersion ||
-        detail.metadataVersion != target.metadataVersion || meta.machineId != target.machineId ||
-        meta.path != target.path || meta.worktree != target.worktree || meta.flavor != target.flavor) return null
+    if (!WindowPhase.PENDING.matches(row) || row.id != detail.id || !target.matches(detail) ||
+        detail.agentStateVersion != row.agentStateVersion) return null
     val request = row.pendingRequests.firstOrNull()?.takeIf { it.kind == "permission" } ?: return null
     return detail.agentState?.requests?.get(request.id)?.takeIf {
         it.tool == request.tool && (it.createdAt == null || it.createdAt == request.since)
@@ -71,7 +74,7 @@ internal fun canSubmitApproval(
     return connected && target.machineId in onlineMachines && latest != null && latest.id == reviewed.id &&
         latest.approvalTarget() == target && latest.agentStateVersion == reviewed.agentStateVersion &&
         latest.pendingRequests.firstOrNull() == reviewed.pendingRequests.firstOrNull() &&
-        verifiedPermission(reviewed, detail) == permission &&
+        WindowPhase.PENDING.matches(reviewed) &&
         verifiedPermission(latest, detail) == permission
 }
 
@@ -110,6 +113,7 @@ internal class ApprovalSubmissions {
 internal class WorkbenchApprovals(private val hub: HubGraph, private val scope: CoroutineScope) {
     private val submissions = ApprovalSubmissions()
     private val states = submissions.states
+    var expanded by mutableStateOf<ApprovalKey?>(null)
 
     fun status(key: ApprovalKey) = states[key]
     fun prune(rows: List<SessionSummary>) = submissions.prune(rows)
@@ -123,9 +127,21 @@ internal class WorkbenchApprovals(private val hub: HubGraph, private val scope: 
         val epoch = hub.sseEngine.connectionState(SseSubscriptionKey.Global).value.connectedEpoch
         val online = hub.machineStore.machines.value.filter { it.active && it.namespace == connection.namespace }
             .mapTo(mutableSetOf()) { it.id }
-        val connected = hub.scope.isActive && connection.matches(epoch, current, machine)
+        val connected = hub.scope.isActive && connection.namespace == hub.namespace.value && connection.matches(epoch, current, machine)
         if (!canSubmitApproval(row, latest, current, permission, online, connected)) return null
         return ApprovalDetails(permission, machine)
+    }
+
+    private suspend fun canSendNote(row: SessionSummary, connection: ApprovalConnection): Boolean {
+        val target = row.approvalTarget() ?: return false
+        val machine = hub.session.api.getMachines().machines.firstOrNull { it.id == target.machineId }
+        val detail = hub.session.api.getSession(row.id).session
+        val latest = hub.sessionStore.sessions.value.firstOrNull { it.id == row.id }
+        val epoch = hub.sseEngine.connectionState(SseSubscriptionKey.Global).value.connectedEpoch
+        return hub.scope.isActive && hub.namespace.value == connection.namespace &&
+            connection.matches(epoch, detail, machine) && row.id == detail.id && target.matches(detail) &&
+            latest?.active == true && latest.approvalTarget() == target &&
+            hub.machineStore.machines.value.any { it.id == target.machineId && it.active && it.namespace == connection.namespace }
     }
 
     fun submit(row: SessionSummary, connection: ApprovalConnection, permission: AgentStateRequest, denyNote: String?, notify: (String) -> Unit) {
@@ -148,6 +164,11 @@ internal class WorkbenchApprovals(private val hub: HubGraph, private val scope: 
                     hub.session.api.denyPermission(row.id, pending.id)
                     denied = true
                     if (denyNote.isNotBlank()) {
+                        if (!canSendNote(row, connection)) {
+                            if (key in states) states[key] = "已打回，附言未发"
+                            notify("已打回，执行目标或连接已变化，附言未发送。")
+                            return@launch
+                        }
                         hub.session.api.sendMessage(row.id, SendMessageRequest(text = denyNote.trim(), localId = UUID.randomUUID().toString()))
                     }
                 }
@@ -195,12 +216,15 @@ internal fun PendingApprovalCard(
     val input = request?.kind == "input" || (request == null && "input" in session.pendingRequestKinds)
     val connection = if (connectedEpoch != null && machine != null) ApprovalConnection(connectedEpoch, machine.namespace) else null
     val canReview = target != null && connection != null && request?.kind == "permission"
-    var reviewing by remember(hub, key, request, target, session.agentStateVersion, connection) { mutableStateOf(false) }
+    val reviewing = key != null && key == approvals.expanded && canReview
+    DisposableEffect(approvals, key, request, target, session.agentStateVersion, connection) {
+        onDispose { if (approvals.expanded == key) approvals.expanded = null }
+    }
     var details by remember(hub, key, request, target, session.agentStateVersion, connection) { mutableStateOf<ApprovalDetails?>(null) }
     val colors = MaterialTheme.colorScheme
     LaunchedEffect(hub, key, request, target, session.agentStateVersion, connection, reviewing) {
         details = null
-        if (reviewing && connection != null && canReview) {
+        if (reviewing) {
             try {
                 details = approvals.read(session, connection)
             } catch (cancelled: CancellationException) {
@@ -209,89 +233,102 @@ internal fun PendingApprovalCard(
                 details = null
             }
             if (details == null) {
-                reviewing = false
+                approvals.expanded = null
                 notify("暂时无法核对，请重试或进入原窗口查看。")
             }
         }
     }
-    val reviewed = details
+    val reviewed = details.takeIf { reviewing && status == null }
     val preview = when {
-        target == null -> "执行电脑或目录未知，请在原窗口核对"
-        connection == null -> "连接中断，恢复后再核对请求"
-        input -> "等待你回答问题或确认计划"
-        canReview -> "${request.tool} · ${target.path}"
-        else -> "请在会话中核对请求详情"
+        target == null -> "电脑或目录未知，请在原窗口核对"
+        connection == null -> "连接中断，恢复后再核对"
+        input -> "等待回答问题或确认计划"
+        canReview -> "${request.tool} · ${displayNameForPath(target.path)}"
+        else -> "请在原窗口核对"
     }
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
         color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = 0.46f)),
+        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = 0.38f)),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(sessionShortTitle(session), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                AgentFlavorBadge(session.metadata?.flavor)
-            }
-            Surface(shape = RoundedCornerShape(10.dp), color = colors.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-                Text(preview, modifier = Modifier.padding(11.dp), maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(listOfNotNull(sessionDirectoryName(session), "${session.pendingRequestsCount} 项请求").joinToString(" · "),
-                    modifier = Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier.weight(1f).clickable(onClick = onOpen).padding(vertical = 5.dp),
+                ) {
+                    Text(sessionShortTitle(session), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (reviewed == null) {
+                        val count = if (session.pendingRequestsCount > 1) " · ${session.pendingRequestsCount} 项" else ""
+                        Text(preview + count, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
                 if (canReview && status == null) {
-                    Button(onClick = { reviewing = true }, enabled = !reviewing, shape = RoundedCornerShape(12.dp)) {
-                        Text(if (reviewing) "核对中…" else "核对请求")
+                    TextButton(onClick = { approvals.expanded = if (reviewing) null else key }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text(if (reviewing) "收起" else "核对请求")
                     }
                 } else {
                     TextButton(onClick = onOpen) { Text(status ?: if (input && connection != null) "进入回答" else "查看会话") }
                 }
             }
+            if (reviewing && reviewed == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (target != null && connection != null && reviewed != null) {
+                val detail = reviewed.permission
+                val machineName = reviewed.machine.metadata?.displayName?.takeIf(String::isNotBlank)
+                    ?: reviewed.machine.metadata?.host?.takeIf(String::isNotBlank) ?: target.machineId
+                var showNote by remember { mutableStateOf(false) }
+                var note by remember { mutableStateOf("") }
+                Text(
+                    listOfNotNull(machineName, target.worktree?.let { "分支 ${it.branch}" }, detail.tool).joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium, color = colors.tertiary,
+                )
+                Text(target.path, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                target.worktree?.worktreePath?.takeIf { it != target.path }?.let {
+                    Text("工作树 · $it", style = MaterialTheme.typography.bodySmall)
+                }
+                val args = detail.arguments as? JsonObject
+                val command = (args?.get("command") as? JsonPrimitive)?.takeIf { it.isString }
+                val content = if (command == null) detail.arguments.toString() else buildString {
+                    append(command.content)
+                    if (args.size > 1) append("\n").append(JsonObject(args - "command"))
+                }
+                val scroll = rememberScrollState()
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        content, Modifier.fillMaxWidth().padding(vertical = 6.dp).heightIn(max = 192.dp)
+                            .verticalScroll(scroll),
+                        fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (scroll.canScrollForward) {
+                    Text("下滑查看剩余参数", style = MaterialTheme.typography.labelSmall, color = colors.tertiary)
+                }
+                if (showNote) {
+                    OutlinedTextField(value = note, onValueChange = { note = it }, placeholder = { Text("打回说明") },
+                        maxLines = 3, modifier = Modifier.fillMaxWidth())
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showNote = !showNote }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text(if (showNote) "取消附言" else "附言")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        approvals.expanded = null
+                        approvals.submit(session, connection, detail, if (showNote) note else "", notify)
+                    }) {
+                        Text(if (showNote && note.isNotBlank()) "附言打回" else "打回", color = colors.error)
+                    }
+                    if (!showNote) {
+                        Button(
+                            onClick = { approvals.expanded = null; approvals.submit(session, connection, detail, null, notify) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("允许一次") }
+                    }
+                }
+            }
         }
-    }
-
-    if (reviewing && target != null && connection != null && reviewed != null && status == null) {
-        val detail = reviewed.permission
-        val machineName = reviewed.machine.metadata?.displayName?.takeIf(String::isNotBlank)
-            ?: reviewed.machine.metadata?.host?.takeIf(String::isNotBlank)
-        var note by remember(key) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { reviewing = false },
-            title = { Text("允许执行 ${detail.tool}？") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(sessionShortTitle(session), fontWeight = FontWeight.SemiBold)
-                    Text("执行电脑 · ${machineName ?: target.machineId}", style = MaterialTheme.typography.bodySmall)
-                    Text("会话目录 · ${target.path}", style = MaterialTheme.typography.bodySmall)
-                    target.worktree?.let { tree ->
-                        Text("工作树 · ${tree.branch}", style = MaterialTheme.typography.bodySmall)
-                        tree.worktreePath?.takeIf { it != target.path }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    }
-                    val args = detail.arguments as? JsonObject
-                    val command = (args?.get("command") as? JsonPrimitive)?.takeIf { args.size == 1 && it.isString }
-                    Surface(shape = RoundedCornerShape(10.dp), color = colors.surfaceContainerHighest) {
-                        androidx.compose.foundation.text.selection.SelectionContainer {
-                            Text(command?.content ?: detail.arguments.toString(), Modifier.fillMaxWidth().padding(12.dp),
-                                fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("打回说明（可选）") }, maxLines = 4)
-                }
-            },
-            confirmButton = {
-                Button(onClick = { reviewing = false; approvals.submit(session, connection, detail, null, notify) }) { Text("允许一次") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { reviewing = false }) { Text("取消") }
-                    TextButton(onClick = { reviewing = false; approvals.submit(session, connection, detail, note, notify) }) {
-                        Text(if (note.isBlank()) "打回" else "附言打回", color = colors.error)
-                    }
-                }
-            },
-        )
     }
 }

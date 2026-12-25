@@ -30,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
-import app.hapi.companion.di.LocalAppGraph
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.companion.feature.chat.composer.ChatComposer
 import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
@@ -53,13 +52,13 @@ internal fun ChatComposerBar(
     onPickFiles: () -> Unit,
     onInsertMention: () -> Unit,
     onOpenCooldownResume: () -> Unit,
+    onOpenPrompts: () -> Unit,
 ) {
     val queuedRows by viewModel.queuedRows.collectAsState()
     val queueBusy by viewModel.queueBusy.collectAsState()
     val bridgeMismatch by viewModel.bridgeMismatch.collectAsState()
     val editingQueue by viewModel.editingQueue.collectAsState()
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
-    val quickPrompts by LocalAppGraph.current.quickPrompts.collectAsState()
     val modelPillLabel = remember(configState) { buildModelPillLabel(configState) }
     val activePermissionMode = remember(configState) { resolveActivePermissionMode(configState) }
     val permissionSwitchWithheld = configState.flavor == "copilot" && configState.controlledByUser
@@ -161,7 +160,7 @@ internal fun ChatComposerBar(
                     onPickFiles = onPickFiles,
                     onInsertMention = onInsertMention,
                     onOpenCooldownResume = onOpenCooldownResume,
-                    quickPrompts = quickPrompts,
+                    onOpenPrompts = onOpenPrompts,
                 )
             }
         }
@@ -186,7 +185,7 @@ private fun ChatComposerHost(
     onPickFiles: () -> Unit,
     onInsertMention: () -> Unit,
     onOpenCooldownResume: () -> Unit,
-    quickPrompts: List<String>,
+    onOpenPrompts: () -> Unit,
 ) {
     val composerState by viewModel.composer.collectAsState()
     val pendingSchedule by viewModel.pendingSchedule.collectAsState()
@@ -223,11 +222,7 @@ private fun ChatComposerHost(
         onPickFiles = onPickFiles,
         onInsertMention = onInsertMention,
         onOpenCooldownResume = onOpenCooldownResume,
-        quickPrompts = quickPrompts,
-        onSendQuickPrompt = { phrase ->
-            viewModel.setComposerText(phrase)
-            viewModel.sendMessage()
-        },
+        onOpenPrompts = onOpenPrompts,
     )
 }
 

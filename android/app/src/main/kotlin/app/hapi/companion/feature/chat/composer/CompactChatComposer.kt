@@ -70,8 +70,6 @@ internal fun CompactChatComposer(
     onRetry: ((String) -> Unit)? = null,
     onSendSteer: (() -> Unit)? = null,
     supportsSteer: Boolean = false,
-    quickPrompts: List<String> = emptyList(),
-    onSendQuickPrompt: ((String) -> Unit)? = null,
 ) {
     fun selection() = TextRange(
         state.selectionStart.takeIf { it >= 0 }?.coerceAtMost(state.text.length) ?: state.text.length,

@@ -236,7 +236,11 @@ fun HomeScreen(
                                     Icon(Icons.Outlined.Home, contentDescription = "工作台")
                                 }
                             },
-                            label = { Text("工作台") },
+                            label = {
+                                val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                                val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                                Text(if (width / scale < 260) "首页" else "工作台", maxLines = 1)
+                            },
                         )
                         NavigationBarItem(
                             selected = currentTab == HomeTab.Directories,

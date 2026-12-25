@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.home
 
 import app.hapi.data.store.LastSeenState
+import app.hapi.companion.feature.settings.promptScope
 import app.hapi.protocol.wire.*
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,6 +22,16 @@ class WorkbenchTrustTest {
         metadataVersion = 2, agentState = AgentState(requests = mapOf("r" to request)),
         agentStateVersion = 5, thinking = true, thinkingAt = 0,
     )
+
+    @Test fun directoryPromptsRequireMatchingDetailAndList() {
+        assertEquals(metadata.path, detail.promptScope("hub", "test", row)?.path)
+        assertNull(detail.promptScope("hub", "other", row))
+        assertNull(detail.promptScope("hub", "test", row.copy(id = "another")))
+        assertNull(detail.promptScope("hub", "test", row.copy(metadataVersion = 3)))
+        assertNull(detail.promptScope("hub", "test", row.copy(metadata = metadata.copy(machineId = "other"))))
+        assertNull(detail.promptScope("hub", "test", row.copy(metadata = metadata.copy(path = "D:/Work/other"))))
+        assertNull(detail.promptScope("hub", "test", null))
+    }
 
     @Test fun onlyCurrentPermissionCanBeApproved() {
         assertEquals(request, verifiedPermission(row, detail))

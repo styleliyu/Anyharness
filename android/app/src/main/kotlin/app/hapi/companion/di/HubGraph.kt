@@ -33,8 +33,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /**
@@ -114,6 +116,8 @@ class HubGraph(
 
     val machineStore: MachineStore = MachineStore(session.api, scope, snapshotDir)
     private val readNamespace = credentialStore.get(session.hubUrl)?.jwt?.let { JwtPeek.peek(it)?.ns }
+    private val currentNamespace = MutableStateFlow(readNamespace)
+    internal val namespace = currentNamespace.asStateFlow()
     val projectStore = app.hapi.data.store.ProjectStore(session.api, scope, snapshotDir, readNamespace)
     val lastSeenStore: LastSeenStore = LastSeenStore(scope, snapshotDir, namespace = readNamespace)
 
@@ -121,6 +125,7 @@ class HubGraph(
         scope.launch {
             val namespace = readNamespace ?: runCatching { session.ensureFreshToken()?.let { JwtPeek.peek(it)?.ns } }.getOrNull()
                 ?: return@launch
+            currentNamespace.value = namespace
             projectStore.configure(namespace)
             lastSeenStore.configure(namespace) { id, state ->
                 check(session.ensureFreshToken()?.let { JwtPeek.peek(it)?.ns } == namespace) { "Read state identity changed" }

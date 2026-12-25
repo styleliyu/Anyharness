@@ -57,6 +57,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -72,7 +74,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.feature.sessions.HomeConnectionStatus
-import app.hapi.companion.ui.theme.HapiTypography
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -116,7 +117,7 @@ internal fun HomeTopBar(
     }
 
     if (projectMode) {
-        // Claude Editorial single-layer top bar: no legacy multi-hub icon, no cluttered gear.
+        val compact = LocalConfiguration.current.screenWidthDp < 370 || LocalDensity.current.fontScale >= 1.2f
         Crossfade(targetState = searchExpanded, animationSpec = tween(150), label = "home-search") { searching ->
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -133,7 +134,7 @@ internal fun HomeTopBar(
                         ) {
                             Text(
                                 text = editorialTitle ?: "工作台",
-                                style = HapiTypography.editorialTitle,
+                                style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -146,7 +147,21 @@ internal fun HomeTopBar(
                 },
                 actions = {
                     if (!searching) {
-                        if (onLaunchIsland != null) {
+                        if (onLaunchIsland != null && compact) {
+                            IconButton(onClick = onLaunchIsland, modifier = Modifier.size(48.dp).semantics {
+                                contentDescription = if (islandActive) "关闭灵动岛" else "打开灵动岛"
+                            }) {
+                                Box(
+                                    Modifier.size(25.dp, 14.dp).background(
+                                        if (islandActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                                        RoundedCornerShape(7.dp),
+                                    ).padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.CenterEnd,
+                                ) {
+                                    Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.surface, CircleShape))
+                                }
+                            }
+                        } else if (onLaunchIsland != null) {
                             Surface(
                                 color = if (islandActive) {
                                     AnyHarnessColors.SageTint

@@ -77,6 +77,8 @@ import androidx.core.content.ContextCompat
 import app.hapi.companion.R
 import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.settings.PromptLibrarySheet
+import app.hapi.companion.feature.settings.promptScope
 import app.hapi.companion.feature.diff.fetchSessionGitChanges
 import app.hapi.companion.feature.home.taskStatusLabel
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
@@ -186,6 +188,7 @@ internal fun ChatScreen(
         TranscriptExporter.findFirstPendingApprovalIndex(state.blocks)
     }
     val effectiveHub = hub ?: activeHubGraph
+    var promptsOpen by remember(effectiveHub, viewModel) { mutableStateOf(false) }
     var cachedUsageSummary by remember(effectiveHub?.hubUrl) {
         mutableStateOf<Pair<Long, app.hapi.protocol.wire.UsageSummaryResponse>?>(null)
     }
@@ -524,6 +527,7 @@ internal fun ChatScreen(
                     }
                 },
                 onOpenCooldownResume = { cooldownDialogOpen = true },
+                onOpenPrompts = { promptsOpen = true },
             )
         },
     ) { padding ->
@@ -836,6 +840,31 @@ internal fun ChatScreen(
                 cooldownDialogOpen = false
                 viewModel.scheduleCooldownResume(delayMs, prompt)
             },
+        )
+    }
+    if (promptsOpen) {
+        val sessionId = viewModel.sessionId
+        val namespace = effectiveHub?.namespace?.collectAsState()?.value
+        val detail = effectiveHub?.let { graph ->
+            remember(graph, sessionId) { graph.sessionStore.sessionDetail(sessionId) }
+                .collectAsState(initial = graph.sessionStore.currentDetail(sessionId)).value
+        }
+        val summary = effectiveHub?.sessionStore?.sessions?.collectAsState()?.value?.firstOrNull { it.id == sessionId }
+        val directory = if (effectiveHub != null && detail != null && detail.id == sessionId) {
+            detail.promptScope(effectiveHub.hubUrl, namespace, summary)
+        } else null
+        PromptLibrarySheet(
+            directory = directory,
+            draft = viewModel.composer.value.text,
+            onInsert = { body ->
+                val latest = effectiveHub?.let { graph ->
+                    val row = graph.sessionStore.sessions.value.firstOrNull { it.id == sessionId }
+                    graph.sessionStore.currentDetail(sessionId)?.promptScope(graph.hubUrl, graph.namespace.value, row)
+                }
+                if (latest == directory) viewModel.insertSavedPrompt(body)
+                else scope.launch { snackbarHostState.showSnackbar("目录已变化，请重新选择指令。") }
+            },
+            onDismiss = { promptsOpen = false },
         )
     }
     if (projectFilePickerOpen && effectiveHub != null) {

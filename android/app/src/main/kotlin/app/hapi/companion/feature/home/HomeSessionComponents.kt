@@ -91,21 +91,7 @@ internal fun SessionOriginBadge(origin: String?, modifier: Modifier = Modifier) 
         "local-cli" -> "本地 CLI"
         else -> null
     } ?: return
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Text(
-            text = label,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
-        )
-    }
+    Text(label, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
 }
 
 private val activityTime = DateTimeFormatter.ofPattern("M月d日 HH:mm")
@@ -185,19 +171,14 @@ internal fun SessionWindowRow(
 
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            0.9.dp,
-            if (status.priority == 0) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.outlineVariant,
-        ),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 13.dp, bottom = 13.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (unread) {
                         Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
@@ -207,7 +188,7 @@ internal fun SessionWindowRow(
                     }
                     Text(
                         text = shortTitle,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -217,14 +198,18 @@ internal fun SessionWindowRow(
                         Text(relTime, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                val isLargeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f
+                val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 370 ||
+                    androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.2f
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (showFlavorBadge) AgentFlavorBadge(session.metadata?.flavor, showLabel = !isLargeFont)
-                    if (!isLargeFont) SessionOriginBadge(session.metadata?.sessionOrigin)
+                    if (showFlavorBadge) {
+                        AgentFlavorIcon(flavor = session.metadata?.flavor, modifier = Modifier.size(14.dp))
+                        if (!compact) Text(agentDisplayName(session.metadata?.flavor), style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (!compact) SessionOriginBadge(session.metadata?.sessionOrigin)
                     Text(
                         text = status.label,
                         color = when {

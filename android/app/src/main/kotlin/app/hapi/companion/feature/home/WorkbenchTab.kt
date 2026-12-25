@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,7 +55,6 @@ import androidx.compose.ui.unit.sp
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
-import app.hapi.companion.ui.theme.LocalHapiExtendedColors
 import app.hapi.data.store.LastSeenStore
 import app.hapi.protocol.wire.SessionSearchHit
 import app.hapi.protocol.wire.SessionSummary
@@ -244,8 +244,8 @@ internal fun WorkbenchTab(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             item(key = "window-status") {
                 WindowPhaseTabs(
@@ -438,14 +438,6 @@ internal fun WorkbenchTab(
             } else {
                 // Normal Workbench mode
                 if (pendingSessions.isNotEmpty()) {
-                    item(key = "header-pending") {
-                        Text(
-                            "待处理 · ${pendingSessions.sumOf { it.pendingRequestsCount }} 项请求",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                     items(pendingSessions, key = { "pending-${it.id}" }) { row ->
                         val machine = machines.firstOrNull { it.id == row.metadata?.machineId }
                         PendingApprovalCard(
@@ -466,7 +458,7 @@ internal fun WorkbenchTab(
                             text = "正在运行 · ${activeSessions.size}",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = if (pendingSessions.isNotEmpty()) 8.dp else 2.dp),
+                            modifier = Modifier.padding(top = 3.dp),
                         )
                     }
                     items(activeSessions, key = { "active-${it.id}" }) { row ->
@@ -751,49 +743,33 @@ private fun WindowPhaseTabs(
     counts: Map<WindowPhase, Int>?,
     onSelect: (WindowPhase) -> Unit,
 ) {
-    val selectedColor = if (LocalHapiExtendedColors.current.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Row(Modifier.fillMaxWidth().selectableGroup().padding(4.dp)) {
-            WindowPhase.entries.forEach { phase ->
-                val active = phase == selected
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (active) selectedColor else androidx.compose.ui.graphics.Color.Transparent,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Column(
-                        modifier = Modifier.selectable(active, role = Role.Tab) { onSelect(phase) }
-                            .padding(horizontal = 2.dp, vertical = 7.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        counts?.get(phase)?.let { count ->
-                            Text(
-                                if (count > 99) "99+" else count.toString(),
-                                color = when {
-                                    phase == WindowPhase.PENDING && count > 0 -> MaterialTheme.colorScheme.tertiary
-                                    phase == WindowPhase.RUNNING && count > 0 -> MaterialTheme.colorScheme.secondary
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Text(
-                            phase.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+    val colors = MaterialTheme.colorScheme
+    val stackCount = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360 ||
+        androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.2f
+    Row(Modifier.fillMaxWidth().selectableGroup()) {
+        WindowPhase.entries.forEach { phase ->
+            val active = phase == selected
+            val count = counts?.get(phase)
+            val gap = if (stackCount) "\n" else " "
+            val label = phase.label + count?.let { gap + (if (it > 99) "99+" else it.toString()) }.orEmpty()
+            Box(
+                Modifier.weight(1f)
+                    .background(if (active) colors.surfaceContainerHighest else colors.background, RoundedCornerShape(10.dp))
+                    .selectable(active, role = Role.Tab) { onSelect(phase) }
+                    .heightIn(min = 48.dp).padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label, style = MaterialTheme.typography.labelLarge,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = when {
+                        phase == WindowPhase.PENDING && (count ?: 0) > 0 -> colors.tertiary
+                        phase == WindowPhase.RUNNING && (count ?: 0) > 0 -> colors.secondary
+                        active -> colors.onSurface
+                        else -> colors.onSurfaceVariant
+                    },
+                )
             }
         }
     }

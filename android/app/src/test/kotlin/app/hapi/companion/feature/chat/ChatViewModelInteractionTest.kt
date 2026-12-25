@@ -1,10 +1,14 @@
 package app.hapi.companion.feature.chat
 
 import app.hapi.companion.feature.chat.attachments.ComposerAttachmentStatus
+import app.hapi.companion.feature.chat.attachments.DraftAttachment
 import app.hapi.companion.feature.chat.attachments.PreparedAttachment
 import app.hapi.companion.feature.chat.attachments.PrepareResult
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.chat.composer.DraftQuote
 import app.hapi.companion.feature.chat.composer.PendingSchedule
+import app.hapi.companion.feature.chat.composer.SavedComposer
+import app.hapi.companion.feature.chat.composer.SavedInput
 import app.hapi.companion.feature.share.PendingShare
 import app.hapi.companion.feature.share.SharedFile
 import app.hapi.companion.feature.share.SharedFileStatus
@@ -25,6 +29,7 @@ import app.hapi.protocol.window.MessageStatus
 import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.AgentStateRequest
 import app.hapi.protocol.wire.ApprovePermissionRequest
+import app.hapi.protocol.wire.AttachmentMetadata
 import app.hapi.protocol.wire.CancelMessageResponse
 import app.hapi.protocol.chat.NormalizedMessage
 import app.hapi.protocol.chat.normalizeDecryptedMessage
@@ -324,8 +329,9 @@ private class FakeDrafts : ChatDrafts {
     val map = mutableMapOf<String, String>()
     val sharedReceipts = mutableSetOf<Pair<String, String>>()
     var loadGate: CompletableDeferred<Unit>? = null
+    var loadGateKey: String? = null
     override suspend fun load(sessionId: String): String? {
-        loadGate?.await()
+        if (loadGateKey == null || sessionId == loadGateKey) loadGate?.await()
         return map[sessionId]
     }
     override suspend fun appendSharedText(sessionId: String, requestId: String, currentText: String, text: String): String {
@@ -436,6 +442,102 @@ private class InteractionHarness(
 // ------------------------------------------------------------------ tests --
 
 class ChatViewModelInteractionTest {
+    @Test fun `saved prompt keeps selected draft text file and quote and never dispatches`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        vm.start()
+        testScheduler.runCurrent()
+        vm.onComposerChange("left  right ", 1, 6)
+        vm.addQuote("review this")
+        val file = app.hapi.protocol.wire.AttachmentMetadata("ref", "guide.md", "text/plain", 2, "/repo/guide.md")
+        vm.attachments.addReference(file)
+        vm.insertSavedPrompt("one\ntwo")
+        testScheduler.runCurrent()
+        assertEquals("left  \none\ntwo\nright ", vm.composer.value.text)
+        assertEquals(14, vm.composer.value.caretPosition)
+        assertEquals(file, vm.attachments.snapshot().single().metadata)
+        assertEquals("review this", vm.quotes.value.single().text)
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        vm.stop()
+    }
+
+    @Test fun `saved prompts wait for the original caret references and quotes before a window switch`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val gate = CompletableDeferred<Unit>()
+        val file = AttachmentMetadata("ref", "guide.md", "text/plain", 2, "/repo/guide.md")
+        val original = SavedInput(
+            text = "leftright",
+            attachments = listOf(DraftAttachment(file, computerReference = true)),
+            quotes = listOf(DraftQuote("quote", "keep me")),
+            selectionStart = 1,
+            selectionEnd = 4,
+        )
+        harness.drafts.apply {
+            liveEnabled = true
+            map[IX_SESSION] = original.text
+            map["$IX_SESSION:composer"] = HapiJson.encodeToString(SavedComposer(original))
+            loadGate = gate
+        }
+
+        vm.insertSavedPrompt("one")
+        vm.start()
+        testScheduler.runCurrent()
+        vm.insertSavedPrompt("two")
+        val switching = async(start = CoroutineStart.UNDISPATCHED) { vm.persistComposerDraft() }
+        assertFalse(switching.isCompleted)
+        assertNull(harness.drafts.live(IX_SESSION)?.value)
+        assertEquals(original.text, harness.drafts.map[IX_SESSION])
+        gate.complete(Unit)
+        switching.await()
+        testScheduler.runCurrent()
+
+        val expected = original.copy(text = "left\none\ntwo\nright", selectionStart = 12, selectionEnd = 12)
+        assertEquals(expected.text, vm.composer.value.text)
+        assertEquals(expected.selectionEnd, vm.composer.value.caretPosition)
+        assertEquals(expected.attachments, vm.attachments.snapshot())
+        assertEquals(expected.quotes, vm.quotes.value)
+        assertEquals(expected.text, harness.drafts.map[IX_SESSION])
+        assertEquals(HapiJson.encodeToString(SavedComposer(expected)), harness.drafts.map["$IX_SESSION:composer"])
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        vm.stop()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun `stopping during structured draft loading discards pending prompts without saving a partial draft`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val gate = CompletableDeferred<Unit>()
+        val saved = SavedComposer(SavedInput("untouched", quotes = listOf(DraftQuote("id", "quoted"))))
+        harness.drafts.apply {
+            map[IX_SESSION] = saved.current.text
+            map["$IX_SESSION:composer"] = HapiJson.encodeToString(saved)
+            loadGateKey = "$IX_SESSION:composer"
+            loadGate = gate
+        }
+
+        vm.start()
+        testScheduler.runCurrent()
+        vm.insertSavedPrompt("waiting")
+        vm.stop()
+        vm.insertSavedPrompt("late callback")
+        gate.complete(Unit)
+        testScheduler.advanceTimeBy(20)
+        testScheduler.runCurrent()
+        assertEquals(saved.current.text, harness.drafts.map[IX_SESSION])
+        assertEquals(HapiJson.encodeToString(saved), harness.drafts.map["$IX_SESSION:composer"])
+
+        vm.start()
+        testScheduler.runCurrent()
+        assertEquals(saved.current.text, vm.composer.value.text)
+        assertEquals(saved.current.quotes, vm.quotes.value)
+        vm.insertSavedPrompt("current")
+        testScheduler.runCurrent()
+        assertEquals("untouched\ncurrent", vm.composer.value.text)
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+        vm.stop()
+    }
+
     @Test fun `app and capsule share text references and quotes while both inputs are alive`() = runTest {
         val drafts = FakeDrafts().apply { liveEnabled = true }
         val appChat = InteractionHarness(this, drafts = drafts)
