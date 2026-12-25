@@ -117,22 +117,53 @@ class LastSeenStore(
         }
     }
 
-    suspend fun markSeen(sessionId: String, revision: Long, serverState: SessionReadState? = null) {
-        if (closed || namespace == null || sessionId.isEmpty() || revision < 0) return
+    private data class Head(val id: String, val revision: Long, val server: SessionReadState?)
+
+    suspend fun markSeen(sessionId: String, revision: Long, serverState: SessionReadState? = null) =
+        markHeads(listOf(Head(sessionId, revision, serverState)))
+
+    suspend fun markSeen(rows: List<SessionSummary>, displayed: LastSeenState = state.value) = markHeads(rows.map {
+        val observed = SessionReadState.merge(displayed.server[it.id], it.readState) ?: SessionReadState()
+        Head(it.id, it.contentRevision ?: 0, observed)
+    })
+
+    private suspend fun markHeads(heads: List<Head>) {
+        if (closed || namespace == null || heads.isEmpty()) return
         commit { current ->
-            val server = SessionReadState.merge(current.server[sessionId], serverState) ?: SessionReadState()
-            val seen = maxOf(current.lastSeen[sessionId] ?: 0, server.readRevision)
-            val pending = current.pending[sessionId]
-            val manualUnread = server.manualUnread && pending?.request?.expectedVersion != server.version
-            if (seen >= revision && !manualUnread) return@commit current
-            val request = SessionReadStateRequest(type = "read", readRevision = maxOf(seen, revision), expectedVersion = serverState?.version ?: server.version)
-            current.copy(
-                lastSeen = current.lastSeen + (sessionId to maxOf(seen, revision)),
-                server = current.server + (sessionId to server),
-                pending = current.pending + (sessionId to PendingRead(UUID.randomUUID().toString(), request)),
-            )
+            val lastSeen = current.lastSeen.toMutableMap()
+            val servers = current.server.toMutableMap()
+            val pending = current.pending.toMutableMap()
+            for ((id, revision, observed) in heads) {
+                if (id.isEmpty() || revision < 0) continue
+                val server = SessionReadState.merge(servers[id], observed) ?: SessionReadState()
+                val seen = maxOf(lastSeen[id] ?: 0, server.readRevision)
+                val manualUnread = server.manualUnread && pending[id]?.request?.expectedVersion != server.version
+                if (seen >= revision && !manualUnread) continue
+                val request = SessionReadStateRequest(type = "read", readRevision = maxOf(seen, revision), expectedVersion = observed?.version ?: server.version)
+                lastSeen[id] = maxOf(seen, revision)
+                servers[id] = server
+                pending[id] = PendingRead(UUID.randomUUID().toString(), request)
+            }
+            LastSeenState(lastSeen, servers, pending)
         }
         sync()
+    }
+
+    suspend fun markUnread(row: SessionSummary): Boolean {
+        val identity = namespace ?: return false
+        val (sender, version) = mutex.withLock {
+            val current = _state.value
+            if (closed || identity != namespace || row.id.isBlank() || row.id in current.pending) return false
+            val server = SessionReadState.merge(current.server[row.id], row.readState) ?: SessionReadState()
+            if (server.manualUnread) return true
+            (send ?: return false) to server.version
+        }
+        val response = sender(row.id, SessionReadStateRequest(type = "unread", expectedVersion = version))
+        commit(identity) { current ->
+            val latest = SessionReadState.merge(current.server[row.id], response) ?: response
+            current.copy(server = current.server + (row.id to latest))
+        }
+        return identity == namespace && _state.value.server[row.id]?.manualUnread == true
     }
 
     private fun sync(): Unit = synchronized(syncLock) {

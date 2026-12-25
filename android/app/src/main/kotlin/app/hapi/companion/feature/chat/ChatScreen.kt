@@ -128,6 +128,7 @@ internal fun ChatScreen(
     hub: HubGraph? = null,
     onOpenProjectTask: (HarnessTask) -> Unit = {},
     onOpenRequestSession: (String) -> Unit = {},
+    onSwitchSession: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
@@ -146,6 +147,8 @@ internal fun ChatScreen(
     var chatSearchCursor by remember(viewModel.sessionId, chatSearchQuery) { mutableStateOf(0) }
     var watchDialogOpen by remember { mutableStateOf(false) }
     var projectTasksOpen by remember { mutableStateOf(false) }
+    var switchingWindow by remember(viewModel.sessionId) { mutableStateOf(false) }
+    var newInDirectory by remember(viewModel.sessionId) { mutableStateOf<app.hapi.companion.feature.home.DirectoryCandidate?>(null) }
     var resultsOpen by remember { mutableStateOf(false) }
     var cooldownDialogOpen by remember { mutableStateOf(false) }
     var projectFilePickerOpen by remember { mutableStateOf(false) }
@@ -394,7 +397,8 @@ internal fun ChatScreen(
                 },
                 title = {
                     val header = task?.let { state.header.copy(title = it.title, subtitle = taskStatusLabel(it.status)) } ?: state.header
-                    ChatTitle(header, state.flavor, reconnecting, pendingApprovalIndex != null, viewModel::retry)
+                    ChatTitle(header, state.flavor, reconnecting, pendingApprovalIndex != null, viewModel::retry,
+                        onSwitch = if (onSwitchSession != null && effectiveHub != null) { { switchingWindow = true } } else null)
                 },
                 actions = {
                     if (effectiveHub != null) {
@@ -658,13 +662,45 @@ internal fun ChatScreen(
             onDismiss = { renameDialogOpen = false },
         )
     }
+    if (switchingWindow && effectiveHub != null && onSwitchSession != null) {
+        app.hapi.companion.feature.home.WindowSwitcher(
+            hub = effectiveHub, currentId = viewModel.sessionId,
+            onDismiss = { switchingWindow = false },
+            onSelect = { id ->
+                switchingWindow = false
+                if (id != viewModel.sessionId) onSwitchSession(id)
+            },
+            onFiles = { switchingWindow = false; onOpenFiles() },
+            onChanges = { switchingWindow = false; showChangesTab = true; gitRefreshTick++ },
+            onResults = { switchingWindow = false; resultsOpen = true },
+            onNew = { row ->
+                val meta = row.metadata
+                val machineId = meta?.machineId
+                if (meta != null && machineId != null) {
+                    switchingWindow = false
+                    newInDirectory = app.hapi.companion.feature.home.DirectoryCandidate(
+                        machineId, meta.path, app.hapi.companion.feature.home.displayNameForPath(meta.path),
+                        machineId, preferredAgent = meta.flavor,
+                    )
+                }
+            },
+        )
+    }
+    if (effectiveHub != null && onSwitchSession != null) {
+        newInDirectory?.let { target ->
+            app.hapi.companion.feature.home.QuickNewWindowSheet(
+                hub = effectiveHub, initial = target, initialAgent = target.preferredAgent,
+                onDismiss = { newInDirectory = null }, onCreated = onSwitchSession,
+            )
+        }
+    }
     if (projectTasksOpen && task != null && hub != null) {
         ProjectTaskSwitcher(hub, task, { projectTasksOpen = false }) { item ->
             projectTasksOpen = false
             onOpenProjectTask(item)
         }
     }
-    if (resultsOpen && task != null) {
+    if (resultsOpen) {
         val inspection = LocalChatInspection.current
         val tools = state.blocks.flatMap { block -> when (block) {
             is ToolCallBlock -> listOf(block)
@@ -686,9 +722,8 @@ internal fun ChatScreen(
                         Text(block.tool.description ?: block.tool.nativeTitle ?: block.tool.name, maxLines = 2)
                     }
                 }
-                item { Text("待处理请求", Modifier.padding(top = 12.dp)) }
-                val requests = task.status?.requests
-                if (requests.isNullOrEmpty()) item { Text(if (requests == null) "待同步" else "暂无", style = MaterialTheme.typography.bodySmall) }
+                val requests = task?.status?.requests
+                if (!requests.isNullOrEmpty()) item { Text("待处理请求", Modifier.padding(top = 12.dp)) }
                 items(requests.orEmpty(), key = { it.sessionId + ":" + it.requestId }) { request ->
                     TextButton(onClick = {
                         resultsOpen = false
@@ -700,7 +735,7 @@ internal fun ChatScreen(
                             (if (request.kind == "permission") " · 审批" else " · 问题"))
                     }
                 }
-                items(task.members.filter { it.outcome == "failed" }, key = { it.memberId }) { member ->
+                items(task?.members.orEmpty().filter { it.outcome == "failed" }, key = { it.memberId }) { member ->
                     Text(member.result?.take(500) ?: "成员 ${member.memberId.take(8)} 的执行失败", Modifier.padding(top = 8.dp))
                 }
             }
@@ -841,11 +876,18 @@ private fun ChatModePill(label: String, selected: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boolean, waiting: Boolean, retry: () -> Unit) {
+private fun ChatTitle(
+    header: ChatHeaderUi, flavor: String?, reconnecting: Boolean, waiting: Boolean, retry: () -> Unit,
+    onSwitch: (() -> Unit)?,
+) {
     Row(
         modifier = Modifier
             .heightIn(min = 44.dp)
-            .then(if (reconnecting) Modifier.clickable(onClick = retry) else Modifier),
+            .then(when {
+                reconnecting -> Modifier.clickable(onClick = retry)
+                onSwitch != null -> Modifier.clickable(onClickLabel = "切换窗口", onClick = onSwitch)
+                else -> Modifier
+            }),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -855,7 +897,7 @@ private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boole
                 modifier = Modifier.size(18.dp),
             )
         }
-        Column(verticalArrangement = Arrangement.Center) {
+        Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.Center) {
             Text(
                 text = header.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -865,7 +907,7 @@ private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boole
             )
             val status = when {
                 reconnecting -> stringResource(R.string.chat_reconnecting_retry)
-                !header.active -> "休眠"
+                !header.active -> "已停止"
                 waiting -> "待处理"
                 header.thinking -> "运行中"
                 else -> null
@@ -881,6 +923,9 @@ private fun ChatTitle(header: ChatHeaderUi, flavor: String?, reconnecting: Boole
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (!reconnecting && onSwitch != null) {
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "切换窗口", modifier = Modifier.size(18.dp))
         }
     }
 }

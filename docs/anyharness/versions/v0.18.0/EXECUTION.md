@@ -65,7 +65,12 @@
 
 ### Handoff Snapshot
 
-待执行。
+本地功能通过。手机增加「动态」页与聊天标题切换面板。可按最后更新查看未读、标记稍后跟进，或从原窗口直接看文件、改动、任务结果和同目录新建。电脑任务卡将后台和定时两类信息分开显示。
+
+- Android 下 `./gradlew.bat --no-configuration-cache :core:data:testDebugUnitTest --tests "*LastSeenStoreTest" :app:testDebugUnitTest --tests "*SessionNavigatorTest" :app:assembleDebug`。两组新测试分别先编译失败（1），实现后合跑退出 0，共 9 项。覆盖版本、持久化、目录身份、搜索和排序。
+- `bun test hub/src/web/routes/sessionReadState.test.ts desktop/src/ui/logic.test.js desktop/src/workspace-consistency.test.cjs` 退出 0，10 项通过。
+- `adb -s emulator-5586 install -r`、`input`、`uiautomator dump`、`screencap` 退出 0。API 35 模拟器上按同目录和 Codex 组合筛选，往返两次草稿仍在，一次返回到首页。打开文件和结果面板，模拟 Agent 无 Git 数据。两个窗口标未读后只将 Atlas 搜索结果标已读，另一个仍在。检查正常与 130% 字号。
+- 未连接实体手机，真机布局复核仍待做。继续本地双端交付，保留真机验收项。
 
 ## Stage 5 双端验收
 

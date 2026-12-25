@@ -302,10 +302,14 @@ internal fun WorkbenchTab(
                             TextButton(
                                 onClick = {
                                     scope.launch {
-                                        unreadSessions.forEach { s ->
-                                            hub.lastSeenStore.markSeen(s.id, s.contentRevision ?: 0, s.readState)
+                                        try {
+                                            hub.lastSeenStore.markSeen(unreadSessions, readState)
+                                            onShowSnackbar("已将 ${unreadSessions.size} 个会话标为已读", null, null)
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (_: Exception) {
+                                            actionError = "未能保存已读状态，请重试"
                                         }
-                                        onShowSnackbar("已将 ${unreadSessions.size} 个会话全部标为已读", null, null)
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),

@@ -456,6 +456,14 @@ fun HapiNavigation() {
                     )
                 },
                 onBack = closeChat,
+                onSwitchSession = if (assignedShare != null) null else { target ->
+                    if (target != sessionId && navController.currentBackStackEntry == entry &&
+                        graph.activeHubGraph.value === hubGraph) {
+                        navController.navigate(Routes.chat(target)) {
+                            popUpTo(Routes.CHAT) { inclusive = true }
+                        }
+                    }
+                },
                 onNavigateToSession = { supersededId ->
                     // Resume/reopen handed the conversation to a different id:
                     // replace this chat entry with the superseding session.

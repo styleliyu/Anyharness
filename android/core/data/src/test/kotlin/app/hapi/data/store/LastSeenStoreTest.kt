@@ -13,6 +13,41 @@ import kotlinx.coroutines.test.runTest
 
 class LastSeenStoreTest {
     @Test
+    fun `batch persists only selected heads and preserves newer work`() = runTest {
+        val dir = Files.createTempDirectory("seen-batch").toFile()
+        val store = LastSeenStore(backgroundScope, dir)
+        val rows = listOf(summary("a").copy(contentRevision = 3), summary("b").copy(contentRevision = 4))
+        store.markSeen(rows)
+        val cold = LastSeenStore(backgroundScope, dir)
+        assertEquals(setOf("a", "b"), cold.state.value.pending.keys)
+        assertFalse(LastSeenStore.isUnread(rows[0], cold.state.value))
+        assertTrue(LastSeenStore.isUnread(rows[0].copy(contentRevision = 4), cold.state.value))
+        assertTrue(LastSeenStore.isUnread(summary("other").copy(contentRevision = 2), cold.state.value))
+        assertFalse(cold.markUnread(rows[0]))
+    }
+
+    @Test
+    fun `remind me uses the acknowledged version and waits for the hub`() = runTest {
+        val store = LastSeenStore(backgroundScope)
+        val row = summary("agent").copy(contentRevision = 2, readState = SessionReadState(2, false, 1))
+        assertFalse(store.markUnread(row))
+        store.configure("default") { id, request ->
+            assertEquals("agent", id)
+            assertEquals("unread", request.type)
+            assertEquals(1L, request.expectedVersion)
+            assertFalse(LastSeenStore.isUnread(row, store.state.value))
+            SessionReadState(2, true, 2)
+        }
+        assertTrue(store.markUnread(row))
+        assertTrue(LastSeenStore.isUnread(row, store.state.value))
+        store.setForeground(false)
+        store.markSeen(listOf(row))
+        assertFalse(LastSeenStore.isUnread(row, store.state.value))
+        assertEquals(2L, store.state.value.pending[row.id]?.request?.expectedVersion)
+        assertFalse(store.markUnread(row))
+    }
+
+    @Test
     fun `observed revisions and outbox persist together and are scoped`() = runTest {
         val dir = Files.createTempDirectory("read-state").toFile()
         val store = LastSeenStore(backgroundScope, dir, "alice")

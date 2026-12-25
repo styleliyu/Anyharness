@@ -17,12 +17,12 @@ function activity(row) {
     if (progress?.total > 0 && progress.completed >= 0 && progress.completed <= progress.total) {
         bits.push(`<span class="task-progress"><progress max="${escapeHtml(progress.total)}" value="${escapeHtml(progress.completed)}" aria-label="待办进度"></progress>待办 ${escapeHtml(progress.completed)}/${escapeHtml(progress.total)}</span>`);
     }
-    if (row.backgroundTaskCount > 0) bits.push(`后台任务 ${escapeHtml(row.backgroundTaskCount)}`);
+    if (row.backgroundTaskCount > 0) bits.push(`<span>后台任务 ${escapeHtml(row.backgroundTaskCount)}</span>`);
     if (row.futureScheduledMessageCount > 0) {
         const at = row.nextScheduledAt > 0 ? new Date(row.nextScheduledAt).toLocaleString('zh-CN', {
             month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
         }) : '';
-        bits.push(`计划发送 ${escapeHtml(row.futureScheduledMessageCount)} 条${at ? ' · ' + escapeHtml(at) : ''}`);
+        bits.push(`<span>计划发送 ${escapeHtml(row.futureScheduledMessageCount)} 条${at ? ' · ' + escapeHtml(at) : ''}</span>`);
     }
     return bits.length ? `<div class="task-activity">${bits.join('')}</div>` : '';
 }

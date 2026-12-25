@@ -49,6 +49,7 @@ internal fun ChatHost(
     hub: app.hapi.companion.di.HubGraph? = null,
     onOpenProjectTask: (app.hapi.protocol.wire.HarnessTask) -> Unit = {},
     onOpenRequestSession: (String) -> Unit = {},
+    onSwitchSession: ((String) -> Unit)? = null,
 ) {
     val navigation = rememberNavController()
     val entry by navigation.currentBackStackEntryAsState()
@@ -61,6 +62,8 @@ internal fun ChatHost(
     val latestKeyboard by rememberUpdatedState(keyboard)
     val latestBack by rememberUpdatedState(onBack)
     val latestNavigate by rememberUpdatedState(onNavigateToSession)
+    val latestSwitch by rememberUpdatedState(onSwitchSession)
+    var switching by remember(viewModel) { mutableStateOf(false) }
     val latestTask by rememberUpdatedState(task)
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -134,6 +137,24 @@ internal fun ChatHost(
                         onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
                         transcriptList = transcriptList, readingState = reading,
                         task = latestTask, hub = hub,
+                        onSwitchSession = if (onSwitchSession == null || switching) null else { id ->
+                            if (!switching && id != viewModel.sessionId) {
+                                switching = true
+                                latestKeyboard?.hide()
+                                scope.launch {
+                                    try {
+                                        viewModel.persistComposerDraft()
+                                        latestSwitch?.invoke(id)
+                                    } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        snackbar.showSnackbar("切换失败，已保留当前窗口。")
+                                    } finally {
+                                        switching = false
+                                    }
+                                }
+                            }
+                        },
                         onOpenProjectTask = { item ->
                             pauseReading()
                             scope.launch { viewModel.persistComposerDraft(); onOpenProjectTask(item) }

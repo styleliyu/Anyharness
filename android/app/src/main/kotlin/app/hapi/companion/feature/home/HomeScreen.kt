@@ -12,6 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -53,15 +54,10 @@ import app.hapi.companion.feature.settings.UnifiedSettingsTab
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
 import app.hapi.data.auth.JwtPeek
+import app.hapi.data.store.LastSeenStore
 
-private enum class HomeTab { Workbench, Directories, Settings }
+private enum class HomeTab { Workbench, Directories, Activity, Settings }
 
-/**
- * Claude Editorial 3-tab mobile workbench home (PRD #fr-3 & DESIGN #arch-mobile-home):
- * - Single-layer editorial TopAppBar (zero multi-server left icon, zero syncing grey bar)
- * - 3 bottom tabs: 「工作台」 · 「工作目录」 · 「设置」
- * - Single thumb-zone 「＋ 新窗口」 FAB (never duplicated inside directory details or settings)
- */
 @Composable
 fun HomeScreen(
     viewModel: SessionListViewModel,
@@ -110,6 +106,10 @@ fun HomeScreen(
         deviceId = hubGraph?.session?.ensureFreshToken()?.let { JwtPeek.peek(it)?.deviceId }
     }
 
+    val seen = hubGraph?.lastSeenStore?.state?.collectAsState()?.value
+    val unreadCount = remember(sessions, seen) {
+        if (seen == null) 0 else sessions.count { isSubstantiveSession(it) && LastSeenStore.isUnread(it, seen) }
+    }
     val pendingTotal = remember(sessions) {
         sessions.filter { it.active && it.metadata?.lifecycleState != "archived" }.sumOf { it.pendingRequestsCount }
     }
@@ -185,6 +185,7 @@ fun HomeScreen(
                     editorialTitle = when (currentTab) {
                         HomeTab.Workbench -> "工作台"
                         HomeTab.Directories -> "工作目录"
+                        HomeTab.Activity -> "动态"
                         HomeTab.Settings -> "设置"
                     },
                     showSearchAction = currentTab != HomeTab.Settings,
@@ -242,7 +243,22 @@ fun HomeScreen(
                             onClick = { selectTab(HomeTab.Directories) },
                             colors = navColors,
                             icon = { Icon(Icons.AutoMirrored.Outlined.List, contentDescription = "工作目录") },
-                            label = { Text("工作目录") },
+                            label = { Text("目录") },
+                        )
+                        NavigationBarItem(
+                            selected = currentTab == HomeTab.Activity,
+                            onClick = { selectTab(HomeTab.Activity) },
+                            colors = navColors,
+                            icon = {
+                                BadgedBox(badge = {
+                                    if (unreadCount > 0) Badge(containerColor = MaterialTheme.colorScheme.secondary) {
+                                        Text(if (unreadCount > 99) "99+" else "$unreadCount", color = MaterialTheme.colorScheme.onSecondary)
+                                    }
+                                }) {
+                                    Icon(Icons.Outlined.Notifications, contentDescription = "动态")
+                                }
+                            },
+                            label = { Text("动态") },
                         )
                         NavigationBarItem(
                             selected = currentTab == HomeTab.Settings,
@@ -251,18 +267,18 @@ fun HomeScreen(
                             icon = { Icon(Icons.Outlined.Settings, contentDescription = "设置") },
                             label = { Text("设置") },
                         )
-                        if (currentTab != HomeTab.Settings && !inDirectoryDetail) {
+                        if (!inDirectoryDetail) {
                             Button(
                                 onClick = {
                                     newWindowRequest = null
                                     showQuickNewWindow = true
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                                 modifier = Modifier.padding(end = 12.dp),
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Text("新任务")
+                                Icon(Icons.Default.Add, contentDescription = "新任务")
+                                if (androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.25f) Text("新任务")
                             }
                         }
                     }
@@ -355,6 +371,9 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     },
+                    activity = {
+                        SessionNavigator(hubGraph, if (currentTab == HomeTab.Activity) homeSearchQuery else "", null, onOpenSession)
+                    },
                     settings = {
                         UnifiedSettingsTab(
                             activeHubUrl = activeHubUrl,
@@ -418,7 +437,7 @@ fun HomeScreen(
 }
 
 /**
- * Lazy-mount keep-alive host for the 3 primary home tabs (#11):
+ * Lazy-mount keep-alive host for the primary home tabs:
  * Each tab composes once on first visit and stays alive in composition so switching tabs
  * never destroys subtrees or re-triggers disk cache / SharedPreferences / diagnostic scans.
  * Only the active tab is measured and placed on screen, eliminating offscreen draw & touch cost.
@@ -428,20 +447,24 @@ private fun KeepAliveHomeTabs(
     currentTab: HomeTab,
     workbench: @Composable () -> Unit,
     directories: @Composable () -> Unit,
+    activity: @Composable () -> Unit,
     settings: @Composable () -> Unit,
 ) {
     var mountedWorkbench by remember { mutableStateOf(false) }
     var mountedDirectories by remember { mutableStateOf(false) }
+    var mountedActivity by remember { mutableStateOf(false) }
     var mountedSettings by remember { mutableStateOf(false) }
     when (currentTab) {
         HomeTab.Workbench -> mountedWorkbench = true
         HomeTab.Directories -> mountedDirectories = true
+        HomeTab.Activity -> mountedActivity = true
         HomeTab.Settings -> mountedSettings = true
     }
 
     val entries = buildList<Pair<HomeTab, @Composable () -> Unit>> {
         if (mountedWorkbench) add(HomeTab.Workbench to workbench)
         if (mountedDirectories) add(HomeTab.Directories to directories)
+        if (mountedActivity) add(HomeTab.Activity to activity)
         if (mountedSettings) add(HomeTab.Settings to settings)
     }
     val activeIndex = entries.indexOfFirst { it.first == currentTab }.coerceAtLeast(0)
