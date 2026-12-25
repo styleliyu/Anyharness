@@ -15,6 +15,7 @@ export const state = {
     sessions: [],
     sessionStatus: 'loading',
     windowPhase: 'all',
+    workspaceView: 'directories',
     collapsedMatches: new Set(),
     expandedWorkspaces: new Set(),
     devices: [],

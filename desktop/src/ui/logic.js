@@ -55,15 +55,13 @@ export function healthSummary(items) {
     };
 }
 
-/**
- * Canonical v0.10.0 session display status shared with Android & Hub (RL-2).
- */
 export function sessionDisplayStatus(session) {
     const lifecycle = session?.metadata?.lifecycleState;
     if (lifecycle === 'archived') {
         return { key: 'archived', label: '已归档', tone: 'muted' };
     }
     if ((session?.pendingRequestsCount ?? 0) > 0) {
+        if (!session.active) return { key: 'unresolved', label: '待核对', tone: 'warn' };
         if (session.pendingRequestKinds?.includes('input')) {
             return { key: 'needs_input', label: session.pendingRequestKinds.includes('permission') ? '待处理' : '等待回答', tone: 'warn' };
         }
@@ -73,19 +71,28 @@ export function sessionDisplayStatus(session) {
         return { key: 'running', label: '运行中', tone: 'ok' };
     }
     if (session?.active) {
-        return { key: 'completed', label: '已完成', tone: 'ok' };
+        return { key: 'idle', label: '本轮结束', tone: 'muted' };
     }
-    return { key: 'dormant', label: '休眠（可续聊）', tone: 'muted' };
+    return { key: 'dormant', label: '已停止', tone: 'muted' };
+}
+
+export function windowPhase(session) {
+    if (session.lifecycleState === 'archived') return 'archived';
+    if (session.active && session.pendingCount > 0) return 'pending';
+    if (session.active && session.thinking) return 'running';
+    if (session.active || session.hasConversationContent || session.pendingCount > 0 ||
+        session.unresolvedCount > 0 || session.backgroundTaskCount > 0 || session.futureScheduledMessageCount > 0) return 'history';
+    return null;
 }
 
 export function filterWindows(sessions, phase) {
-    const counts = { all: sessions.length, pending: 0, running: 0 };
+    const counts = { all: 0, pending: 0, running: 0, history: 0 };
     const rows = sessions.filter(session => {
-        const pending = session.active && session.pendingCount > 0;
-        const running = session.active && session.thinking && !pending;
-        if (pending) counts.pending++;
-        if (running) counts.running++;
-        return phase === 'all' || (phase === 'pending' ? pending : running);
+        const group = windowPhase(session);
+        if (!group || group === 'archived') return false;
+        counts.all++;
+        counts[group]++;
+        return phase === 'all' || group === phase;
     });
     return { counts, rows };
 }

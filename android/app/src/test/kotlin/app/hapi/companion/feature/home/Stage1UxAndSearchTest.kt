@@ -58,6 +58,25 @@ class Stage1UxAndSearchTest {
     }
 
     @Test
+    fun `history keeps unattended work safe and separates disconnected requests`() {
+        val idle = session("idle", "Idle")
+        val lost = session("lost", "Lost", active = false, pending = 2)
+        val empty = session("empty", "Empty", active = false).copy(hasConversationContent = false)
+        val scheduled = empty.copy(id = "later", futureScheduledMessageCount = 1)
+        val background = empty.copy(id = "job", backgroundTaskCount = 1)
+        val archived = session("old", "Old", lifecycleState = "archived")
+        val running = session("run", "Running", thinking = true)
+        val pending = session("ask", "Waiting", pending = 1)
+        val rows = listOf(idle, lost, empty, scheduled, background, archived, running, pending)
+        assertEquals(listOf(idle, lost, scheduled, background), rows.filter(WindowPhase.HISTORY::matches))
+        assertEquals("待核对", sessionDisplayStatus(lost).label)
+        assertEquals("本轮结束", sessionDisplayStatus(idle).label)
+        assertFalse(WorkbenchSearchMerger.canBulkDelete(scheduled))
+        assertFalse(WorkbenchSearchMerger.canBulkDelete(background))
+        assertTrue(rows.all { row -> WindowPhase.entries.drop(1).count { it.matches(row) } == if (isSubstantiveSession(row)) 1 else 0 })
+    }
+
+    @Test
     fun `waiting for input takes precedence over running`() {
         val waiting = session("ask", "Input", thinking = true, pending = 6)
         val running = session("run", "Build", thinking = true)

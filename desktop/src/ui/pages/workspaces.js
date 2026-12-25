@@ -10,7 +10,8 @@ import {
     agentShortLabel,
     originLabel
 } from '../store.js';
-import { sessionDisplayStatus, filterWindows } from '../logic.js';
+import { filterWindows } from '../logic.js';
+import { renderTaskBoard, taskStatus } from './tasks.js';
 
 const BUILTIN_FLAVOR_ORDER = ['agy', 'codex', 'dsh'];
 const FILTER_STORAGE_KEY = 'anyharness.desktop.selectedFlavors.v1';
@@ -100,13 +101,7 @@ function renderSessionGroups(ownerKey, matchedSessions, emptyHint) {
                 <span>${rows.length} 个窗口</span>
             </div>
             ${visibleRows.map(sess => {
-                const status = sessionDisplayStatus({
-                    active: sess.active,
-                    thinking: sess.thinking,
-                    pendingRequestsCount: sess.pendingCount,
-                    pendingRequestKinds: sess.pendingRequestKinds,
-                    metadata: { lifecycleState: sess.lifecycleState }
-                });
+                const status = taskStatus(sess);
                 const dotCls = status.tone === 'warn' ? 'error' : status.tone === 'ok' ? 'ok' : '';
                 const syncBadge = sess.bridgeChannel === 'desktop-bridge'
                     ? `<span class="origin-tag" style="color:var(--sage);border-color:var(--sage);" title="与桌面应用双向实时同步">桌面实时同步</span>`
@@ -162,6 +157,11 @@ export function renderWorkspacesPage() {
 
     const query = $('ws-search').value.trim().toLowerCase();
     const phase = state.windowPhase;
+    const taskView = state.workspaceView === 'tasks';
+    $('ws-heading').textContent = taskView ? '任务总览' : '工作目录';
+    for (const button of $('ws-view').querySelectorAll('button')) {
+        button.setAttribute('aria-pressed', String(button.dataset.view === state.workspaceView));
+    }
     const matches = ws => ws && [ws.name, ws.path].some(value => value?.toLowerCase().includes(query));
     const candidates = [];
     const owners = new Map();
@@ -178,7 +178,7 @@ export function renderWorkspacesPage() {
     notice.classList.toggle('hidden', online);
     notice.textContent = state.sessionStatus === 'error' ? '读取窗口失败，正在等待下次刷新。'
         : state.sessionStatus === 'offline' ? '服务已停止，仅显示本机目录。' : '正在同步窗口…';
-    setHtmlIfChanged($('ws-status'), Object.entries({ all: '全部窗口', pending: '待处理', running: '运行中' })
+    setHtmlIfChanged($('ws-status'), Object.entries({ all: '全部窗口', pending: '待处理', running: '运行中', history: '历史' })
         .map(([key, label]) => `<button type="button" data-phase="${key}" aria-pressed="${phase === key}">${label} <b>${online ? counts[key] : '—'}</b></button>`).join(''));
     const sessionsByWsKey = new Map();
     for (const session of rows) {
@@ -190,7 +190,12 @@ export function renderWorkspacesPage() {
     const filteredVisible = visible.filter(ws => sessionsByWsKey.has(ws.key) ||
         (phase === 'all' && matches(ws) && (!hasFilter || ws.sources?.some(src => selectedFlavors.has(src.toLowerCase())))));
 
-    if (!filteredVisible.length && !scratchSessions.length) {
+    if (taskView) {
+        const empty = online ? (phase !== 'all' || query || hasFilter ? '没有符合条件的任务。' : '新建窗口后，在这里查看各项目的任务。')
+            : '连接服务后可查看各目录的任务。';
+        setHtmlIfChanged(container, renderTaskBoard(rows, owners) ||
+            `<div class="empty-block">${empty} <button type="button" class="link-inline" data-show-directories>查看目录</button></div>`);
+    } else if (!filteredVisible.length && !scratchSessions.length) {
         const msg = query || phase !== 'all' ? '没有匹配的窗口，请调整状态、Agent 或搜索词。' : hasFilter
             ? '当前筛选的 Agent 暂无匹配的工作目录或窗口，可点击「全部 Agent」恢复查看。'
             : '暂未发现对手机开放的工作目录；可点击右上角「重新扫描」或「添加目录」。';
@@ -280,6 +285,12 @@ export function renderWorkspacesPage() {
         setHtmlIfChanged(container, cards.join(''));
     }
 
+    const archived = candidates.filter(row => row.lifecycleState === 'archived');
+    const archive = $('ws-archived');
+    archive.hidden = phase !== 'all' || !archived.length;
+    const archiveList = $('ws-archive-list');
+    $('ws-archive-toggle').textContent = `已归档 · ${archived.length} ${archiveList.hidden ? '▾' : '▴'}`;
+    setHtmlIfChanged(archiveList, archive.hidden || archiveList.hidden ? '' : renderSessionGroups('archived', archived, ''));
     const hiddenBanner = $('hidden-ws-banner');
     if (hidden.length) {
         $('hidden-ws-summary').textContent = `另有 ${hidden.length} 个工作目录当前已对手机隐藏。`;
@@ -294,7 +305,37 @@ export function bindWorkspacesEvents({ switchPage, refreshWorkspacesAndSessions 
         state.collapsedMatches.clear();
         renderWorkspacesPage();
     }
+    $('ws-archive-toggle').addEventListener('click', event => {
+        const list = $('ws-archive-list');
+        list.hidden = !list.hidden;
+        event.currentTarget.setAttribute('aria-expanded', String(!list.hidden));
+        renderWorkspacesPage();
+    });
+    $('ws-view').addEventListener('click', event => {
+        const button = event.target.closest('[data-view]');
+        if (!button) return;
+        state.workspaceView = button.dataset.view;
+        renderWorkspacesPage();
+    });
     $('workspace-tree').addEventListener('click', event => {
+        const reveal = event.target.closest('[data-reveal-workspace]');
+        if (reveal || event.target.closest('[data-show-directories]')) {
+            state.workspaceView = 'directories';
+            const key = reveal?.dataset.revealWorkspace;
+            if (key) {
+                state.expandedWorkspaces.add(key);
+                state.collapsedMatches.delete(key);
+            } else {
+                state.windowPhase = 'all';
+                $('ws-search').value = '';
+            }
+            renderWorkspacesPage();
+            const target = Array.from($('workspace-tree').querySelectorAll('button[data-toggle-ws]'))
+                .find(button => button.dataset.toggleWs === key);
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: 'center' });
+            return;
+        }
         const toggle = event.target.closest('[data-toggle-ws]');
         if (!toggle) return;
         const key = toggle.dataset.toggleWs;

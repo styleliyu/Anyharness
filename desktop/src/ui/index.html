@@ -178,9 +178,13 @@
             <section class="page" id="page-workspaces">
                 <header class="page-head">
                     <div>
-                        <h1 class="page-title">工作目录</h1>
+                        <h1 class="page-title" id="ws-heading">工作目录</h1>
                     </div>
                     <div class="head-actions">
+                        <div id="ws-view" class="window-tabs" role="group" aria-label="查看方式">
+                            <button type="button" data-view="tasks" aria-pressed="false">任务</button>
+                            <button type="button" data-view="directories" aria-pressed="true">目录</button>
+                        </div>
                         <button type="button" class="btn btn-secondary" id="ws-rescan-btn">重新扫描</button>
                         <button type="button" class="btn btn-primary" id="ws-add-manual-btn">添加目录</button>
                     </div>
@@ -197,6 +201,10 @@
                     <div class="empty-block">正在聚合本机工作目录与会话…</div>
                 </div>
 
+                <section id="ws-archived" hidden>
+                    <button id="ws-archive-toggle" class="btn btn-secondary" type="button" aria-expanded="false" aria-controls="ws-archive-list"></button>
+                    <div id="ws-archive-list" hidden></div>
+                </section>
                 <div class="hidden-ws-banner hidden" id="hidden-ws-banner">
                     <span id="hidden-ws-summary"></span>
                     <button type="button" class="link-inline" id="goto-hidden-settings">前往「设置」恢复 →</button>

@@ -189,7 +189,7 @@ fun HapiNavigation() {
     // pairing screen; the landing destination consumes the link itself.
     val pendingBind by graph.pendingBindLink.collectAsState()
     LaunchedEffect(pendingBind) {
-        if (pendingBind != null) {
+        if (pendingBind != null && navController.currentDestination?.route != Routes.PAIRING_LANDING) {
             navController.navigateClearingBackStack(Routes.PAIRING)
         }
     }
@@ -595,10 +595,11 @@ fun HapiNavigation() {
                 val notice by graph.pairingNotice.collectAsState()
 
                 // Consume the deep link into the shared pairing ViewModel.
-                LaunchedEffect(pendingBind) {
+                LaunchedEffect(pendingBind, currentEntry) {
+                    if (currentEntry != entry) return@LaunchedEffect
                     pendingBind?.let { link ->
                         viewModel.prefillFromLink(link)
-                        graph.pendingBindLink.value = null
+                        graph.pendingBindLink.compareAndSet(link, null)
                     }
                 }
                 NavigateHomeOnSuccess(navController, state)

@@ -179,9 +179,10 @@ internal fun WorkbenchTab(
     }
     val recentLocalOrStopped = remember(localQueryMatches) {
         localQueryMatches
-            .filter(WorkbenchSearchMerger::isRecent)
+            .filter(WindowPhase.HISTORY::matches)
             .sortedWith(
-                compareByDescending<SessionSummary> { it.pinned == true || it.globalPinned == true }
+                compareByDescending<SessionSummary> { it.pendingRequestsCount > 0 }
+                    .thenByDescending { it.pinned == true || it.globalPinned == true }
                     .thenByDescending { it.updatedAt },
             )
     }
@@ -583,21 +584,22 @@ internal fun WorkbenchTab(
                 }
 
                 if (recentLocalOrStopped.isNotEmpty()) {
+                    val canFold = filter.phase == WindowPhase.ALL && recentLocalOrStopped.size > 4
                     item(key = "header-recent") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 6.dp)
-                                .clickable { showRecentStopped = !showRecentStopped },
+                                .clickable(enabled = canFold) { showRecentStopped = !showRecentStopped },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "最近会话 (${recentLocalOrStopped.size})",
+                                "历史窗口 · ${recentLocalOrStopped.size}",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (canFold) Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     if (showRecentStopped) "收起" else "展开",
                                     style = MaterialTheme.typography.labelMedium,
@@ -612,7 +614,7 @@ internal fun WorkbenchTab(
                             }
                         }
                     }
-                    val displayed = if (showRecentStopped) recentLocalOrStopped else recentLocalOrStopped.take(4)
+                    val displayed = if (showRecentStopped || !canFold) recentLocalOrStopped else recentLocalOrStopped.take(4)
                     items(displayed, key = { "recent-${it.id}" }) { row ->
                         SessionWindowRow(
                             session = row,
@@ -786,7 +788,7 @@ internal fun WorkbenchTab(
             onDismissRequest = { confirmBulkCleanup = false },
             title = { Text("批量清理已停止历史会话？") },
             text = {
-                Text("将删除 ${cleanupTargets.size} 条已停止的历史会话。保留已置顶和仍有待处理请求的窗口。")
+                Text("将删除 ${cleanupTargets.size} 条已停止的历史会话。保留已置顶、仍有请求、后台任务或计划发送的窗口。")
             },
             confirmButton = {
                 TextButton(
@@ -838,26 +840,30 @@ private fun WindowPhaseTabs(
                     color = if (active) selectedColor else androidx.compose.ui.graphics.Color.Transparent,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.selectable(active, role = Role.Tab) { onSelect(phase) }
-                            .padding(horizontal = 4.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            .padding(horizontal = 2.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
+                        counts?.get(phase)?.let { count ->
+                            Text(
+                                if (count > 99) "99+" else count.toString(),
+                                color = when {
+                                    phase == WindowPhase.PENDING && count > 0 -> MaterialTheme.colorScheme.tertiary
+                                    phase == WindowPhase.RUNNING && count > 0 -> MaterialTheme.colorScheme.secondary
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         Text(
                             phase.label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        counts?.get(phase)?.let { count ->
-                            Text(
-                                if (count > 99) "99+" else count.toString(),
-                                color = if (phase == WindowPhase.PENDING && count > 0) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
                     }
                 }
             }

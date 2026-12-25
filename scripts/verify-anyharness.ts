@@ -275,8 +275,10 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
             }))
             state.sessions = [
                 { id: 'ask', title: '检查工作区变更', flavor: 'codex', path: root + '/android', pendingCount: 6, active: true, thinking: true },
-                { id: 'run', title: '同步会话列表', flavor: 'agy', path: root, active: true, thinking: true, pendingCount: 0 },
-                { id: 'free', title: '整理发布说明', flavor: 'dsh', workspaceKind: 'scratch', active: true, pendingCount: 0 }
+                { id: 'run', title: '同步会话列表', flavor: 'agy', path: root, active: true, thinking: true, pendingCount: 0,
+                  todoProgress: { completed: 3, total: 5 }, updatedAt: Date.now() - 90000 },
+                { id: 'free', title: '整理发布说明', flavor: 'dsh', workspaceKind: 'scratch', active: true, pendingCount: 0 },
+                { id: 'lost', title: '检查配对 <示例>', flavor: 'codex', path: root, active: false, unresolvedCount: 2 }
             ]
             renderWorkspacesPage()
             const ids = () => Array.from(document.querySelectorAll('[data-session-id]'), el => el.dataset.sessionId).sort().join(',')
@@ -299,13 +301,30 @@ async function checkDesktop(runtime: Runtime): Promise<string> {
                 toggle.click()
             }
             document.getElementById('sidebar-theme-btn').click()
-            return document.documentElement.dataset.theme === 'dark' && ids() === 'ask,free,run'
+            if (document.documentElement.dataset.theme !== 'dark' || ids() !== 'ask,free,lost,run') return false
+            const tasks = () => document.querySelector('#ws-view [data-view="tasks"]').click()
+            tasks()
+            if (document.querySelectorAll('.task-row').length !== 4 || document.querySelector('progress')?.value !== 3) return false
+            document.querySelector('[data-phase="history"]').click()
+            if (ids() !== 'free,lost' || !document.querySelector('.task-list').innerText.includes('待核对')) return false
+            type('配对')
+            if (ids() !== 'lost' || !document.querySelector('.task-content h3').innerText.includes('<示例>')) return false
+            document.querySelector('[data-reveal-workspace]').click()
+            if (document.querySelector('.ws-name')?.textContent !== 'AnyHarness' || ids() !== 'lost') return false
+            type('')
+            document.querySelector('[data-phase="all"]').click()
+            tasks()
+            return ids() === 'ask,free,lost,run'
         })()`)
         assert(checked, 'workspace status, search, nested workspace, scratch and theme')
         if (output) {
             await Bun.sleep(180)
             const png = await evaluate<string>(page.webSocketDebuggerUrl, '', true)
-            writeFileSync(join(output, 'sessions-dark.png'), Buffer.from(png, 'base64'))
+            writeFileSync(join(output, 'tasks-dark.png'), Buffer.from(png, 'base64'))
+            await evaluate(page.webSocketDebuggerUrl, `document.querySelector('#ws-view [data-view="directories"]').click()`)
+            await Bun.sleep(150)
+            const directory = await evaluate<string>(page.webSocketDebuggerUrl, '', true)
+            writeFileSync(join(output, 'sessions-dark.png'), Buffer.from(directory, 'base64'))
         }
     } finally {
         await stop(app, true)

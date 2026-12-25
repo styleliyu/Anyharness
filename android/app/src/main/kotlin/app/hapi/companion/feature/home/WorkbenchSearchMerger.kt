@@ -13,14 +13,16 @@ enum class SearchTimeWindow(val labelZh: String, val maxAgeMs: Long?) {
 }
 
 enum class WindowPhase(val label: String) {
-    ALL("全部窗口"),
+    ALL("全部"),
     PENDING("待处理"),
-    RUNNING("运行中");
+    RUNNING("运行中"),
+    HISTORY("历史");
 
     fun matches(session: SessionSummary): Boolean = when (this) {
         ALL -> true
         PENDING -> session.active && session.metadata?.lifecycleState != "archived" && session.pendingRequestsCount > 0
         RUNNING -> session.active && session.metadata?.lifecycleState != "archived" && session.thinking && session.pendingRequestsCount == 0
+        HISTORY -> WorkbenchSearchMerger.isRecent(session)
     }
 }
 
@@ -59,6 +61,7 @@ object WorkbenchSearchMerger {
 
     fun canBulkDelete(session: SessionSummary): Boolean =
         !session.active && session.pendingRequestsCount == 0 && session.pinned != true &&
+            session.backgroundTaskCount == 0 && session.futureScheduledMessageCount == 0 &&
             session.globalPinned != true && !isArchived(session)
 
     fun isArchived(session: SessionSummary): Boolean =

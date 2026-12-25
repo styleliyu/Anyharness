@@ -1,6 +1,8 @@
 package app.hapi.companion.feature.home
 
-import android.text.format.DateUtils
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +25,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -111,21 +115,52 @@ internal fun SessionOriginBadge(origin: String?, modifier: Modifier = Modifier) 
     }
 }
 
+private val activityTime = DateTimeFormatter.ofPattern("M月d日 HH:mm")
+
+private fun formatActivityTime(epoch: Long) = Instant.ofEpochMilli(epoch).atZone(ZoneId.systemDefault()).format(activityTime)
+
 internal fun formatRelativeTime(timestampMs: Long?): String {
     if (timestampMs == null || timestampMs <= 0L) return ""
-    val now = System.currentTimeMillis()
-    if (now - timestampMs < 60_000L) return "刚刚"
-    return DateUtils.getRelativeTimeSpanString(
-        timestampMs,
-        now,
-        DateUtils.MINUTE_IN_MILLIS,
-        DateUtils.FORMAT_ABBREV_RELATIVE,
-    ).toString()
+    val minutes = (System.currentTimeMillis() - timestampMs) / 60_000L
+    return when {
+        minutes < 1 -> "刚刚"
+        minutes < 60 -> "${minutes}分钟前"
+        minutes < 1440 -> "${minutes / 60}小时前"
+        minutes < 10080 -> "${minutes / 1440}天前"
+        else -> Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+    }
 }
 
 internal fun isSubstantiveSession(session: SessionSummary): Boolean =
     session.metadata?.lifecycleState != "archived" &&
-        (session.hasConversationContent || session.active || session.pendingRequestsCount > 0)
+        (session.hasConversationContent || session.active || session.pendingRequestsCount > 0 ||
+            session.futureScheduledMessageCount > 0 || session.backgroundTaskCount > 0)
+
+@Composable
+internal fun SessionActivity(session: SessionSummary) {
+    val progress = session.todoProgress?.takeIf { it.total > 0 && it.completed in 0..it.total }
+    val details = buildList {
+        if (progress != null) add("待办 ${progress.completed}/${progress.total}")
+        if (!session.active && session.pendingRequestsCount > 0) add("${session.pendingRequestsCount} 项请求需重新核对")
+        if (session.backgroundTaskCount > 0) add("后台任务 ${session.backgroundTaskCount}")
+        if (session.futureScheduledMessageCount > 0) {
+            val time = session.nextScheduledAt?.takeIf { it > 0L }?.let(::formatActivityTime)
+            add("计划发送 ${session.futureScheduledMessageCount} 条" + (time?.let { " · $it" } ?: ""))
+        }
+    }
+    if (details.isEmpty()) return
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (progress != null) {
+            LinearProgressIndicator(
+                progress = { progress.completed.toFloat() / progress.total },
+                modifier = Modifier.width(66.dp),
+                color = MaterialTheme.colorScheme.secondary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            )
+        }
+        Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 @Composable
 internal fun PendingApprovalCard(
@@ -336,7 +371,6 @@ internal fun SessionWindowRow(
                     }
                 }
                 val isLargeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.25f
-                val compactStatusLabel = if (status.label.startsWith("休眠")) "休眠" else status.label
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -345,7 +379,7 @@ internal fun SessionWindowRow(
                     if (showFlavorBadge) AgentFlavorBadge(session.metadata?.flavor, showLabel = !isLargeFont)
                     if (!isLargeFont) SessionOriginBadge(session.metadata?.sessionOrigin)
                     Text(
-                        text = compactStatusLabel,
+                        text = status.label,
                         color = when {
                             status.priority == 0 -> MaterialTheme.colorScheme.primary
                             status.priority == 1 -> MaterialTheme.colorScheme.secondary
@@ -366,6 +400,7 @@ internal fun SessionWindowRow(
                         )
                     }
                 }
+                if (!WorkbenchSearchMerger.isArchived(session)) SessionActivity(session)
                 if (!searchSnippet.isNullOrBlank()) {
                     val accent = MaterialTheme.colorScheme.tertiary
                     val highlighted = remember(searchSnippet, matchStart, matchEnd, accent) {

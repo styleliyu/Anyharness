@@ -334,6 +334,7 @@ describe('persistent desktop configuration', () => {
             fs.readFileSync(path.join(__dirname, 'ui', 'store.js'), 'utf8'),
             fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'connect.js'), 'utf8'),
             fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'workspaces.js'), 'utf8'),
+            fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'tasks.js'), 'utf8'),
             fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'agents.js'), 'utf8'),
             fs.readFileSync(path.join(__dirname, 'ui', 'pages', 'settings.js'), 'utf8')
         ].join('\n');
