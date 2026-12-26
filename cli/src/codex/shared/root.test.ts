@@ -9,6 +9,7 @@ import { SharedCodexRoot, type RootHost } from './root';
 import { codexPlanProposalId } from './plan';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { asyncQuestionsForItem } from './asyncQuestions';
+import * as slashCommands from '@/modules/common/slashCommands';
 
 type NativeTurn = { id: string; status: string; items: unknown[] };
 type NativeRequest = { id: string | number; method: string; params: unknown };
@@ -99,6 +100,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
     await root.bind('thread', { model: 'mock', thread: { turns: [] } }, false);
     const native = root.client as unknown as {
         initialized: boolean;
+        settings: Record<string, unknown>;
         thread: { id: string; turns: NativeTurn[] };
         queue: Array<{ id: string; clientUserMessageId: string; input: unknown }>;
         notify(method: string, params: unknown): void;
@@ -115,6 +117,164 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         end,
     };
 }
+
+describe('shared Codex goal notices', () => {
+    async function execute(command: string, response: unknown, method: string, extra: Record<string, unknown> = {}) {
+        const { root } = await fixture();
+        const list = vi.spyOn(slashCommands, 'listSlashCommands').mockResolvedValue([]);
+        const request = vi.spyOn(root.client, 'request');
+        const notice = vi.spyOn(root.session, 'sendSessionEvent');
+        try {
+            if (response instanceof Error) request.mockRejectedValueOnce(response);
+            else request.mockResolvedValueOnce(response);
+            const result = await root['command'](command);
+            expect(result).toBeNull();
+            expect(request).toHaveBeenCalledWith(`thread/goal/${method}`, { threadId: 'thread', ...extra });
+            expect(notice).toHaveBeenCalledTimes(1);
+            const event = notice.mock.calls[0][0];
+            if (event.type !== 'message') throw new Error('Expected a goal notice');
+            return event.message;
+        } finally {
+            list.mockRestore();
+            request.mockRestore();
+            notice.mockRestore();
+        }
+    }
+
+    it('shows only the goal text, status, counts and timestamps for the current thread', async () => {
+        const message = await execute('/goal', {
+            goal: {
+                threadId: 'thread', objective: '修复分页\n保留测试', status: 'budgetLimited',
+                tokenBudget: 15000, tokensUsed: 0, timeUsedSeconds: 42, createdAt: 1700000000, updatedAt: 1700000001000,
+                sessionId: 'private-session', internal: { apiKey: 'private' }
+            },
+            requestId: 'private-request'
+        }, 'get');
+        expect(message).toBe([
+            '当前目标 · 已达预算上限', '修复分页', '保留测试',
+            '已用 0 token · 预算 15,000 token · 用时 42 秒',
+            '创建于 2023-11-14 22:13:20 UTC', '更新于 2023-11-14 22:13:21 UTC'
+        ].join('\n'));
+    });
+
+    it('keeps explicit zero and unset budgets distinct from missing data across mutations', async () => {
+        const goal = { threadId: 'thread', objective: '写测试', status: 'active' };
+        expect(await execute('/goal 写测试', { goal }, 'set', { objective: '写测试' })).toBe('当前目标 · 进行中\n写测试');
+        expect(await execute('/goal pause', { goal: { ...goal, status: 'paused', tokenBudget: 0, timeUsedSeconds: 0 } },
+            'set', { status: 'paused' })).toBe('当前目标 · 已暂停\n写测试\n预算 0 token · 用时 0 秒');
+        expect(await execute('/goal resume', { goal: { ...goal, tokenBudget: null } }, 'set', { status: 'active' }))
+            .toBe('当前目标 · 进行中\n写测试\n未设置 token 预算');
+    });
+
+    it('distinguishes empty, cleared, unchanged and unconfirmed goals', async () => {
+        expect(await execute('/goal', { goal: null }, 'get')).toBe('当前没有设置目标。');
+        expect(await execute('/goal clear', { cleared: true }, 'clear')).toBe('已清除当前目标。');
+        expect(await execute('/goal clear', { cleared: false }, 'clear')).toContain('本次未清除');
+        expect(await execute('/goal clear', { cleared: 'true' }, 'clear')).toContain('尚未确认');
+        expect(await execute('/goal pause', { goal: null }, 'set', { status: 'paused' })).toContain('尚未确认');
+    });
+
+    it('never serializes unknown fields, another thread or native request errors', async () => {
+        const fallback = '暂时无法确认当前目标，请稍后用 /goal 查询。';
+        expect(await execute('/goal', { debug: 'secret' }, 'get')).toBe(fallback);
+        expect(await execute('/goal', { goal: { threadId: 'other', objective: 'secret' } }, 'get')).toBe(fallback);
+        expect(await execute('/goal', { goal: {
+            threadId: 'thread', objective: '当前目标正文', status: 'unknown-secret', tokensUsed: -1,
+            tokenBudget: 'secret', timeUsedSeconds: 0.25, createdAt: Number.MAX_SAFE_INTEGER
+        } }, 'get')).toBe('当前目标 · 状态未确认\n当前目标正文');
+        await expect(execute('/goal clear', new Error('requestId=private'), 'clear'))
+            .rejects.toThrow('目标操作尚未确认，请先用 /goal 核对当前状态。');
+    });
+});
+
+describe('native settings in session heartbeats', () => {
+    async function observe() {
+        const f = await fixture();
+        const heartbeat = vi.spyOn(f.root.session, 'keepAlive');
+        const report = () => heartbeat.mock.calls.at(-1)?.[2];
+        const update = async (threadSettings: Record<string, unknown>) => {
+            f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings });
+            await f.drain();
+            return report();
+        };
+        return { ...f, report, update };
+    }
+
+    it('reads /fast status from this thread without sending a turn or changing native settings', async () => {
+        const f = await observe();
+        const list = vi.spyOn(slashCommands, 'listSlashCommands').mockResolvedValue([]);
+        const request = vi.spyOn(f.root.client, 'request');
+        const notice = vi.spyOn(f.root.session, 'sendSessionEvent');
+        const check = async (message: string) => {
+            notice.mockClear();
+            request.mockClear();
+            expect(await f.root['command']('/fast status')).toBeNull();
+            expect(request).not.toHaveBeenCalled();
+            expect(notice).toHaveBeenCalledTimes(1);
+            expect(notice).toHaveBeenCalledWith({ type: 'message', message });
+        };
+        try {
+            await check('当前会话尚未上报服务档位。');
+            await f.update({ serviceTier: 'priority' });
+            await f.update({ model: 'another-model' });
+            f.native.notify('thread/settings/updated', { threadId: 'child', threadSettings: { serviceTier: null } });
+            await f.drain();
+            await check('当前会话设置为 Fast 档。');
+            await f.update({ serviceTier: 'future-tier' });
+            await check('暂时无法识别当前会话上报的服务档位。');
+            await f.update({ serviceTier: null });
+            await check('当前会话设置为标准档。');
+        } finally {
+            list.mockRestore();
+        }
+    });
+
+    it('reports only confirmed native tiers and clears a previously known tier without changing native settings', async () => {
+        const f = await observe();
+        const request = vi.spyOn(f.root.client, 'request');
+        expect(await f.update({ model: 'mock', serviceTier: 'priority' })).toMatchObject({ serviceTier: 'fast' });
+        expect(await f.update({ model: 'mock', serviceTier: 'future-tier' })).toMatchObject({ serviceTier: null });
+        expect(f.root.freshParams().serviceTier).toBe('future-tier');
+        expect(await f.update({ model: 'mock', serviceTier: null })).toMatchObject({ serviceTier: 'standard' });
+        expect(await f.update({ model: 'mock', serviceTier: false })).toMatchObject({ serviceTier: null });
+        expect(request).not.toHaveBeenCalled();
+    });
+
+    it('merges field-only updates and distinguishes omitted values from explicit clears', async () => {
+        const f = await observe();
+        expect(await f.update({ model: 'mock', reasoningEffort: 'high' })).not.toHaveProperty('serviceTier');
+        expect(await f.update({ serviceTier: 'priority' })).toMatchObject({
+            model: 'mock', modelReasoningEffort: 'high', serviceTier: 'fast'
+        });
+        expect(await f.update({ model: 'mock', serviceTier: null })).toMatchObject({
+            modelReasoningEffort: 'high', serviceTier: 'standard'
+        });
+        const config = f.root.freshParams().config;
+        expect(await f.update({ effort: 'low' })).toMatchObject({ modelReasoningEffort: 'low', serviceTier: 'standard' });
+        expect(await f.update({ serviceTier: 'unknown' })).toMatchObject({ modelReasoningEffort: 'low', serviceTier: null });
+        expect(f.root.freshParams().config).toEqual(config);
+        expect((await f.root.applySettings({})).applied).toEqual(f.report());
+        expect(await f.update({ effort: null })).toMatchObject({ modelReasoningEffort: null, serviceTier: null });
+    });
+
+    it('reports the same observed effort in the settings RPC and subsequent heartbeats', async () => {
+        const f = await observe();
+        await f.update({ model: 'mock', effort: 'high', serviceTier: 'priority' });
+        const result = await f.root.applySettings({ serviceTier: 'standard' });
+        await f.drain();
+        expect(result.applied).toMatchObject({ modelReasoningEffort: 'high', serviceTier: 'standard' });
+        expect(f.report()).toEqual(result.applied);
+        expect(f.native.settings.serviceTier).toBeNull();
+    });
+
+    it('keeps the observed effort across resume and clears an unrecognized resumed tier', async () => {
+        const f = await observe();
+        await f.update({ model: 'mock', effort: 'high', serviceTier: 'priority' });
+        f.native.settings = { model: 'mock', serviceTier: 'unrecognized' };
+        f.native.abandoned();
+        await vi.waitFor(() => expect(f.report()).toMatchObject({ modelReasoningEffort: 'high', serviceTier: null }));
+    });
+});
 
 describe('native readiness after Hub reconnect', () => {
     it('replays readiness only after an activated root revalidates native history', async () => {

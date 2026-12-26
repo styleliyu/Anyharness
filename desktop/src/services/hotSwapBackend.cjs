@@ -146,6 +146,26 @@ async function hotSwapBackendExecutable({
     }
 }
 
+const ANDROID_RELEASE_NOTES = [
+    {
+        versionName: '0.20.0',
+        versionCode: 21,
+        text: [
+            '在工作台标记稍后跟进，回顾最近一天或一周的任务。',
+            '在对话和源码中查找内容，给改动加批注并记录审阅进度。',
+            '新建任务时可恢复草稿，配对详情和技术信息按需展开。'
+        ].join('\n')
+    }
+];
+
+function androidUpdateNotes(element, override) {
+    const explicit = typeof override === 'string' ? override.trim() : '';
+    const text = explicit || ANDROID_RELEASE_NOTES.find(release =>
+        release.versionName === element.versionName && release.versionCode === element.versionCode
+    )?.text;
+    return text?.slice(0, 500).replace(/[\ud800-\udbff]$/, '').trimEnd();
+}
+
 /**
  * Atomically publish Android APK and manifest.json (`updateProtocol: 1`) into
  * `<target>/resources/updates/` via `.tmp` + rename (zero process lock).
@@ -173,7 +193,7 @@ function atomicPublishAndroidUpdate({
         throw new Error('APK output-metadata.json 与 run.hapi.companion 不匹配');
     }
     const { size, sha256 } = sha256File(resolvedApk);
-    const cleanNotes = String(notes || '').trim();
+    const cleanNotes = androidUpdateNotes(element, notes);
     const manifest = {
         updateProtocol: 1,
         packageName: metadata.applicationId,
@@ -185,7 +205,7 @@ function atomicPublishAndroidUpdate({
         taskProtocol,
         apkPath: '/anyharness/android.apk',
         builtAt,
-        ...(cleanNotes ? { notes: cleanNotes.slice(0, 500) } : {})
+        ...(cleanNotes ? { notes: cleanNotes } : {})
     };
 
     fs.mkdirSync(targetUpdatesDir, { recursive: true });

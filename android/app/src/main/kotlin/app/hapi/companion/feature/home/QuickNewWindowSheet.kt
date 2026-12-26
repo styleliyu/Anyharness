@@ -1,48 +1,51 @@
 package app.hapi.companion.feature.home
 
-import androidx.compose.foundation.BorderStroke
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,19 +57,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.ui.components.AgentFlavorIcon
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.feature.newsession.LaunchAccount
+import app.hapi.companion.feature.newsession.NewSessionPrefsData
+import app.hapi.companion.feature.newsession.QuickLaunchApproval
+import app.hapi.companion.feature.newsession.QuickLaunchPermissionChanged
+import app.hapi.companion.feature.newsession.isCurrentLaunchAccount
+import app.hapi.companion.feature.newsession.launchAccount
 import app.hapi.companion.feature.settings.PromptLibrarySheet
+import app.hapi.companion.feature.settings.PromptTemplate
+import app.hapi.companion.feature.settings.SavedPrompt
 import app.hapi.companion.feature.settings.insertPrompt
 import app.hapi.companion.feature.settings.promptScope
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
+import app.hapi.companion.feature.taskwatch.ConfirmQuickLaunchWithoutApproval
 import app.hapi.companion.feature.taskwatch.NewTaskChoice
 import app.hapi.companion.feature.taskwatch.createDirectoryTask
 import app.hapi.companion.ui.components.HapiModalBottomSheet
-import app.hapi.companion.ui.components.SyncDialogSystemBars
 import app.hapi.companion.ui.components.hapiFilterChipColors
 import app.hapi.companion.di.LocalAppGraph
+import app.hapi.protocol.wire.Machine
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+private const val QUICK_SELECTION_CHANGED = "账号、电脑或选择已变化，请重新核对后再试。"
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -78,50 +92,122 @@ internal fun QuickNewWindowSheet(
     onCreated: (sessionId: String) -> Unit,
     onOpenAdvancedForm: (() -> Unit)? = null,
 ) {
+    val graph = LocalAppGraph.current
+    val openingHub = remember { hub }
+    val account = remember { launchAccount(hub) }
+    val activeHub by graph.activeHubGraph.collectAsState()
+    val registry by graph.hubRegistry.state.collectAsState()
+    val namespace by hub.namespace.collectAsState()
+    if (account == null || openingHub !== hub || activeHub !== hub ||
+        namespace != account.namespace || registry.pairingRevision != hub.pairingRevision ||
+        !isCurrentLaunchAccount(graph, hub, account)
+    ) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("暂时无法新建任务") },
+            text = { Text("无法确认当前账号和电脑。请返回工作台核对连接后重试。") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        )
+        return
+    }
+    androidx.compose.runtime.key(hub, account, initial?.key) {
+        QuickWindowContent(hub, account, initial, initialAgent, onDismiss, onCreated, onOpenAdvancedForm)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun QuickWindowContent(
+    hub: HubGraph,
+    account: LaunchAccount,
+    initial: DirectoryCandidate?,
+    initialAgent: String?,
+    onDismiss: () -> Unit,
+    onCreated: (String) -> Unit,
+    onOpenAdvancedForm: (() -> Unit)?,
+) {
+    val graph = LocalAppGraph.current
     val context = LocalContext.current
     val prefs = remember(context) { HarnessPrefs(context) }
-    val local = remember(context) { context.getSharedPreferences("anyharness_new_window", android.content.Context.MODE_PRIVATE) }
+    val legacy = remember(context) { context.getSharedPreferences("anyharness_new_window", Context.MODE_PRIVATE) }
+    val local = remember(context, account) {
+        context.getSharedPreferences("anyharness_quick_v2_${account.key}", Context.MODE_PRIVATE)
+    }
+    val drafts = remember(local, account) { QuickDraftStore(local, account) }
+    var savedDrafts by remember(drafts) { mutableStateOf(drafts.items()) }
+    var browsingDrafts by remember { mutableStateOf(false) }
+    var restored by remember { mutableStateOf<QuickDraftTarget?>(null) }
+    DisposableEffect(drafts) {
+        val listen = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key.startsWith("target:") || key.startsWith("review:")) savedDrafts = drafts.items()
+        }
+        local.registerOnSharedPreferenceChangeListener(listen)
+        onDispose { local.unregisterOnSharedPreferenceChangeListener(listen) }
+    }
     val scope = rememberCoroutineScope()
-    val machines by hub.machineStore.machines.collectAsState()
+    val machineSnapshot by hub.machineStore.machines.collectAsState()
+    val machines = remember(machineSnapshot, account) { launchMachines(account, machineSnapshot) }
     val projectState by hub.projectStore.state.collectAsState()
     val sessions by hub.sessionStore.sessions.collectAsState()
-    val quickPrompts by LocalAppGraph.current.quickPrompts.collectAsState()
-    val homeKey = "last:${hub.hubUrl.length}:${hub.hubUrl}"
+    val homeKey = account.quickLastDirectoryKey
     val candidates = remember(machines, projectState.snapshot.projects, sessions, initial) {
+        val online = machines.filter { it.active }.associateBy { it.id }
         launchDirectories(buildDirectoryGrouping(projectState.snapshot.projects, sessions, machines), machines, initial)
+            .mapNotNull { item -> online[item.machineId]?.let { QuickDirectory(account, item, it.createdAt) } }
     }
-    var customCandidate by remember(hub) { mutableStateOf<DirectoryCandidate?>(null) }
-    var browsingMachineFolder by remember { mutableStateOf(false) }
+    var customCandidate by remember { mutableStateOf<QuickDirectory?>(null) }
     val allCandidates = remember(candidates, customCandidate, machines) {
-        val extra = customCandidate?.takeIf { candidate -> machines.any { it.active && it.id == candidate.machineId } }
-        (listOfNotNull(extra) + candidates).distinctBy { it.key }
+        val extra = customCandidate?.takeIf { it.matches(machines) }?.let { original ->
+            val machine = machines.single { it.id == original.candidate.machineId }
+            original.copy(candidate = original.candidate.copy(machineLabel = machineLabel(machine, machines)))
+        }
+        (listOfNotNull(extra) + candidates).distinctBy { it.selectionKey }
     }
-    var targetKey by remember(hub, initial) { mutableStateOf(initial?.key ?: local.getString(homeKey, null)) }
-    val selectedCandidate = pickDirectory(allCandidates, targetKey)
+    var targetKey by remember {
+        mutableStateOf(if (initial == null) local.getString(homeKey, null) else null)
+    }
+    val selected = pickDirectory(allCandidates, targetKey, initial)
+    val selectedCandidate = selected?.candidate
     val targetMachineId = selectedCandidate?.machineId
-    val directoryKey = selectedCandidate?.key
-    var creating by remember { mutableStateOf(false) }
-    var error by remember(hub, directoryKey) { mutableStateOf<String?>(null) }
+    val directoryKey = selected?.selectionKey
+    var browsingMachineFolder by remember(directoryKey) { mutableStateOf(false) }
+    val latestDirectory by rememberUpdatedState(directoryKey)
+    var submitting by remember { mutableStateOf(false) }
+    var error by remember(directoryKey) { mutableStateOf<String?>(null) }
     var refresh by remember { mutableStateOf(0) }
-    var availableAgents by remember(hub, directoryKey, refresh) { mutableStateOf<List<String>>(emptyList()) }
-    var selectedAgent by remember(hub, directoryKey, refresh) { mutableStateOf<String?>(null) }
-    var loadingAgents by remember(hub, directoryKey, refresh) { mutableStateOf(selectedCandidate != null) }
+    var availableAgents by remember(directoryKey, refresh) { mutableStateOf<List<String>>(emptyList()) }
+    var launchSettings by remember(directoryKey, refresh) { mutableStateOf<NewSessionPrefsData?>(null) }
+    var selectedAgent by remember(directoryKey, refresh) { mutableStateOf<String?>(null) }
+    var loadingAgents by remember(directoryKey, refresh) { mutableStateOf(selectedCandidate != null) }
 
-    LaunchedEffect(hub, directoryKey, refresh) {
-        val target = selectedCandidate ?: return@LaunchedEffect
-        if (targetKey == null) targetKey = target.key
+    fun accountCurrent() = scope.isActive && isCurrentLaunchAccount(graph, hub, account)
+    fun directoryCurrent(directory: QuickDirectory) =
+        accountCurrent() && latestDirectory == directory.selectionKey && targetKey == directory.selectionKey &&
+            directory.matches(hub.machineStore.machines.value)
+
+    LaunchedEffect(directoryKey, refresh) {
+        val directory = selected ?: return@LaunchedEffect
+        val target = directory.candidate
+        if (targetKey == null) targetKey = directory.selectionKey
         error = null
         try {
+            if (!directoryCurrent(directory)) return@LaunchedEffect
+            val saved = local.getString(directory.lastAgentKey, null)
+            val pending = saved?.takeIf { local.contains("review:${directory.draftKey(it)}") }
+            val chosenDraft = restored?.takeIf { it.directory.selectionKey == directory.selectionKey }?.agent
+            selectedAgent = chosenDraft ?: pending
             val response = hub.session.api.getMachineAgentAvailability(target.machineId)
-            val ordered = orderLaunchAgents(response.agents.filter { it.available }.map { it.agent })
+            val settings = graph.newSessionPrefs(hub, account).readPrefs()
+            if (!directoryCurrent(directory)) return@LaunchedEffect
+            launchSettings = settings
+            val ordered = orderLaunchAgents(response.agents.filter { it.available && it.agent.isNotBlank() }.map { it.agent })
             availableAgents = ordered
             val recent = sessions.filter {
                 it.metadata?.machineId == target.machineId &&
                     sessionDirectoryPath(it)?.let { path -> isPathWithinDirectory(path, target.path) } == true
             }.maxByOrNull { it.updatedAt }?.metadata?.flavor
-            selectedAgent = listOfNotNull(
-                initialAgent?.takeIf { initial == null || target.key == initial.key },
-                local.getString("$homeKey:${target.key}", null), recent, prefs.lastAgent(null),
+            selectedAgent = chosenDraft ?: pending ?: listOfNotNull(
+                initialAgent?.takeIf { initial == null || target.key == initial.key }, saved, recent,
             ).firstOrNull { it in ordered } ?: ordered.firstOrNull()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -132,55 +218,121 @@ internal fun QuickNewWindowSheet(
         }
     }
 
-    val draftKey = selectedAgent?.let { selectedCandidate?.draftKey(hub.hubUrl, it) }
-    var promptField by remember(hub, draftKey) {
-        val saved = draftKey?.let { local.getString(it, null) }.orEmpty()
+    val draft = selectedAgent?.let { if (selected != null) QuickDraftTarget(selected, it) else null }
+    val draftKey = draft?.key
+    val latestDraft by rememberUpdatedState(draftKey)
+    val pendingDrafts by launchingDrafts.collectAsState()
+    val pendingHere = draftKey != null && draftKey in pendingDrafts
+    val creating = submitting || pendingHere
+    val reviewId = remember(draftKey, pendingHere, savedDrafts) { draft?.let { drafts.read(it).reviewId } }
+    var promptField by remember(draftKey, reviewId) {
+        val saved = draft?.let { drafts.read(it).text }.orEmpty()
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
     }
     val promptText = promptField.text
-    var promptsOpen by remember(hub, draftKey) { mutableStateOf(false) }
-    var reviewId by remember(draftKey) { mutableStateOf(draftKey?.let { local.getString("review:$it", null) }) }
-    fun updatePrompt(field: TextFieldValue) {
-        if (draftKey == null || creating || reviewId != null) return
-        val value = field.text
-        val changed = value != promptField.text
-        promptField = field
-        if (!changed) return
-        local.edit().apply {
-            if (value.isEmpty()) remove(draftKey) else putString(draftKey, value)
-            putString(homeKey, directoryKey)
-            putString("$homeKey:$directoryKey", selectedAgent)
-        }.apply()
+    val approval = draft?.let { target ->
+        launchSettings?.let { QuickLaunchApproval.resolve(it, target.directory.candidate.machineId, target.agent) }
+    }
+    var confirmPermission by remember(draftKey, promptText, reviewId, approval) { mutableStateOf(false) }
+    var promptsOpen by remember(draftKey) { mutableStateOf(false) }
+    var promptShortcut by remember(draftKey) { mutableStateOf<SavedPrompt?>(null) }
+    var clearReview by remember(draftKey) { mutableStateOf<QuickDraftValue?>(null) }
+    val hasLegacyDraft = remember(draftKey) {
+        val previous = selectedAgent?.let { selectedCandidate?.legacyDraftKey(hub.hubUrl, it) }
+        previous != null && (legacy.contains(previous) || legacy.contains("review:$previous"))
     }
 
-    fun launchTask() {
-        val target = selectedCandidate ?: return
-        val agent = selectedAgent ?: return
-        val key = draftKey ?: return
-        if (creating || reviewId != null || agent !in availableAgents) return
+    fun draftCurrent(key: String): Boolean {
+        val directory = selected ?: return false
+        val agent = selectedAgent ?: return false
+        return key == latestDraft && key == directory.draftKey(agent) && directoryCurrent(directory)
+    }
+
+    fun updatePrompt(field: TextFieldValue) {
+        val current = draft ?: return
+        if (submitting || current.key in launchingDrafts.value || !draftCurrent(current.key) || reviewId != null) return
+        if (field.text != promptField.text) {
+            if (!drafts.replace(current, QuickDraftValue(promptField.text), QuickDraftValue(field.text))) {
+                error = "草稿已在其他窗口更新，请重新选择。"
+                return
+            }
+            local.edit().putString(homeKey, current.directory.selectionKey)
+                .putString(current.directory.lastAgentKey, current.agent).apply()
+        }
+        promptField = field
+    }
+
+    fun matchesWindow(id: String, target: QuickDraftTarget): Boolean {
+        val detail = hub.sessionStore.currentDetail(id)
+        if (detail != null && (detail.id != id || detail.namespace != account.namespace)) return false
+        detail?.metadata?.let { if (!target.acceptsSession(it.machineId, it.path, it.flavor)) return false }
+        return hub.sessionStore.sessions.value.none { row ->
+            row.id == id && row.metadata?.let { !target.acceptsSession(it.machineId, it.path, it.flavor) } == true
+        }
+    }
+
+    fun launchTask(approved: QuickLaunchApproval) {
+        val current = draft ?: return
+        val directory = current.directory
+        val target = directory.candidate
+        val agent = current.agent
+        val key = current.key
+        if (submitting || key in launchingDrafts.value || reviewId != null || agent !in availableAgents ||
+            approved != approval || approved.agent != agent
+        ) return
         val message = promptText
-        val choice = NewTaskChoice(target.machineId, target.path, availableAgents)
-        creating = true
+        val choice = NewTaskChoice(target.machineId, target.path, availableAgents, directory.machineCreatedAt)
+        var expected = QuickDraftValue(message)
+        fun selectionCurrent(): Boolean = draftCurrent(key) && agent == selectedAgent && agent in availableAgents &&
+            drafts.read(current) == expected &&
+            expected.reviewId?.takeIf { it.isNotBlank() }?.let { matchesWindow(it, current) } != false
+        fun recordReview(id: String) {
+            val next = expected.copy(reviewId = id)
+            if (!drafts.replace(current, expected, next)) throw QuickSelectionChanged()
+            expected = next
+        }
+        if (!selectionCurrent()) {
+            error = QUICK_SELECTION_CHANGED
+            return
+        }
+        submitting = true
         error = null
         scope.launch {
             try {
-                prefs.saveLastAgent(agent, target.key)
-                local.edit().putString(homeKey, target.key).putString("$homeKey:${target.key}", agent).apply()
-                val sessionId = createDirectoryTask(context, hub, prefs, choice, agent)
-                if (message.isNotBlank()) {
-                    local.edit().putString("review:$key", sessionId).apply()
-                    sendOpeningMessage(message) { hub.session.api.sendMessage(sessionId, it) }
-                }
-                local.edit().remove(key).remove("review:$key").apply()
+                val sessionId = submitQuickLaunch(
+                    draftKey = key,
+                    message = message,
+                    isCurrent = ::selectionCurrent,
+                    create = { stillCurrent ->
+                        createDirectoryTask(
+                            context, hub, prefs, choice, approved, account, stillCurrent,
+                            beforeSpawn = { recordReview("") },
+                        )
+                    },
+                    rememberCreated = { id ->
+                        recordReview(id)
+                        local.edit().putString(homeKey, directory.selectionKey).putString(directory.lastAgentKey, agent).apply()
+                    },
+                    send = { id, request -> hub.session.api.sendMessage(id, request) },
+                )
+                if (!selectionCurrent() || !drafts.replace(current, expected, QuickDraftValue())) throw QuickSelectionChanged()
                 onDismiss()
                 onCreated(sessionId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                reviewId = local.getString("review:$key", null)
-                if (reviewId == null) error = "未确认窗口是否创建成功。请先在工作台核对，再决定是否重试。"
+            } catch (failure: Exception) {
+                if (draftCurrent(key) && drafts.read(current).reviewId == null) {
+                    error = when (failure) {
+                        is QuickSelectionChanged -> QUICK_SELECTION_CHANGED
+                        is QuickLaunchPermissionChanged -> {
+                            launchSettings = null
+                            "启动权限已变化，请重新读取并核对权限。"
+                        }
+                        else -> "暂时无法创建窗口，请核对电脑连接和所选助手。"
+                    }
+                }
             } finally {
-                creating = false
+                submitting = false
             }
         }
     }
@@ -193,16 +345,33 @@ internal fun QuickNewWindowSheet(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("新建任务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("新建任务", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (savedDrafts.isNotEmpty()) {
+                    TextButton(enabled = !creating, onClick = { if (accountCurrent()) browsingDrafts = true }) {
+                        Text("本机草稿 · ${savedDrafts.size}")
+                    }
+                }
                 if (onOpenAdvancedForm != null) {
-                    TextButton(enabled = !creating, onClick = { onDismiss(); onOpenAdvancedForm() }) { Text("高级选项") }
+                    TextButton(enabled = !creating, onClick = {
+                        if (accountCurrent() && !submitting) {
+                            onDismiss()
+                            onOpenAdvancedForm()
+                        }
+                    }) { Text("高级选项") }
                 }
             }
             Column(
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (onOpenAdvancedForm != null) {
+                    Text(
+                        "高级选项会打开独立表单，不带入这里的选择和指令。请重新核对电脑、目录和助手。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (allCandidates.isEmpty()) {
                     Text(
                         if (machines.none { it.active }) "还没有在线电脑。请先启动电脑端服务。"
@@ -218,20 +387,23 @@ internal fun QuickNewWindowSheet(
                     }
                     val choices = rememberLazyListState()
                     LaunchedEffect(directoryKey) {
-                        val index = allCandidates.indexOfFirst { it.key == directoryKey }
+                        val index = allCandidates.indexOfFirst { it.selectionKey == directoryKey }
                         if (index >= 0 && choices.layoutInfo.visibleItemsInfo.none { it.index == index }) choices.scrollToItem(index)
                     }
                     LazyRow(state = choices, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(allCandidates.size, key = { allCandidates[it].key }) { index ->
+                        items(allCandidates.size, key = { allCandidates[it].selectionKey }) { index ->
                             val item = allCandidates[index]
                             FilterChip(
-                                selected = directoryKey == item.key,
+                                selected = directoryKey == item.selectionKey,
                                 enabled = !creating,
                                 onClick = {
-                                    targetKey = item.key
-                                    local.edit().putString(homeKey, item.key).apply()
+                                    if (!submitting && accountCurrent() && item.matches(hub.machineStore.machines.value)) {
+                                        restored = null
+                                        targetKey = item.selectionKey
+                                        local.edit().putString(homeKey, item.selectionKey).apply()
+                                    } else error = QUICK_SELECTION_CHANGED
                                 },
-                                label = { Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = { Text(item.candidate.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 colors = hapiFilterChipColors(),
                             )
                         }
@@ -242,7 +414,7 @@ internal fun QuickNewWindowSheet(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (selectedCandidate != null) {
+                if (selected != null) {
                     if (loadingAgents) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     } else if (availableAgents.isEmpty()) {
@@ -253,20 +425,46 @@ internal fun QuickNewWindowSheet(
                                 FilterChip(
                                     selected = selectedAgent == agent,
                                     enabled = !creating,
-                                    onClick = { selectedAgent = agent; error = null },
+                                    onClick = {
+                                        if (!submitting && directoryCurrent(selected) && agent in availableAgents) {
+                                            restored = null
+                                            selectedAgent = agent
+                                            error = null
+                                            local.edit().putString(homeKey, selected.selectionKey)
+                                                .putString(selected.lastAgentKey, agent).apply()
+                                        } else error = QUICK_SELECTION_CHANGED
+                                    },
                                     label = { Text(agentDisplayName(agent)) },
                                     leadingIcon = { AgentFlavorIcon(flavor = agent) },
                                     colors = hapiFilterChipColors(),
                                 )
                             }
                         }
-                        if (selectedAgent == "agy") {
-                            Text("AGY 在后台运行，不支持逐条弹窗审批。", style = MaterialTheme.typography.bodySmall)
+                        if (approval != null && reviewId == null) {
+                            Text(
+                                "权限 · ${approval.description}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (approval.skipsApproval) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else if (launchSettings == null) {
+                            TextButton(enabled = !creating, onClick = { refresh++ }) { Text("重新读取权限") }
                         }
                     }
                 }
 
                 if (draftKey != null) {
+                    val restoredAgent = selectedAgent
+                    if (!loadingAgents && restoredAgent != null && restoredAgent !in availableAgents) {
+                        Text(
+                            "这份草稿使用 ${agentDisplayName(restoredAgent)}。目前无法确认该助手可用，已暂停创建。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (hasLegacyDraft) Text(
+                        "旧版草稿无法确认所属账号，已原样留在本机，不自动填入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     OutlinedTextField(
                         value = promptField,
                         onValueChange = ::updatePrompt,
@@ -279,27 +477,36 @@ internal fun QuickNewWindowSheet(
                         maxLines = 5,
                     )
                     if (reviewId == null) {
+                        val quickPrompts by LocalAppGraph.current.quickPrompts.collectAsState(initial = emptyList())
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             AssistChip(
                                 enabled = !creating,
                                 onClick = { promptsOpen = true },
                                 label = { Text("常用指令", color = MaterialTheme.colorScheme.primary) },
                             )
-                            quickPrompts.forEach { phrase ->
-                                AssistChip(
+                            quickPrompts.forEach { prompt ->
+                                QuickPromptChip(
+                                    prompt = prompt,
                                     enabled = !creating,
-                                    onClick = { updatePrompt(insertPrompt(promptField.text, promptField.selection.end, phrase)) },
-                                    label = { Text(phrase, maxLines = 1) },
+                                    onInsert = { updatePrompt(insertPrompt(promptField.text, promptField.selection.end, it)) },
+                                    onFill = { promptShortcut = prompt },
                                 )
                             }
                         }
                         if (promptText.isNotEmpty()) Text(
-                            "草稿已保存在本机，切换目录或 Agent 时分别保留。",
+                            "草稿留在本机，按账号、电脑、目录和助手分别保存。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    } else {
-                        Text("窗口已创建，首条指令的发送结果待核对。请先打开原窗口查看。", color = MaterialTheme.colorScheme.error)
+                    } else if (!creating) {
+                        Text(
+                            when {
+                                reviewId.isBlank() -> "窗口是否创建成功尚未确认，请先到工作台核对。不会自动重试。"
+                                promptText.isBlank() -> "窗口已创建，请先打开原窗口核对。"
+                                else -> "窗口已创建，首条指令的发送结果待核对。请先打开原窗口查看。"
+                            },
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -311,16 +518,30 @@ internal fun QuickNewWindowSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val review = reviewId
-                if (review != null && draftKey != null) {
+                if (!creating && review != null && draft != null) {
+                    val expected = QuickDraftValue(promptText, review)
+                    fun reviewCurrent() = draft.key !in launchingDrafts.value && draftCurrent(draft.key) &&
+                        drafts.read(draft) == expected
                     TextButton(onClick = {
-                        local.edit().remove("review:$draftKey").remove(draftKey).apply()
-                        reviewId = null
-                        promptField = TextFieldValue()
+                        if (reviewCurrent()) clearReview = expected else error = QUICK_SELECTION_CHANGED
                     }) { Text("清除草稿") }
-                    Button(onClick = { onDismiss(); onCreated(review) }) { Text("打开原窗口") }
+                    if (review.isBlank()) TextButton(onClick = onDismiss) { Text("关闭") }
+                    else Button(onClick = {
+                        if (reviewCurrent() && matchesWindow(review, draft)) {
+                            onDismiss()
+                            onCreated(review)
+                        } else error = QUICK_SELECTION_CHANGED
+                    }) { Text("打开原窗口") }
                 } else {
                     TextButton(enabled = !creating, onClick = onDismiss) { Text("关闭") }
-                    Button(enabled = !creating && draftKey != null && !loadingAgents, onClick = ::launchTask) {
+                    Button(
+                        enabled = !creating && approval != null && approval.agent in availableAgents && !loadingAgents,
+                        onClick = {
+                            if (approval != null) {
+                                if (approval.skipsApproval) confirmPermission = true else launchTask(approval)
+                            }
+                        },
+                    ) {
                         if (creating) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Text(if (creating) " 正在创建…" else if (promptText.isBlank()) "创建窗口" else "创建并发送")
                     }
@@ -330,28 +551,80 @@ internal fun QuickNewWindowSheet(
         }
     }
 
-    if (promptsOpen && draftKey != null && reviewId == null && !creating) {
-        val namespace by hub.namespace.collectAsState()
-        val machine = machines.firstOrNull { it.id == targetMachineId && it.namespace == namespace }
+    if (confirmPermission && approval?.skipsApproval == true && !creating) {
+        ConfirmQuickLaunchWithoutApproval(
+            sendImmediately = promptText.isNotBlank(),
+            onDismiss = { confirmPermission = false },
+            onConfirm = {
+                confirmPermission = false
+                launchTask(approval)
+            },
+        )
+    }
+    val clearing = clearReview
+    if (clearing != null && draft != null) {
+        AlertDialog(
+            onDismissRequest = { clearReview = null },
+            title = { Text("清除待核对的草稿？") },
+            text = {
+                Text("将删除这份本机草稿和待核对标记。电脑上的窗口和消息会保留，正在发送的指令也不会取消。请先核对原窗口。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (!draftCurrent(draft.key) || draft.key in launchingDrafts.value ||
+                        !drafts.replace(draft, clearing, QuickDraftValue())
+                    ) error = QUICK_SELECTION_CHANGED
+                    clearReview = null
+                }) { Text("确认清除") }
+            },
+            dismissButton = { TextButton(onClick = { clearReview = null }) { Text("取消") } },
+        )
+    }
+
+    if (browsingDrafts && !creating) {
+        QuickDraftBrowser(
+            items = savedDrafts,
+            machines = machines,
+            pending = pendingDrafts,
+            read = { if (accountCurrent()) drafts.read(it) else null },
+            onDismiss = { browsingDrafts = false },
+            onChoose = { target, snapshot ->
+                val directory = target.directory
+                if (accountCurrent() && target.key !in launchingDrafts.value &&
+                    directory.matches(hub.machineStore.machines.value) && drafts.read(target) == snapshot
+                ) {
+                    customCandidate = directory
+                    restored = target
+                    targetKey = directory.selectionKey
+                    local.edit().putString(homeKey, directory.selectionKey).putString(directory.lastAgentKey, target.agent).apply()
+                    refresh++
+                } else error = QUICK_SELECTION_CHANGED
+                browsingDrafts = false
+            },
+        )
+    }
+
+    if ((promptsOpen || promptShortcut != null) && draftKey != null && reviewId == null && !creating) {
         PromptLibrarySheet(
-            directory = promptScope(hub.hubUrl, namespace, machine?.id, selectedCandidate?.takeUnless { it.isScratch }?.path),
+            directory = promptScope(hub.hubUrl, account.namespace, targetMachineId, selectedCandidate?.takeUnless { it.isScratch }?.path),
             draft = promptField.text,
             onInsert = { updatePrompt(insertPrompt(promptField.text, promptField.selection.end, it)) },
-            onDismiss = { promptsOpen = false },
+            onDismiss = { promptsOpen = false; promptShortcut = null },
+            initialGlobalPrompt = promptShortcut,
         )
     }
 
     if (browsingMachineFolder && targetMachineId != null) {
-        val startPath = selectedCandidate?.takeUnless { it.isScratch }?.path
-            ?: machines.find { it.id == targetMachineId }?.metadata?.workspaceRoots?.firstOrNull()
-            ?: "D:\\"
-        val machineLabel = selectedCandidate?.machineLabel
-            ?: machines.find { it.id == targetMachineId }?.metadata?.displayName
-            ?: targetMachineId
+        val startPath = if (selected.candidate.isScratch) {
+            machines.firstOrNull { it.id == targetMachineId }?.metadata?.workspaceRoots?.firstOrNull { it.isNotBlank() }
+                ?: selected.candidate.path
+        } else selected.candidate.path
+        val machineLabel = selected.candidate.machineLabel
         MachineFolderBrowserDialog(
             hub = hub,
             machineId = targetMachineId,
             initialPath = startPath,
+            isCurrent = { directoryCurrent(selected) && !submitting },
             onDismiss = { browsingMachineFolder = false },
             onSelect = { chosenPath ->
                 val picked = DirectoryCandidate(
@@ -360,9 +633,11 @@ internal fun QuickNewWindowSheet(
                     displayName = displayNameForPath(chosenPath),
                     machineLabel = machineLabel,
                 )
-                customCandidate = picked
-                targetKey = picked.key
-                local.edit().putString(homeKey, picked.key).apply()
+                val directory = selected.copy(candidate = picked)
+                restored = null
+                customCandidate = directory
+                targetKey = directory.selectionKey
+                local.edit().putString(homeKey, directory.selectionKey).apply()
                 browsingMachineFolder = false
             },
         )
@@ -370,286 +645,98 @@ internal fun QuickNewWindowSheet(
 }
 
 @Composable
-private fun MachineFolderBrowserDialog(
-    hub: HubGraph,
-    machineId: String,
-    initialPath: String,
+internal fun QuickDraftBrowser(
+    items: List<QuickDraftItem>,
+    machines: List<Machine>,
+    pending: Set<String>,
+    read: (QuickDraftTarget) -> QuickDraftValue?,
+    onChoose: (QuickDraftTarget, QuickDraftValue) -> Unit,
     onDismiss: () -> Unit,
-    onSelect: (String) -> Unit,
 ) {
-    var currentPath by remember(initialPath) { mutableStateOf(initialPath) }
-    var entries by remember { mutableStateOf<List<app.hapi.protocol.wire.MachineDirectoryEntry>>(emptyList()) }
-    var hasLoadedOnce by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var showDelayedProgress by remember { mutableStateOf(false) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var filterQuery by remember { mutableStateOf("") }
-
-    // Only surface slim progress bar if directory listing takes > 150ms (zero flash on fast LAN, B18).
-    LaunchedEffect(loading) {
-        if (loading) {
-            delay(150)
-            showDelayedProgress = true
-        } else {
-            showDelayedProgress = false
-        }
+    var previewKey by remember { mutableStateOf<String?>(null) }
+    val preview = items.firstOrNull { it.target.key == previewKey }
+    val snapshot = preview?.let { read(it.target) }
+    fun title(target: QuickDraftTarget): String {
+        val directory = target.directory
+        val live = machines.singleOrNull { it.id == directory.candidate.machineId && it.createdAt == directory.machineCreatedAt }
+        val label = live?.let { machineLabel(it, machines) } ?: directory.candidate.machineLabel
+        return "$label · ${agentDisplayName(target.agent)}"
     }
-
-    LaunchedEffect(machineId, currentPath) {
-        loading = true
-        loadError = null
-        filterQuery = ""
-        try {
-            val res = hub.session.api.listMachineDirectory(machineId, currentPath, includeHidden = false)
-            if (!res.success) {
-                loadError = res.error ?: "无法读取该目录"
-            } else {
-                entries = res.entries.orEmpty().filter { it.type == "directory" }.sortedBy { it.name.lowercase() }
-                hasLoadedOnce = true
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (err: Exception) {
-            loadError = err.message ?: "无法读取电脑目录"
-        } finally {
-            loading = false
-        }
+    fun status(item: QuickDraftItem) = when {
+        item.target.key in pending -> "处理中"
+        item.reviewId == null -> "未发送"
+        item.reviewId.isBlank() -> "创建待核对"
+        else -> "已创建，待核对"
     }
-
-    val parentPath = remember(currentPath) {
-        val norm = currentPath.trimEnd('\\', '/')
-        val idx = maxOf(norm.lastIndexOf('\\'), norm.lastIndexOf('/'))
-        when {
-            idx < 0 -> null
-            idx == 2 && norm.length >= 2 && norm[1] == ':' -> norm.substring(0, 3)
-            idx > 0 -> norm.substring(0, idx).let { if (it.length == 2 && it[1] == ':') "$it\\" else it }
-            else -> null
-        }?.takeIf { !it.equals(currentPath, ignoreCase = true) }
-    }
-
-    val breadcrumbs = remember(currentPath) {
-        val isWin = currentPath.contains('\\') || (currentPath.length >= 2 && currentPath[1] == ':')
-        val sep = if (isWin) '\\' else '/'
-        val parts = currentPath.replace('\\', '/').trimEnd('/').split('/').filter { it.isNotEmpty() }
-        buildList {
-            var acc = ""
-            parts.forEachIndexed { idx, seg ->
-                acc = when {
-                    idx == 0 && isWin -> "$seg\\"
-                    idx == 0 && !isWin -> "/$seg"
-                    acc.endsWith("\\") || acc.endsWith("/") -> "$acc$seg"
-                    else -> "$acc$sep$seg"
-                }
-                add(seg to acc)
-            }
-        }
-    }
-
-    val filteredEntries = remember(entries, filterQuery) {
-        val q = filterQuery.trim()
-        if (q.isEmpty()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
-    }
-
-    androidx.compose.material3.AlertDialog(
+    AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("选择电脑目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TextButton(
-                    enabled = parentPath != null,
-                    onClick = { parentPath?.let { currentPath = it } },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text("↑ 上级", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        },
+        title = { Text(if (preview == null) "本机草稿" else "核对草稿") },
         text = {
-            SyncDialogSystemBars()
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Compact horizontal breadcrumb bar
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        if (breadcrumbs.isEmpty()) {
-                            Text(
-                                text = currentPath,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            breadcrumbs.forEachIndexed { idx, (label, path) ->
-                                if (idx > 0) {
-                                    Text(
-                                        text = "›",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                        modifier = Modifier.padding(horizontal = 2.dp),
-                                    )
-                                }
-                                val isLast = idx == breadcrumbs.lastIndex
-                                Surface(
-                                    onClick = { if (!isLast) currentPath = path },
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (isLast) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else androidx.compose.ui.graphics.Color.Transparent,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (isLast) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
+            if (preview == null) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                    items(items, key = { it.target.key }) { item ->
+                        TextButton(
+                            onClick = { previewKey = item.target.key },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(title(item.target))
+                                Text(item.target.directory.candidate.path, style = MaterialTheme.typography.bodySmall)
+                                Text(status(item), style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
                 }
-
-                // Quick folder filter input
-                OutlinedTextField(
-                    value = filterQuery,
-                    onValueChange = { filterQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("过滤当前目录文件夹…", style = MaterialTheme.typography.bodySmall) },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                )
-
-                // Fixed-height 320dp container: zero collapse/flicker during directory transitions (B18).
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth().height(320.dp),
+            } else {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        when {
-                            loadError != null && !loading -> {
-                                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                            !hasLoadedOnce && loading -> {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Text("正在读取电脑文件夹…", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                }
-                            }
-                            filteredEntries.isEmpty() -> {
-                                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        if (filterQuery.isNotBlank()) "未找到匹配「${filterQuery.trim()}」的文件夹" else "此目录下暂无子文件夹",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            else -> {
-                                androidx.compose.foundation.lazy.LazyColumn(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(vertical = 4.dp),
-                                ) {
-                                    items(filteredEntries.size, key = { filteredEntries[it].name }) { index ->
-                                        val item = filteredEntries[index]
-                                        val nextPath = if (currentPath.endsWith("\\") || currentPath.endsWith("/")) {
-                                            "$currentPath${item.name}"
-                                        } else {
-                                            val sep = if (currentPath.contains('\\')) '\\' else '/'
-                                            "$currentPath$sep${item.name}"
-                                        }
-                                        Surface(
-                                            onClick = { currentPath = nextPath },
-                                            color = androidx.compose.ui.graphics.Color.Transparent,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = app.hapi.companion.feature.files.FolderGlyph,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Text(
-                                                    text = item.name,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                if (item.isGitRepo == true) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                                    ) {
-                                                        Text(
-                                                            "Git",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = "›",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                                )
-                                            }
-                                        }
-                                        if (index < filteredEntries.lastIndex) {
-                                            HorizontalDivider(
-                                                modifier = Modifier.padding(start = 40.dp, end = 12.dp),
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (showDelayedProgress) {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .align(Alignment.TopCenter),
-                            )
-                        }
+                    Text(title(preview.target), style = MaterialTheme.typography.titleSmall)
+                    Text(preview.target.directory.candidate.path, style = MaterialTheme.typography.bodySmall)
+                    Text(status(preview))
+                    if (snapshot != null && snapshot.text.isNotEmpty()) {
+                        SelectionContainer { Text(snapshot.text) }
                     }
+                    Text(
+                        when {
+                            snapshot == null -> "当前账号已变化，请关闭后重新选择。"
+                            !preview.target.directory.matches(machines) -> "原电脑不可用，只能查看本机草稿。"
+                            preview.target.key in pending -> "操作尚未结束，请稍后核对结果。"
+                            else -> "恢复选择只切换电脑目录和助手，不会创建窗口或发送指令。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { onSelect(currentPath) }) {
-                Text("选择此目录")
+            if (preview != null && snapshot != null && preview.target.key !in pending &&
+                preview.target.directory.matches(machines)
+            ) {
+                TextButton(onClick = { onChoose(preview.target, snapshot) }) { Text("恢复选择") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("关闭") }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            if (preview != null) TextButton(onClick = { previewKey = null }) { Text("返回列表") }
         },
+    )
+}
+
+@Composable
+internal fun QuickPromptChip(
+    prompt: SavedPrompt,
+    enabled: Boolean,
+    onInsert: (String) -> Unit,
+    onFill: () -> Unit,
+) {
+    AssistChip(
+        enabled = enabled,
+        onClick = {
+            if (PromptTemplate.parse(prompt.body) == null) onInsert(prompt.body) else onFill()
+        },
+        label = { Text(prompt.body, maxLines = 1) },
     )
 }

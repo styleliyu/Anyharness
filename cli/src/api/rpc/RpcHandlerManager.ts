@@ -20,6 +20,7 @@ export class RpcHandlerManager {
     private readonly scopePrefix: string
     private readonly logger: (message: string, data?: any) => void
     private socket: Socket | null = null
+    private fileSearchController?: AbortController
 
     constructor(config: RpcHandlerConfig) {
         this.scopePrefix = config.scopePrefix
@@ -62,6 +63,7 @@ export class RpcHandlerManager {
     }
 
     onSocketConnect(socket: Socket): void {
+        if (this.socket && this.socket !== socket) this.cancelFileSearches()
         this.socket = socket
         for (const [prefixedMethod] of this.handlers) {
             socket.emit('rpc-register', { method: prefixedMethod })
@@ -70,6 +72,19 @@ export class RpcHandlerManager {
 
     onSocketDisconnect(): void {
         this.socket = null
+        this.cancelFileSearches()
+    }
+
+    /** Capture before awaiting path checks so a stale request cannot join a new connection. */
+    get fileSearchSignal(): AbortSignal {
+        this.fileSearchController ??= new AbortController()
+        return this.fileSearchController.signal
+    }
+
+    cancelFileSearches(): void {
+        const previous = this.fileSearchController
+        this.fileSearchController = undefined
+        previous?.abort()
     }
 
     getHandlerCount(): number {
@@ -83,6 +98,7 @@ export class RpcHandlerManager {
 
     clearHandlers(): void {
         this.handlers.clear()
+        this.cancelFileSearches()
         this.logger('Cleared all RPC handlers')
     }
 

@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.home
 
+import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
@@ -28,6 +29,7 @@ import app.hapi.companion.HapiApp
 import app.hapi.companion.R
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.di.LocalAppGraph
+import app.hapi.companion.feature.newsession.LaunchAccount
 import app.hapi.companion.feature.taskwatch.HarnessPrefs
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.data.auth.InMemoryCredentialStore
@@ -35,14 +37,18 @@ import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.data.store.MachineListStore
 import app.hapi.data.store.SessionListStore
 import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SyncEvent
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.awaitCancellation
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -73,7 +79,7 @@ class HomeScreenTest {
 
     @After fun cleanup() { hub.close() }
 
-    private fun seedSessions() {
+    private fun seedSessions(withTaskFocus: Boolean = false) {
         val now = System.currentTimeMillis()
         val flavor = HarnessPrefs(context).selectedAgentFlavors().firstOrNull() ?: "codex"
         fun add(id: String, title: String, ageHours: Long, running: Boolean = false) {
@@ -81,6 +87,9 @@ class HomeScreenTest {
             val session = Session(
                 id = id, namespace = "home-test", seq = 1, createdAt = updated, updatedAt = updated,
                 hasConversationContent = true, active = running, thinking = running, thinkingAt = updated,
+                globalPinned = withTaskFocus && id == "build",
+                pinned = withTaskFocus && id == "research",
+                backgroundTaskCount = if (withTaskFocus && id == "run") 2 else 0,
                 metadataVersion = 1, agentStateVersion = 1,
                 metadata = SessionMetadata("/repo/$id", "laptop", name = title, machineId = "laptop", flavor = flavor),
             )
@@ -120,6 +129,130 @@ class HomeScreenTest {
         seedSessions()
         compose.setContent { Content() }
         compose.onNodeWithContentDescription(label(R.string.sessions_search_open)).assertIsDisplayed()
+    }
+
+    @Test
+    fun quickDraftStorageRejectsStaleWritersAndKeepsUnrelatedAndLegacyRecordsUntouched() {
+        val name = "quick-launch-test-${UUID.randomUUID()}"
+        val storage = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val account = LaunchAccount("one", "team")
+        val store = QuickDraftStore(storage, account)
+        val other = QuickDraftStore(storage, account.copy(key = "two"))
+        val candidate = DirectoryCandidate("computer", "/work/first", "first", "书房")
+        val first = QuickDraftTarget(QuickDirectory(account, candidate, 10L), "codex")
+        val second = first.copy(directory = first.directory.copy(candidate = candidate.copy(path = "/work/second")))
+        val initial = QuickDraftValue()
+        val edited = QuickDraftValue("未发送的首条指令")
+        val uncertain = edited.copy(reviewId = "")
+        val confirmed = edited.copy(reviewId = "original")
+        val legacy = candidate.legacyDraftKey(hub.hubUrl, "codex")
+        try {
+            storage.edit().putString(legacy, "old").putString("review:$legacy", "unknown").apply()
+            assertTrue(store.items().isEmpty())
+            assertTrue(store.replace(first, initial, edited))
+            assertTrue(store.replace(second, initial, QuickDraftValue("其他任务")))
+            assertTrue(store.replace(first, edited, uncertain))
+            assertFalse(store.replace(first, edited, QuickDraftValue("late edit")))
+            assertTrue(store.replace(first, uncertain, confirmed))
+            assertFalse(store.replace(first, uncertain, initial))
+            assertFalse(other.replace(first, confirmed, initial))
+            assertTrue(other.items().isEmpty())
+            assertEquals(confirmed, store.read(first))
+            assertEquals(listOf(first, second), store.items().map { it.target })
+            assertEquals(1, storage.all.values.count { it.toString().contains(edited.text) })
+            assertTrue(store.replace(first, confirmed, initial))
+            assertEquals(second, store.items().single().target)
+            assertEquals("其他任务", store.read(second).text)
+            assertEquals("old", storage.getString(legacy, null))
+            assertEquals("unknown", storage.getString("review:$legacy", null))
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
+    fun quickDraftRecoveryOnlyPreviewsUntilExplicitChoiceAndNeverRedirectsToAReplacementMachine() {
+        val account = LaunchAccount("one", "team")
+        val machine = Machine("computer", "team", 1, 10, 1, true, 1, metadataVersion = 1, runnerStateVersion = 1)
+        val machines = mutableStateOf(listOf(machine))
+        val first = QuickDraftTarget(
+            QuickDirectory(account, DirectoryCandidate(machine.id, "/work/first", "first", "书房"), machine.createdAt),
+            "codex",
+        )
+        val second = first.copy(directory = first.directory.copy(candidate = first.directory.candidate.copy(path = "/work/second")))
+        val original = QuickDraftValue("只查看原指令", "original")
+        val other = QuickDraftValue("另一份草稿")
+        val selected = mutableListOf<Pair<QuickDraftTarget, QuickDraftValue>>()
+        val pending = mutableStateOf(emptySet<String>())
+        compose.setContent {
+            HapiTheme {
+                QuickDraftBrowser(
+                    items = listOf(QuickDraftItem(first, original.reviewId), QuickDraftItem(second, null)),
+                    machines = machines.value,
+                    pending = pending.value,
+                    read = { if (it == first) original else other },
+                    onChoose = { target, snapshot -> selected.add(target to snapshot) },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText(original.text).assertDoesNotExist()
+        compose.onNodeWithText("/work/first").performClick()
+        compose.onNodeWithText(original.text).assertExists()
+        compose.runOnIdle { pending.value = setOf(first.key) }
+        compose.onNodeWithText("恢复选择").assertDoesNotExist()
+        compose.runOnIdle {
+            pending.value = emptySet()
+            machines.value = listOf(machine.copy(createdAt = 11))
+        }
+        compose.onNodeWithText("恢复选择").assertDoesNotExist()
+        compose.onNodeWithText(original.text).assertExists()
+        compose.onNodeWithText("返回列表").performClick()
+        compose.runOnIdle { machines.value = listOf(machine) }
+        compose.onNodeWithText("/work/second").performClick()
+        compose.onNodeWithText(other.text).assertExists()
+        compose.onNodeWithText(original.text).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(selected.isEmpty()) }
+        compose.onNodeWithText("恢复选择").performClick()
+        compose.runOnIdle { assertEquals(listOf(second to other), selected) }
+    }
+
+    @Test
+    fun unverifiedQuickLaunchDoesNotExposeDraftAndRePairingTheSameAddressDismissesIt() {
+        val replacement = HubGraph(
+            hubUrl = hub.hubUrl,
+            pairingRevision = hub.pairingRevision + 1,
+            credentialStore = InMemoryCredentialStore(),
+            authEvents = { _, _ -> },
+            context = context.applicationContext,
+        )
+        val shown = mutableStateOf(hub)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalAppGraph provides (context.applicationContext as HapiApp).appGraph) {
+                    HapiTheme(dynamicColor = false) {
+                        HomeScreen(
+                            hubGraph = shown.value,
+                            activeHubUrl = hub.hubUrl,
+                            pairedHubs = listOf(hub.hubUrl),
+                            onSwitchHub = {}, onPairAnotherHub = {}, onSignOut = {},
+                            onOpenSession = { error("Unverified launch") },
+                        )
+                    }
+                }
+            }
+            compose.onNodeWithContentDescription("新任务").performClick()
+            compose.onNodeWithText("暂时无法新建任务").assertIsDisplayed()
+            compose.onNodeWithText("首条指令 · 可选").assertDoesNotExist()
+            compose.onNodeWithText("创建并发送").assertDoesNotExist()
+            compose.runOnIdle { shown.value = replacement }
+            compose.onNodeWithText("暂时无法新建任务").assertDoesNotExist()
+            compose.onNodeWithContentDescription("新任务").assertExists()
+            compose.runOnIdle { shown.value = hub }
+            compose.onNodeWithText("暂时无法新建任务").assertDoesNotExist()
+        } finally {
+            replacement.close()
+        }
     }
 
     private fun label(id: Int) = context.getString(id)
@@ -182,6 +315,46 @@ class HomeScreenTest {
         File(context.getExternalFilesDir(null), "toolbar-$name.png").outputStream().use {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
         }
+    }
+
+    @Test fun taskFocusSwitchesAcrossGroupsAndSurvivesSearchRestoration() {
+        seedSessions(withTaskFocus = true)
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Content() }
+        fun tasks(label: String, count: Int) = compose.onNodeWithContentDescription("任务筛选，$label，$count 个窗口")
+
+        tasks("全部任务", 4).assertIsNotSelected().performClick()
+        compose.onNodeWithText("后台任务 · 1").performClick()
+        tasks("后台任务", 1).assertIsSelected()
+        compose.onNodeWithText("Running task").assertIsDisplayed()
+        compose.onNodeWithText("Build API").assertDoesNotExist()
+        tasks("后台任务", 1).performClick()
+        compose.onNodeWithText("置顶 · 2").performClick()
+        tasks("置顶", 2).assertIsSelected()
+        compose.onNodeWithText("Running task").assertDoesNotExist()
+        compose.onNodeWithText("Build API").assertIsDisplayed()
+        compose.onNodeWithText("Research").assertIsDisplayed()
+        history().performClick()
+        timeFilter("全部时间").performClick()
+        compose.onNodeWithText("近 24 小时").performClick()
+        tasks("置顶", 1).assertIsSelected()
+        compose.onNodeWithText("Research").assertDoesNotExist()
+        compose.onNodeWithContentDescription("更多操作").performClick()
+        compose.onNodeWithText("取消全局置顶").assertIsDisplayed()
+        pressBack()
+        compose.onNodeWithContentDescription(label(R.string.sessions_search_open)).performClick()
+        compose.onNodeWithTag("home-search-input").performTextInput("Fix")
+        tasks("置顶", 0).assertIsSelected()
+        compose.onNodeWithText("Fix Android").assertDoesNotExist()
+        restoration.emulateSavedInstanceStateRestore()
+        tasks("置顶", 0).assertIsSelected()
+        history().assertIsSelected()
+        timeFilter("近 24 小时").assertIsSelected()
+        compose.onNodeWithText("查看全部任务").performClick()
+        tasks("全部任务", 1).assertIsNotSelected()
+        compose.onNodeWithText("Fix Android").assertIsDisplayed()
+        history().assertIsSelected()
+        compose.onNodeWithTag("home-search-input").assertTextEquals("Fix")
     }
 
     @Test fun closingSearchClearsTheQueryAndKeepsPhaseAndTimeFilters() {

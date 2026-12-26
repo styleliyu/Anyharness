@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
-import { registerRipgrepHandlers } from './ripgrep'
+import { createRipgrepRunner, registerRipgrepHandlers } from './ripgrep'
 
 const { runFileSearchMock } = vi.hoisted(() => ({ runFileSearchMock: vi.fn() }))
 
@@ -18,18 +18,55 @@ async function createTempDir(prefix: string): Promise<string> {
     return path
 }
 
+describe('file search coalescing', () => {
+    it('shares only identical pending searches on the same runner, then starts fresh', async () => {
+        runFileSearchMock.mockReset().mockResolvedValue({ exitCode: 0, stdout: 'file.ts\n', stderr: '' })
+        const run = createRipgrepRunner()
+        const args = ['--files']
+        const options = { query: 'file', limit: 10 }
+        const duplicates = Array.from({ length: 8 }, () => run([...args], 'root', { ...options }))
+        expect(runFileSearchMock).toHaveBeenCalledTimes(1)
+        const others = [
+            run(args, 'other', options),
+            run(['--files', '--', 'src'], 'root', options),
+            run(args, 'root', { ...options, query: 'other' }),
+            run(args, 'root', { ...options, limit: 20 }),
+            createRipgrepRunner()(args, 'root', options),
+        ]
+        expect(runFileSearchMock).toHaveBeenCalledTimes(6)
+        const results = await Promise.all([...duplicates, ...others])
+        expect(results.every(result => result.stdout === 'file.ts\n')).toBe(true)
+        await run(args, 'root', options)
+        expect(runFileSearchMock).toHaveBeenCalledTimes(7)
+    })
+
+    it('removes a failed search before retry', async () => {
+        runFileSearchMock.mockReset()
+            .mockRejectedValueOnce(new Error('search failed'))
+            .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: '' })
+        const run = createRipgrepRunner()
+        const search = () => run(['--files'], 'root', { query: 'name', limit: 10 })
+        expect((await Promise.allSettled([search(), search()])).map(r => r.status)).toEqual(['rejected', 'rejected'])
+        await expect(search()).resolves.toMatchObject({ exitCode: 1 })
+        expect(runFileSearchMock).toHaveBeenCalledTimes(2)
+    })
+})
+
 describe('ripgrep RPC handler path containment', () => {
     let rootDir: string
     let outsideDir: string
 
     beforeEach(async () => {
-        if (rootDir) await rm(rootDir, { recursive: true, force: true })
-        if (outsideDir) await rm(outsideDir, { recursive: true, force: true })
         rootDir = await createTempDir('hapi-ripgrep-handler')
         outsideDir = await createTempDir('hapi-ripgrep-handler-outside')
         await writeFile(join(outsideDir, 'secret.txt'), 'secret')
         runFileSearchMock.mockReset()
         runFileSearchMock.mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' })
+    })
+
+    afterEach(async () => {
+        if (rootDir) await rm(rootDir, { recursive: true, force: true })
+        if (outsideDir) await rm(outsideDir, { recursive: true, force: true })
     })
 
     it('rejects an explicit directory symlink before spawning ripgrep', async () => {

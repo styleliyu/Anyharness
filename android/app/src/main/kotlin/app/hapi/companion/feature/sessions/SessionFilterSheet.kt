@@ -21,13 +21,6 @@ import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import kotlinx.coroutines.launch
 
-@Composable
-internal fun machineFilterLabel(filter: MachineFilterUi): String = when {
-    filter.id == UNKNOWN_MACHINE_ID -> stringResource(R.string.sessions_filter_unknown_machine)
-    filter.unnamed -> stringResource(R.string.sessions_machine_fallback, filter.label)
-    else -> filter.label
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SessionFilterSheet(
@@ -73,7 +66,7 @@ internal fun SessionFilterSheet(
                     FilterOption(stringResource(R.string.sessions_filter_all), state.activeMachineFilter == null) { onSelectMachine(null) }
                 }
                 items(state.machineFilters, key = { "machine:${it.id}" }) { filter ->
-                    FilterOption("${machineFilterLabel(filter)} · ${filter.sessionCount}", state.activeMachineFilter == filter.id) {
+                    FilterOption("${filter.label} · ${filter.sessionCount}", state.activeMachineFilter == filter.id) {
                         onSelectMachine(filter.id)
                     }
                 }

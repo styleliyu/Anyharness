@@ -535,10 +535,10 @@ export class SessionLifecycleService {
         })
         if (!targetMachine) return { type: 'error', message: 'No machine online', code: 'no_machine_online' }
 
-        const metadataPermissionMode = session.metadata?.preferredPermissionMode
-        const preferredPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
-            ? metadataPermissionMode
-            : opts?.permissionMode ?? session.permissionMode ?? metadataPermissionMode
+        // The phone may resume with a cached detail from before a mode change.
+        // Explicit changes are applied through the session configuration API.
+        const preferredPermissionMode = flavor === 'dsh' ? undefined :
+            session.permissionMode ?? metadata.preferredPermissionMode ?? opts?.permissionMode
         const resumedStartingMode = (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
             ? 'pty'
             : undefined

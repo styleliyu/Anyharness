@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,12 +55,16 @@ import app.hapi.companion.feature.files.ApiFilesGateway
 import app.hapi.companion.feature.files.FileViewerScreen
 import app.hapi.companion.feature.files.FileViewerStrings
 import app.hapi.companion.feature.files.FileViewerViewModel
+import app.hapi.companion.feature.files.rememberFileWorkspace
+import app.hapi.companion.feature.files.currentFileWorkspace
 import app.hapi.companion.feature.files.FilesScreen
 import app.hapi.companion.feature.files.FilesStrings
 import app.hapi.companion.feature.files.FilesViewModel
 import app.hapi.companion.feature.files.ViewerMode
 import app.hapi.companion.feature.home.HomeScreen
 import app.hapi.companion.feature.newsession.ApiNewSessionGateway
+import app.hapi.companion.feature.newsession.isCurrentLaunchAccount
+import app.hapi.companion.feature.newsession.launchAccount
 import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.newsession.NewSessionScreen
 import app.hapi.companion.feature.newsession.NewSessionStrings
@@ -83,6 +88,7 @@ import app.hapi.protocol.wire.HarnessTask
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -111,7 +117,7 @@ object Routes {
      * (`encodeBase64` in `files.tsx`). `staged` picks the diff side, `mode`
      * (`diff`/`file`) the initial mode, `line` a citation line hint.
      */
-    const val FILE_VIEWER = "chat/{sessionId}/file?path={path}&staged={staged}&mode={mode}&line={line}"
+    const val FILE_VIEWER = "chat/{sessionId}/file?path={path}&staged={staged}&mode={mode}&line={line}&originalPath={originalPath}"
 
     fun fileViewer(
         sessionId: String,
@@ -119,11 +125,13 @@ object Routes {
         staged: Boolean? = null,
         mode: String? = null,
         line: Int? = null,
+        originalPath: String? = null,
     ): String = buildString {
         append("chat/").append(sessionId).append("/file?path=").append(encodeFilePath(path))
         staged?.let { append("&staged=").append(it) }
         mode?.let { append("&mode=").append(it) }
         line?.let { append("&line=").append(it) }
+        originalPath?.let { append("&originalPath=").append(encodeFilePath(it)) }
     }
 
     fun encodeFilePath(path: String): String =
@@ -442,10 +450,7 @@ fun HapiNavigation() {
                     }
                 }
             }
-            val holder = viewModel<ChatViewModelHolder>(
-                key = "chat:${hubGraph.hubUrl}:$sessionId",
-                factory = viewModelFactory { ChatViewModelHolder(hubGraph, sessionId, appContext) },
-            )
+            val holder = chatHolder(entry, hubGraph, sessionId)
             DisposableEffect(holder) {
                 composedChat.value = ComposedChat(hubGraph.hubUrl, holder.viewModel)
                 onDispose {
@@ -516,8 +521,6 @@ fun HapiNavigation() {
                 },
                 onOpenFiles = { navController.navigate(Routes.files(sessionId)) },
                 onOpenFile = { path, line ->
-                    // Chat citations open full mode; the cited line renders as
-                    // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
                 task = task,
@@ -534,8 +537,9 @@ fun HapiNavigation() {
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val filesContext = LocalContext.current
+            val workspace = rememberFileWorkspace(hubGraph, sessionId)
             val holder = viewModel<FilesViewModelHolder>(
-                key = "files:${hubGraph.hubUrl}:$sessionId",
+                key = "files:${hubGraph.pairingRevision}:${hubGraph.hubUrl}:$sessionId:${workspace?.cacheScope}",
                 factory = viewModelFactory {
                     FilesViewModelHolder(hubGraph, sessionId, filesStrings(filesContext))
                 },
@@ -543,8 +547,8 @@ fun HapiNavigation() {
             FilesScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
-                onOpenFile = { path, staged ->
-                    navController.navigate(Routes.fileViewer(sessionId, path, staged = staged))
+                onOpenFile = { path, staged, originalPath ->
+                    navController.navigate(Routes.fileViewer(sessionId, path, staged = staged, originalPath = originalPath))
                 },
             )
         }
@@ -573,33 +577,54 @@ fun HapiNavigation() {
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("originalPath") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { entry ->
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val hubGraph = activeHubGraph ?: return@composable
             val encodedPath = entry.arguments?.getString("path") ?: return@composable
             val path = Routes.decodeFilePath(encodedPath) ?: return@composable
+            val encodedOriginal = entry.arguments?.getString("originalPath")
+            val originalPath = encodedOriginal?.let { Routes.decodeFilePath(it) ?: return@composable }
             val staged = entry.arguments?.getString("staged")?.toBooleanStrictOrNull()
             val mode = when (entry.arguments?.getString("mode")) {
                 "diff" -> ViewerMode.DIFF
                 "file" -> ViewerMode.FILE
                 else -> null
             }
-            val line = entry.arguments?.getString("line")?.toIntOrNull()
+            val line = entry.arguments?.getString("line")?.toIntOrNull()?.takeIf { it > 0 }
             val viewerContext = LocalContext.current
+            val workspace = rememberFileWorkspace(hubGraph, sessionId)
             val holder = viewModel<FileViewerViewModelHolder>(
-                key = "file:${hubGraph.hubUrl}:$sessionId:$encodedPath:$staged:$mode",
+                key = "file:${hubGraph.pairingRevision}:${hubGraph.hubUrl}:$sessionId:${workspace?.cacheScope}:$encodedPath:$staged:$mode:$line:$encodedOriginal",
                 factory = viewModelFactory {
                     FileViewerViewModelHolder(
-                        hubGraph, sessionId, path, staged, mode, line,
+                        hubGraph, sessionId, path, staged, mode, line, originalPath, workspace?.cacheScope,
                         fileViewerStrings(viewerContext),
                         viewerContext.applicationContext,
                     )
                 },
             )
+            val chat = remember(entry, sessionId) {
+                runCatching { navController.getBackStackEntry(Routes.CHAT) }.getOrNull()
+                    ?.takeIf { it.arguments?.getString("sessionId") == sessionId }
+            }
+            val original = chat?.let { chatHolder(it, hubGraph, sessionId).viewModel }
             FileViewerScreen(
                 viewModel = holder.viewModel,
                 onBack = { navController.popBackStack() },
+                onCite = if (original == null || workspace == null) null else { body ->
+                    val inserted = navController.currentBackStackEntry === entry &&
+                        graph.activeHubGraph.value === hubGraph &&
+                        workspace == hubGraph.currentFileWorkspace(sessionId) &&
+                        original.insertFileReference(body)
+                    if (inserted) navController.popBackStack(Routes.CHAT, inclusive = false)
+                    inserted
+                },
             )
         }
 
@@ -616,27 +641,41 @@ fun HapiNavigation() {
             val hubGraph = activeHubGraph ?: return@composable
             val machineId = entry.arguments?.getString("machineId")
             val formContext = LocalContext.current
+            val namespace by hubGraph.namespace.collectAsState()
+            val account = remember(hubGraph, namespace) { namespace?.let { launchAccount(hubGraph) } }
+            if (account == null) {
+                AlertDialog(
+                    onDismissRequest = { navController.popBackStack() },
+                    title = { Text("暂时无法确认当前配对") },
+                    text = { Text("请检查电脑连接后重试，已保存的草稿会保留在本机。") },
+                    confirmButton = { TextButton(onClick = { navController.popBackStack() }) { Text("返回") } },
+                )
+                return@composable
+            }
+            val isCurrent = { isCurrentLaunchAccount(graph, hubGraph, account) }
             val holder = viewModel<NewSessionViewModelHolder>(
-                key = "newSession:${hubGraph.hubUrl}",
+                key = "newSession:${account.key}:${hubGraph.pairingRevision}:${System.identityHashCode(hubGraph)}",
                 factory = viewModelFactory {
                     NewSessionViewModelHolder(
-                        hubGraph, graph.newSessionPrefs, machineId,
-                        newSessionStrings(formContext), formContext,
+                        hubGraph, graph.newSessionPrefs(hubGraph, account), machineId,
+                        newSessionStrings(formContext), formContext.applicationContext, account.namespace, isCurrent,
                     )
                 },
             )
-            NewSessionScreen(
-                viewModel = holder.viewModel,
-                onBack = { navController.popBackStack() },
-                onCreated = { sessionId ->
-                    // Navigate-replace: the form pops so back from the new
-                    // chat lands on the session list, not a stale form.
-                    navController.navigate(Routes.chat(sessionId)) {
-                        popUpTo(Routes.HOME)
-                        launchSingleTop = true
-                    }
-                },
-            )
+            key(holder) {
+                NewSessionScreen(
+                    viewModel = holder.viewModel,
+                    onBack = { navController.popBackStack() },
+                    onCreated = { sessionId ->
+                        if (isCurrent()) {
+                            navController.navigate(Routes.chat(sessionId)) {
+                                popUpTo(Routes.HOME)
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                )
+            }
         }
 
         navigation(startDestination = Routes.PAIRING_LANDING, route = Routes.PAIRING) {
@@ -767,11 +806,18 @@ private class ShareViewModelHolder : ViewModel() {
 
 // ------------------------------------------------------ ViewModel holders --
 
+@Composable
+private fun chatHolder(entry: NavBackStackEntry, hub: HubGraph, sessionId: String): ChatViewModelHolder =
+    viewModel(
+        viewModelStoreOwner = entry,
+        key = "chat:${hub.pairingRevision}:${hub.hubUrl}:$sessionId",
+        factory = viewModelFactory { ChatViewModelHolder(hub, sessionId) },
+    )
+
 /** Retain the per-session [ChatViewModel] across configuration changes. */
 private class ChatViewModelHolder(
     hubGraph: HubGraph,
     sessionId: String,
-    @Suppress("UNUSED_PARAMETER") appContext: Context,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -823,6 +869,8 @@ private class FileViewerViewModelHolder(
     staged: Boolean?,
     mode: ViewerMode?,
     line: Int?,
+    originalPath: String?,
+    cacheScope: String?,
     strings: FileViewerStrings,
     appContext: Context,
 ) : ViewModel() {
@@ -832,13 +880,14 @@ private class FileViewerViewModelHolder(
         sessionId = sessionId,
         path = path,
         initialStaged = staged,
+        originalPath = originalPath,
         initialMode = mode,
         focusLine = line,
         gateway = ApiFilesGateway(hubGraph.session.api),
         scope = scope,
         strings = strings,
         cacheContext = appContext,
-        cacheHubUrl = hubGraph.hubUrl,
+        cacheHubUrl = cacheScope,
     )
 
     override fun onCleared() {
@@ -881,8 +930,10 @@ private class NewSessionViewModelHolder(
     initialMachineId: String?,
     strings: NewSessionStrings,
     context: Context,
+    namespace: String,
+    isCurrent: () -> Boolean,
 ) : ViewModel() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob(hubGraph.scope.coroutineContext[Job]) + Dispatchers.Default)
 
     val viewModel = NewSessionViewModel(
         gateway = ApiNewSessionGateway(hubGraph.session.api),
@@ -890,6 +941,8 @@ private class NewSessionViewModelHolder(
         prefs = prefs,
         scope = scope,
         initialMachineId = initialMachineId,
+        accountNamespace = namespace,
+        isCurrentAccount = isCurrent,
         strings = strings,
         modelDefault = { app.hapi.companion.feature.taskwatch.HarnessPrefs(context).model(it) },
         saveModelDefault = { agent, model -> app.hapi.companion.feature.taskwatch.HarnessPrefs(context).saveModel(agent, model) },

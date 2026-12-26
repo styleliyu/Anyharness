@@ -1,17 +1,14 @@
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import net from 'node:net'
 import { spawn, execSync } from 'node:child_process'
-import type { ChildProcess } from 'node:child_process'
+import type { TestProject } from 'vitest/node'
 import { reapTestOwnedProcesses } from './auditTestProcesses'
-import { TEST_OWNED_MARKER_KEY } from './integrationEnv'
-
-// Workers can't inherit process.env from globalSetup, so we write config to a file
-// and let setupFile.ts read it in each worker.
-export const TEST_CONFIG_FILE = join(tmpdir(), 'hapi-test-config.json')
+import { TEST_OWNED_MARKER_KEY, testTempEnv } from './integrationEnv'
 
 async function getFreePort(): Promise<number> {
     return new Promise((resolve, reject) => {
@@ -24,12 +21,14 @@ async function getFreePort(): Promise<number> {
     })
 }
 
-async function waitForHub(baseUrl: string, timeoutMs = 15_000): Promise<void> {
+async function waitForHub(baseUrl: string, assertRunning: () => void, timeoutMs = 15_000): Promise<void> {
     const healthUrl = `${baseUrl}/health`
     const start = Date.now()
     while (Date.now() - start < timeoutMs) {
+        assertRunning()
         try {
             const res = await fetch(healthUrl, { signal: AbortSignal.timeout(1000) })
+            await res.body?.cancel()
             if (res.ok) return
         } catch {
             // not ready yet — connection refused or timeout
@@ -49,14 +48,12 @@ function findBunExec(): string {
     return p
 }
 
-let hubProcess: ChildProcess | null = null
-let tmpHome: string | null = null
-
-export async function setup() {
+export default async function setup(project: TestProject) {
     const port = await getFreePort()
-    tmpHome = mkdtempSync(join(tmpdir(), 'hapi-test-'))
     const token = randomBytes(20).toString('base64url')
     const bunExec = findBunExec()
+    const tmpHome = mkdtempSync(join(tmpdir(), 'hapi-test-'))
+    const baseUrl = `http://127.0.0.1:${port}`
 
     // Use a minimal env whitelist to prevent shell credentials (DB_PATH,
     // TELEGRAM_BOT_TOKEN, ELEVENLABS_API_KEY, etc.) from leaking into the
@@ -64,62 +61,78 @@ export async function setup() {
     const hubEnv: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
-        ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+        ...testTempEnv(tmpHome),
         ...(process.env.BUN_INSTALL ? { BUN_INSTALL: process.env.BUN_INSTALL } : {}),
         HAPI_HOME: tmpHome,
         DB_PATH: join(tmpHome, 'hapi.db'),
         HAPI_LISTEN_PORT: String(port),
         HAPI_LISTEN_HOST: '127.0.0.1',
-        HAPI_PUBLIC_URL: `http://127.0.0.1:${port}`,
+        HAPI_PUBLIC_URL: baseUrl,
         CLI_API_TOKEN: token,
         TELEGRAM_NOTIFICATION: 'false',
         SERVERCHAN_NOTIFICATION: 'false',
     }
-
-    // Write config so setupFile.ts can inject env vars into each test worker
-    writeFileSync(TEST_CONFIG_FILE, JSON.stringify({ port, token, tmpHome, bunExec }))
 
     const hubEntry = join(
         dirname(fileURLToPath(import.meta.url)),
         '../../../hub/src/index.ts'
     )
 
-    hubProcess = spawn(bunExec, ['run', hubEntry], {
-        env: hubEnv,
-        stdio: 'ignore',
-    })
-
-    hubProcess.on('error', (err) => {
-        throw new Error(`[globalSetup] Failed to spawn hub: ${err.message}`)
-    })
-
-    await waitForHub(`http://127.0.0.1:${port}`)
+    let stopHub: (() => Promise<void>) | undefined
+    const teardown = async () => {
+        try {
+            await stopHub?.()
+        } finally {
+            await cleanTestHome(tmpHome)
+        }
+    }
+    try {
+        const hub = spawn(bunExec, ['run', hubEntry], { env: hubEnv, stdio: 'ignore' })
+        let hubError: Error | undefined
+        hub.on('error', (error) => { hubError = error })
+        const closed = new Promise<void>((resolve) => hub.once('close', () => resolve()))
+        const running = () => hub.pid !== undefined && hub.exitCode === null && hub.signalCode === null
+        const assertRunning = () => {
+            if (hubError) throw hubError
+            if (!running()) throw new Error(`[globalSetup] Hub stopped during startup (${hub.exitCode ?? hub.signalCode})`)
+        }
+        stopHub = async () => {
+            if (running()) hub.kill()
+            let timeout: ReturnType<typeof setTimeout> | undefined
+            try {
+                await Promise.race([closed, new Promise<never>((_, reject) => {
+                    timeout = setTimeout(() => reject(new Error('[globalSetup] Hub did not close within 5s')), 5_000)
+                })])
+            } finally {
+                clearTimeout(timeout)
+            }
+        }
+        await waitForHub(baseUrl, assertRunning)
+        assertRunning()
+        project.provide('hapiTestHub', { port, token, tmpHome, bunExec })
+        return async () => {
+            await teardown()
+            const audit = process.platform === 'win32' ? 'Windows 未审计进程树' : '已核查带测试标记的进程'
+            console.log(`[globalSetup] 测试 Hub 直属进程已关闭，临时目录已删除，${audit}`)
+        }
+    } catch (error) {
+        try {
+            await teardown()
+        } catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], '[globalSetup] Hub startup and cleanup both failed', { cause: error })
+        }
+        throw error
+    }
 }
 
-async function stopHubProcess(): Promise<void> {
-    if (!hubProcess || hubProcess.exitCode !== null) return
-
-    await new Promise<void>((resolve) => {
-        const timeout = setTimeout(resolve, 5_000)
-        hubProcess!.once('exit', () => {
-            clearTimeout(timeout)
-            resolve()
-        })
-        hubProcess!.kill()
-    })
-}
-
-export async function teardown() {
-    await stopHubProcess()
-    try { rmSync(TEST_CONFIG_FILE) } catch {}
-
+async function cleanTestHome(tmpHome: string) {
     // Final audit: test children carry `HAPI_TEST_MARKER=<tmpHome>` in their
     // environment (see integrationEnv.ts). Anything still alive after the
     // suites ran is a test-owned leak — reap it, then fail the run with
     // PID/command diagnostics if something could not be reaped. The temp home
     // is always removed so a leak cannot also accumulate DB rows on disk.
     let auditError: Error | null = null
-    if (tmpHome && process.platform !== 'win32') {
+    if (process.platform !== 'win32') {
         try {
             const leftovers = await reapTestOwnedProcesses(`${TEST_OWNED_MARKER_KEY}=${tmpHome}`)
             if (leftovers.length > 0) {
@@ -136,9 +149,8 @@ export async function teardown() {
             auditError = error instanceof Error ? error : new Error(String(error))
         }
     }
-    if (tmpHome) {
-        rmSync(tmpHome, { recursive: true, force: true })
-    }
+    // Windows can hold SQLite handles briefly after the Hub has closed.
+    await rm(tmpHome, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
     if (auditError) {
         throw auditError
     }

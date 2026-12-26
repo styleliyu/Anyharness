@@ -50,7 +50,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -74,6 +76,10 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 
 private val PRIMARY_FLAVOR_ORDER = listOf("agy", "codex", "dsh")
+
+private data class DirectoryConfigurationTarget(val id: String, val machineId: String?, val path: String?) {
+    constructor(row: SessionSummary) : this(row.id, row.metadata?.machineId, sessionDirectoryPath(row))
+}
 
 /**
  * Working Directories tab:
@@ -114,7 +120,7 @@ internal fun DirectoriesTab(
     var detailSearchExpanded by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf(false) }
     var detailSearchQuery by rememberSaveable(hub.hubUrl, selectedDirectoryKey) { mutableStateOf("") }
     var confirmArchiveRow by remember { mutableStateOf<SessionSummary?>(null) }
-    var confirmDeleteRow by remember { mutableStateOf<SessionSummary?>(null) }
+    var confirmDeleteRow by remember(hub, selectedDirectoryKey) { mutableStateOf<SessionSummary?>(null) }
 
     fun archiveWithUndo(row: SessionSummary) {
         scope.launch {
@@ -124,7 +130,7 @@ internal fun DirectoriesTab(
                         scope.launch { runCatching { hub.sessionStore.unarchiveSession(row.id) } }
                     }
                 }
-                .onFailure { actionError = it.message }
+                .onFailure { actionError = it.homeActionIssue("归档") }
         }
     }
 
@@ -146,15 +152,18 @@ internal fun DirectoriesTab(
         browsing = true
         try {
             val result = hub.session.api.listMachineDirectory(machineId, path)
-            if (!result.success) error(result.error ?: "无法读取目录")
+            if (!result.success) {
+                actionError = DIRECTORY_READ_ISSUE
+                return@LaunchedEffect
+            }
             val separator = if (path.contains('\\')) "\\" else "/"
             subDirectories = result.entries.orEmpty()
                 .filter { it.type == "directory" }
                 .map { path.trimEnd('/', '\\') + separator + it.name }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Exception) {
-            actionError = failure.message
+        } catch (_: Exception) {
+            actionError = DIRECTORY_READ_ISSUE
         } finally {
             browsing = false
         }
@@ -182,6 +191,9 @@ internal fun DirectoriesTab(
     val sessionsByDir = grouping.sessionsByDir
 
     val selectedDir = directoryItems.find { it.key == selectedDirectoryKey }
+    val followUps = if (selectedDir == null) null else rememberWindowFollowUps(hub.followUps) {
+        onShowSnackbar(it, null, null)
+    }
     val selectedDirPreloadIds = remember(selectedDir?.key, sessionsByDir) {
         selectedDir?.let { dir -> sessionsByDir[dir.key].orEmpty().take(12).map { it.id } }.orEmpty()
     }
@@ -193,7 +205,7 @@ internal fun DirectoriesTab(
 
     Column(modifier = modifier.fillMaxSize()) {
         if ((state.loading && directoryItems.isEmpty()) || browsing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        (actionError ?: state.error)?.let {
+        (actionError ?: state.error?.let { "目录列表刷新失败，请检查电脑连接。" })?.let {
             Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
 
@@ -227,7 +239,7 @@ internal fun DirectoriesTab(
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
-                            actionError = failure.message
+                            actionError = failure.homeActionIssue("添加目录")
                         }
                     }
                 },
@@ -292,7 +304,7 @@ internal fun DirectoriesTab(
                                 )
                                 Text(
                                     if (selectedFlavors.isNotEmpty()) "可点按上方「全部」或调整 Agent 筛选条件查看全部工作目录。"
-                                    else "Windows 底座启动后会自动同步本机 AGY / Codex / DSH 的项目目录；也可手动补充一个电脑目录。",
+                                    else "打开电脑端后会自动同步项目目录，也可手动添加电脑上的目录。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -370,7 +382,9 @@ internal fun DirectoriesTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                flavors.forEach { flavor -> AgentFlavorBadge(flavor, showLabel = flavors.size < 3) }
+                                val showLabels = flavors.size < 3 && LocalDensity.current.fontScale < 1.2f &&
+                                    LocalConfiguration.current.screenWidthDp >= 360
+                                flavors.forEach { flavor -> AgentFlavorBadge(flavor, showLabel = showLabels) }
                                 Spacer(Modifier.weight(1f))
                                 Text("查看窗口", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
@@ -399,9 +413,21 @@ internal fun DirectoriesTab(
             val matchingSessions = remember(allDirSessions, q) {
                 if (q.isEmpty()) allDirSessions
                 else allDirSessions.filter {
-                    sessionShortTitle(it).contains(q, ignoreCase = true) ||
-                        agentDisplayName(it.metadata?.flavor).contains(q, ignoreCase = true) ||
+                    matchesSessionTitle(it, q) ||
+                        matchesAgentName(it.metadata?.flavor, q) ||
                         it.metadata?.summary?.text?.contains(q, ignoreCase = true) == true
+                }
+            }
+            val namespace by hub.namespace.collectAsState()
+            var inspecting by remember(hub, namespace, selectedDir.key, selectedDir.machineId, selectedDir.path) {
+                mutableStateOf<DirectoryConfigurationTarget?>(null)
+            }
+            inspecting?.let { target ->
+                val current = matchingSessions.firstOrNull { it.id == target.id }
+                if (current != null && DirectoryConfigurationTarget(current) == target) {
+                    SessionConfigurationDialog(current) { inspecting = null }
+                } else {
+                    LaunchedEffect(target) { inspecting = null }
                 }
             }
             val currentSessions = remember(matchingSessions) {
@@ -519,7 +545,7 @@ internal fun DirectoriesTab(
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("该目录下还没有对话窗口", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "点击右上角「＋ 新窗口」发起任务，或在电脑端用 AGY / Codex / DSH 打开此目录后自动归组至此。",
+                                    "点右上角「新窗口」发起任务，或在电脑上从此目录启动任务。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -552,16 +578,18 @@ internal fun DirectoriesTab(
                             showFlavorBadge = false,
                             onOpen = { onOpenSession(row.id) },
                             onWatch = { onWatchSession(row.id) },
+                            onConfiguration = { inspecting = DirectoryConfigurationTarget(row) },
                             onTogglePin = {
                                 scope.launch {
-                                    runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, row.pinned == true) }
-                                        .onFailure { actionError = it.message }
+                                    runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, TaskFocus.PINNED.matches(row)) }
+                                        .onFailure { actionError = it.homeActionIssue("更改置顶") }
                                 }
                             },
                             onArchive = if (row.active) {
                                 { confirmArchiveRow = row }
                             } else null,
-                            onDelete = if (!row.active) { { confirmDeleteRow = row } } else null,
+                            followUp = followUps?.action(row),
+                            onDelete = if (!row.active && followUps?.writable == true) { { confirmDeleteRow = row } } else null,
                         )
                     }
                 }
@@ -603,17 +631,19 @@ internal fun DirectoriesTab(
                                 unread = LastSeenStore.isUnread(row, readState),
                                 offline = offline,
                                 showDirectory = false,
-                            showFlavorBadge = false,
+                                showFlavorBadge = false,
                                 onOpen = { onOpenSession(row.id) },
                                 onWatch = { onWatchSession(row.id) },
+                                onConfiguration = { inspecting = DirectoryConfigurationTarget(row) },
                                 onTogglePin = {
                                     scope.launch {
-                                        runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, row.pinned == true) }
-                                            .onFailure { actionError = it.message }
+                                        runCatching { hub.sessionStore.toggleHomeSessionPin(row.id, TaskFocus.PINNED.matches(row)) }
+                                            .onFailure { actionError = it.homeActionIssue("更改置顶") }
                                     }
                                 },
                                 onArchive = null,
-                                onDelete = { confirmDeleteRow = row },
+                                followUp = followUps?.action(row),
+                                onDelete = if (followUps?.writable == true) { { confirmDeleteRow = row } } else null,
                             )
                         }
                     }
@@ -626,7 +656,7 @@ internal fun DirectoriesTab(
         AlertDialog(
             onDismissRequest = { confirmArchiveRow = null },
             title = { Text("归档正在运行的会话？") },
-            text = { Text("将停止「${sessionShortTitle(target)}」并移入工作台底部的「已归档」分区。") },
+            text = { Text("将停止「${confirmationTitle(target)}」并移入工作台底部的「已归档」分区。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -644,28 +674,9 @@ internal fun DirectoriesTab(
     }
 
     confirmDeleteRow?.let { target ->
-        AlertDialog(
-            onDismissRequest = { confirmDeleteRow = null },
-            title = { Text("永久删除该会话？") },
-            text = { Text("将永久删除「${sessionShortTitle(target)}」，删除后不可恢复。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmDeleteRow = null
-                        scope.launch {
-                            runCatching { hub.sessionStore.deleteSession(target.id) }
-                                .onSuccess { onShowSnackbar("已永久删除「${sessionShortTitle(target)}」", null, null) }
-                                .onFailure { actionError = it.message }
-                        }
-                    },
-                ) {
-                    Text("永久删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteRow = null }) { Text("取消") }
-            },
-        )
+        WindowDeleteDialog(hub, target, followUps?.snapshot, scope, dismiss = { confirmDeleteRow = null }) {
+            onShowSnackbar(it, null, null)
+        }
     }
 }
 
@@ -695,19 +706,19 @@ private fun ImportDirectoryBrowser(
         LazyColumn {
             items(machines, key = { it.id }) { value ->
                 ListItem(
-                    headlineContent = { Text(value.metadata?.displayName ?: value.metadata?.host ?: value.id) },
+                    headlineContent = { Text(machineLabel(value, machines)) },
                     supportingContent = { Text(if (value.active) "点击浏览电脑开放目录" else "电脑离线") },
                     modifier = Modifier.clickable(enabled = value.active) { onSelectMachine(value.id) },
                 )
             }
             if (machines.isEmpty()) {
-                item { Text("没有已连接的电脑，请先在电脑启动底座并配对。", Modifier.padding(16.dp)) }
+                item { Text("没有已连接的电脑，请先打开电脑端并配对。", Modifier.padding(16.dp)) }
             }
         }
     } else {
         val roots = machine.metadata?.workspaceRoots.orEmpty()
         if (roots.isEmpty()) {
-            Text("电脑尚未开放可浏览目录，请在 Windows 底座的「工作目录与窗口」中确认。", Modifier.padding(16.dp))
+            Text("电脑尚未开放可浏览目录，请在电脑端的「工作目录与窗口」中确认。", Modifier.padding(16.dp))
         } else if (importPath == null) {
             LazyColumn {
                 items(roots, key = { it }) { root ->

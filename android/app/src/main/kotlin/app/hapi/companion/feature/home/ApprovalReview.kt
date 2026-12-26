@@ -36,6 +36,7 @@ internal fun PendingApprovalCard(
     machine: Machine?,
     connectedEpoch: Long?,
     onOpen: () -> Unit,
+    followUp: FollowUpAction? = null,
     notify: (String) -> Unit,
 ) {
     val approvals = hub.workbenchApprovals
@@ -83,8 +84,9 @@ internal fun PendingApprovalCard(
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         val inline = canReview && reviewed == null && status == null &&
             maxWidth >= 310.dp && LocalDensity.current.fontScale < 1.25f
-        val actionWidth = maxWidth * 0.44f
-        val titleWidth = maxWidth * 0.43f
+        val contentWidth = if (followUp == null) maxWidth else maxWidth - 54.dp
+        val actionWidth = contentWidth * 0.44f
+        val titleWidth = contentWidth * 0.43f
         Column(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val openSession = Modifier.weight(1f).clickable(onClickLabel = "打开会话", onClick = onOpen).heightIn(min = 48.dp)
@@ -108,6 +110,7 @@ internal fun PendingApprovalCard(
                         }
                     }
                 }
+                if (followUp != null) FollowUpButton(followUp)
                 val action = Modifier.widthIn(max = actionWidth).heightIn(min = 48.dp)
                 val padding = PaddingValues(horizontal = 4.dp)
                 if (canReview && status == null) {

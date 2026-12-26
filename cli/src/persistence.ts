@@ -160,16 +160,17 @@ export async function clearMachineId(): Promise<void> {
   }));
 }
 
-/**
- * Read runner state from local file
- */
+// Read-only callers distinguish a missing file from invalid or inaccessible state.
+export async function readRunnerStateFile(): Promise<unknown> {
+  return JSON.parse(await readFile(configuration.runnerStateFile, 'utf-8'));
+}
+
 export async function readRunnerState(): Promise<RunnerLocallyPersistedState | null> {
   try {
     if (!existsSync(configuration.runnerStateFile)) {
       return null;
     }
-    const content = await readFile(configuration.runnerStateFile, 'utf-8');
-    return JSON.parse(content) as RunnerLocallyPersistedState;
+    return await readRunnerStateFile() as RunnerLocallyPersistedState;
   } catch (error) {
     // State corrupted somehow :(
     console.error(`[PERSISTENCE] Runner state file corrupted: ${configuration.runnerStateFile}`, error);

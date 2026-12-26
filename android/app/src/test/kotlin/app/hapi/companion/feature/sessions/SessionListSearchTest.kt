@@ -16,6 +16,16 @@ import kotlin.test.assertTrue
  * `shared/src/search.test.ts`) so the two clients cannot drift apart.
  */
 class SessionListSearchTest {
+    @Test
+    fun `an anonymous window is searchable by its reference without exposing it as a title`() {
+        val row = summary("secret-reference").copy(metadata = null)
+        val fields = SessionListSearch.collectSessionSearchFields(row, "")
+        assertEquals(listOf("未命名窗口"), fields.title)
+        assertEquals(listOf(row.id), fields.id)
+        assertTrue(SessionListSearch.sessionMatchesQuery(row, "secret-r", ""))
+        assertTrue(SessionListSearch.sessionMatchesQuery(row, "未命名窗口", ""))
+    }
+
     private fun summary(
         id: String,
         updatedAt: Long = 0,

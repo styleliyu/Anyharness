@@ -18,6 +18,7 @@ import type {
     DshModelsResponse,
     FileReadResponse,
     GeneratedImageResponse,
+    GitDiffFileRequest,
     ImplementCodexPlanResult,
     ListDirectoryResponse,
     ListCodexSessionsRpcResponse,
@@ -445,7 +446,7 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.GitDiffNumstat, options) as RpcCommandResponse
     }
 
-    async getGitDiffFile(sessionId: string, options: { cwd?: string; filePath: string; staged?: boolean }): Promise<RpcCommandResponse> {
+    async getGitDiffFile(sessionId: string, options: GitDiffFileRequest): Promise<RpcCommandResponse> {
         return await this.sessionRpc(sessionId, RPC_METHODS.GitDiffFile, options) as RpcCommandResponse
     }
 

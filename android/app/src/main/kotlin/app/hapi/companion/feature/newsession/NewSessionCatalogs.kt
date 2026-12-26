@@ -8,14 +8,13 @@ object NewSessionCatalogs {
 
     /** Static codex fallback when the model row advertises no efforts. */
     val CODEX_REASONING_EFFORTS: List<OptionItem> = listOf(
-        OptionItem("default", "Default"),
-        OptionItem("low", "Low"),
-        OptionItem("medium", "Medium"),
-        OptionItem("high", "High"),
-        OptionItem("xhigh", "XHigh"),
+        OptionItem("default", "默认"),
+        OptionItem("low", "低"),
+        OptionItem("medium", "中"),
+        OptionItem("high", "高"),
+        OptionItem("xhigh", "极高"),
     )
 
-    /** Capitalized label for a server-advertised effort id (`high` → `High`). */
     fun effortLabel(value: String): String =
-        value.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        CODEX_REASONING_EFFORTS.firstOrNull { it.value == value }?.label ?: value
 }

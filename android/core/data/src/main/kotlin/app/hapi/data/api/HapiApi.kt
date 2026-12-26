@@ -3,6 +3,8 @@ package app.hapi.data.api
 import app.hapi.protocol.wire.SessionReadStateRequest
 import app.hapi.protocol.wire.SessionReadStateResponse
 import app.hapi.data.auth.HubUrls
+import app.hapi.data.auth.TokenAuthenticator
+import app.hapi.protocol.wire.AgentActivityResponse
 import app.hapi.protocol.wire.AgentAvailabilityResponse
 import app.hapi.protocol.wire.AgentDefaultEntry
 import app.hapi.protocol.wire.AgentDefaultsResponse
@@ -12,6 +14,7 @@ import app.hapi.protocol.wire.AuthRequest
 import app.hapi.protocol.wire.AuthResponse
 import app.hapi.protocol.wire.CancelMessageResponse
 import app.hapi.protocol.wire.CapabilitiesCatalogResponse
+import app.hapi.protocol.wire.CleanupSessionRequest
 import app.hapi.protocol.wire.ConnectorCatalogResponse
 import app.hapi.protocol.wire.MessageFullOutputResponse
 import app.hapi.protocol.wire.PurgeLegacyMessagesResponse
@@ -60,7 +63,9 @@ import app.hapi.protocol.wire.VisibilityRequest
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -68,6 +73,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Authenticator
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -80,6 +86,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 
 /** Raw generated-image payload (`GET /api/sessions/:id/generated-images/:imageId`). */
 class GeneratedImage(
@@ -373,6 +380,42 @@ class HapiApi internal constructor(
         request<Unit>("DELETE", builder.build())
     }
 
+    // Destructive requests must not follow a redirect, exchange credentials or
+    // replay a body (even on a 503 with Retry-After: 0). Keep the hub interceptors.
+    private val cleanupClient by lazy {
+        client.newBuilder()
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .authenticator(Authenticator.NONE)
+            .build()
+    }
+
+    /** `POST /api/sessions/:id/cleanup` requires an explicit acknowledgement. */
+    suspend fun cleanupSession(sessionId: String, expected: CleanupSessionRequest) {
+        require(sessionId.isNotBlank() && sessionId != "." && sessionId != "..")
+        val auth = client.authenticator as? TokenAuthenticator
+        val jwt = auth?.let { checkNotNull(it.currentJwt()?.takeIf(String::isNotBlank)) }
+        val body = expected.toJsonBody()
+        val request = Request.Builder()
+            .url(url("api", "sessions", sessionId, "cleanup").build())
+            .apply { if (jwt != null) header("Authorization", "Bearer $jwt") }
+            .post(object : RequestBody() {
+                override fun isOneShot() = true
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+            })
+            .build()
+        cleanupClient.newCall(request).await().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (response.code != 200) throw ApiError.from(response.code, text)
+            if (HapiJson.parseToJsonElement(text) != buildJsonObject { put("ok", true) }) {
+                throw IOException("Session cleanup was not acknowledged")
+            }
+            check(jwt == auth?.currentJwt()) { "Session credentials changed during cleanup" }
+        }
+    }
+
     /** `PATCH /api/sessions/:id` — rename (1–255 chars). */
     suspend fun renameSession(sessionId: String, name: String) {
         request<Unit>("PATCH", url("api", "sessions", sessionId).build(), RenameSessionRequest(name).toJsonBody())
@@ -633,11 +676,18 @@ class HapiApi internal constructor(
         return request("GET", target.build())
     }
 
-    /** `GET /api/sessions/:id/git-diff-file?path=&staged=` — raw unified diff for one file. */
-    suspend fun getGitDiffFile(sessionId: String, path: String, staged: Boolean? = null): GitCommandResponse {
-        val target = url("api", "sessions", sessionId, "git-diff-file")
-            .addQueryParameter("path", path)
-            .apply { staged?.let { addQueryParameter("staged", it.toString()) } }
+    /** Pass both names of a rename so the diff includes its source and destination. */
+    suspend fun getGitDiffFile(
+        sessionId: String,
+        path: String,
+        staged: Boolean? = null,
+        originalPath: String? = null,
+    ): GitCommandResponse {
+        val target = url("api", "sessions", sessionId, "git-diff-file").apply {
+            addQueryParameter("path", path)
+            staged?.let { addQueryParameter("staged", it.toString()) }
+            if (!originalPath.isNullOrEmpty()) addQueryParameter("originalPath", originalPath)
+        }
         return request("GET", target.build())
     }
 
@@ -790,6 +840,16 @@ class HapiApi internal constructor(
             url("api", "sessions", sessionId, "upload", "delete").build(),
             DeleteUploadRequest(path).toJsonBody(),
         )
+
+    /** Namespace-scoped epoch-ms window. The Hub defaults to its last 24 hours and limits windows to 31 days. */
+    suspend fun getAgentActivity(since: Long? = null, until: Long? = null): AgentActivityResponse =
+        withContext(Dispatchers.IO) {
+            val target = url("api", "activity").apply {
+                since?.let { addQueryParameter("since", it.toString()) }
+                until?.let { addQueryParameter("until", it.toString()) }
+            }
+            request<AgentActivityResponse>("GET", target.build())
+        }
 
     // ---------------------------------------------------- usage & storage --
     // Owner-only dashboards: both 403 unless the JWT namespace is `default`

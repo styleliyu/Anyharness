@@ -8,6 +8,7 @@ const { AGENTS } = require('../config.cjs');
 const execFileAsync = promisify(execFile);
 const PRIMARY_AGENTS = new Set(['agy', 'codex', 'dsh']);
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const DISCOVERY_CONCURRENCY = 4;
 
 const UNINSTALL_SCRIPT = "$ErrorActionPreference='SilentlyContinue'; @(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | Where-Object { $_.DisplayName -match 'DeepSeek|Harness|Cursor|Claude|Codex|OpenCode|Antigravity|Copilot|Kimi' -and ($_.InstallLocation -or $_.DisplayIcon -or $_.UninstallString) } | Select-Object DisplayName,DisplayVersion,InstallLocation,DisplayIcon,UninstallString) | ConvertTo-Json -Compress";
 
@@ -172,60 +173,47 @@ function getAgentHomeDir(id, home, env) {
     }
 }
 
-function checkCredentialsReady(id, home, homeDir, exists) {
-    // Strictly existence checks only — NEVER read or emit secret values (RL-2).
+function credentialMarkers(id, home, homeDir) {
+    // Only test whether these paths exist. Version metadata is the only file content we read.
     switch (id) {
         case 'agy':
-            return exists(path.join(homeDir, 'installation_id'))
-                || exists(path.join(homeDir, 'conversation_summaries.db'))
-                || exists(path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'))
-                || exists(path.join(home, '.gemini', 'oauth_creds.json'));
-        case 'codex':
-            return exists(path.join(homeDir, 'auth.json'))
-                || exists(path.join(homeDir, 'config.toml'));
-        case 'dsh':
-            return exists(path.join(homeDir, '.credentials.yaml'));
-        case 'claude':
-            return exists(path.join(homeDir, '.credentials.json'))
-                || exists(path.join(home, '.claude.json'));
-        default:
-            return homeDir ? exists(homeDir) : false;
+            return [
+                path.join(homeDir, 'installation_id'),
+                path.join(homeDir, 'conversation_summaries.db'),
+                path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'),
+                path.join(home, '.gemini', 'oauth_creds.json')
+            ];
+        case 'codex': return [path.join(homeDir, 'auth.json'), path.join(homeDir, 'config.toml')];
+        case 'dsh': return [path.join(homeDir, '.credentials.yaml')];
+        case 'claude': return [path.join(homeDir, '.credentials.json'), path.join(home, '.claude.json')];
+        default: return homeDir ? [homeDir] : [];
     }
 }
 
-function detectVersionFast(id, executable, matchingLocations, readFile = fs.readFileSync, exists = pathExists) {
-    try {
-        if (id === 'agy' && executable) {
-            const versionFile = path.join(path.dirname(executable), 'agy.version.json');
-            if (exists(versionFile)) {
-                const parsed = JSON.parse(readFile(versionFile, 'utf8'));
-                const ver = parsed?.version || parsed?.cliVersion || parsed?.tag;
-                if (typeof ver === 'string' && ver.trim()) return ver.trim();
-            }
-        }
-        if (id === 'codex' && executable) {
-            const pkgPath = path.join(path.dirname(executable), 'node_modules', '@openai', 'codex', 'package.json');
-            if (exists(pkgPath)) {
-                const parsed = JSON.parse(readFile(pkgPath, 'utf8'));
-                if (typeof parsed?.version === 'string' && parsed.version.trim()) return parsed.version.trim();
-            }
-        }
-        for (const loc of matchingLocations) {
-            if (loc.DisplayVersion && loc.DisplayVersion.trim()) return loc.DisplayVersion.trim();
-        }
-    } catch {
-        // Non-fatal; version stays empty when metadata file is absent
+function versionFile(id, executable) {
+    if (!executable) return '';
+    if (id === 'agy') return path.join(path.dirname(executable), 'agy.version.json');
+    if (id === 'codex') return path.join(path.dirname(executable), 'node_modules', '@openai', 'codex', 'package.json');
+    return '';
+}
+
+function agentVersion(id, matchingLocations, metadata) {
+    if (metadata !== undefined) {
+        const parsed = JSON.parse(metadata);
+        const value = id === 'agy' ? parsed?.version || parsed?.cliVersion || parsed?.tag : parsed?.version;
+        if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    for (const loc of matchingLocations) {
+        if (loc.DisplayVersion && loc.DisplayVersion.trim()) return loc.DisplayVersion.trim();
     }
     return '';
 }
 
-function collectFastCandidates(id, spec, config, ctx) {
-    const { isWindows, exts, env, home, locations, names, roots, checkFile } = ctx;
-    const candidates = [];
+function planCandidates(id, spec, config, ctx) {
+    const { isWindows, exts, env, home, locations, names, roots } = ctx;
+    const paths = new Map();
     const add = (file, source) => {
-        if (file && checkFile(file) && !candidates.some(row => row.executable.toLowerCase() === file.toLowerCase())) {
-            candidates.push({ executable: file, source });
-        }
+        if (file && !paths.has(file)) paths.set(file, source);
     };
     const addInDirs = (dirs, source) => {
         for (const dir of dirs.filter(Boolean)) {
@@ -282,17 +270,35 @@ function collectFastCandidates(id, spec, config, ctx) {
         ], 'Codex 常见安装目录');
     }
     if (id === 'cursor' && env.LOCALAPPDATA) add(path.join(env.LOCALAPPDATA, 'cursor-agent', 'agent.cmd'), 'Cursor CLI');
-    return { candidates, matchingLocations, configured, add };
+    return { id, spec, paths, matchingLocations, configured, homeDir: getAgentHomeDir(id, home, env) };
 }
 
-function finalizeAgentEntry(id, spec, collected, ctx, options) {
-    const { home, env, exists } = ctx;
-    const { candidates, matchingLocations, configured } = collected;
+function whereCandidates(results, ctx) {
+    const paths = new Map();
+    for (const file of results) {
+        if (ctx.isWindows && !path.extname(file)) {
+            for (const ext of ctx.exts) paths.set(file + ext, '系统 PATH 解析');
+        }
+        if (file) paths.set(file, '系统 PATH 解析');
+    }
+    return paths;
+}
+
+function selectCandidates(paths, available) {
+    const candidates = [];
+    const seen = new Set();
+    for (const [executable, source] of paths) {
+        const key = executable.toLowerCase();
+        if (seen.has(key) || !available(executable)) continue;
+        seen.add(key);
+        candidates.push({ executable, source });
+    }
+    return candidates;
+}
+
+function finalizeAgentEntry({ id, spec, candidates, configured, homeDir }, credentialsReady, version) {
     const selected = candidates[0];
     const executable = selected?.executable ?? configured ?? '';
-    const homeDir = getAgentHomeDir(id, home, env);
-    const credentialsReady = checkCredentialsReady(id, home, homeDir, exists);
-    const version = selected ? detectVersionFast(id, selected.executable, matchingLocations, options.readFile, exists) : '';
     return {
         id,
         ...spec,
@@ -315,8 +321,6 @@ function createDiscoveryContext(options, locations) {
     const exts = isWindows ? ['.exe', '.cmd', '.bat'] : [''];
     const env = options.env ?? process.env;
     const home = options.home ?? os.homedir();
-    const checkFile = options.isFile ?? isFile;
-    const exists = options.exists ?? pathExists;
     const roots = [...new Set([
         ...(env.PATH ?? '').split(isWindows ? ';' : path.delimiter),
         env.APPDATA && path.join(env.APPDATA, 'npm'),
@@ -335,7 +339,7 @@ function createDiscoveryContext(options, locations) {
         opencode: /OpenCode/i,
         agy: /Antigravity/i
     };
-    return { platform, isWindows, exts, env, home, locations, names, roots, checkFile, exists };
+    return { platform, isWindows, exts, env, home, locations, names, roots };
 }
 
 function discoverAgents(config, options = {}) {
@@ -343,19 +347,56 @@ function discoverAgents(config, options = {}) {
     const force = Boolean(options.force);
     const locations = options.locations ?? installedLocations(platform, force);
     const ctx = createDiscoveryContext(options, locations);
-    const whereLookup = options.where ?? (options.env ? () => [] : (cmd => resolveWhereWindows(cmd, platform, force)));
+    const whereLookup = options.where ?? (options.env ? null : cmd => resolveWhereWindows(cmd, platform, force));
+    const checkFile = options.isFile ?? isFile;
+    const exists = options.exists ?? pathExists;
+    const readFile = options.readFile ?? fs.readFileSync;
 
     return Object.entries(AGENTS).map(([id, spec]) => {
-        const collected = collectFastCandidates(id, spec, config, ctx);
-        // Only shell out to where.exe when fast filesystem probing did not already find an executable
-        if (collected.candidates.length === 0) {
-            for (const located of whereLookup(spec.command)) {
-                if (ctx.isWindows && !path.extname(located)) for (const ext of ctx.exts) collected.add(located + ext, '系统 PATH 解析');
-                collected.add(located, '系统 PATH 解析');
-            }
+        const entry = planCandidates(id, spec, config, ctx);
+        entry.candidates = selectCandidates(entry.paths, checkFile);
+        if (!entry.candidates.length && whereLookup) {
+            entry.candidates = selectCandidates(whereCandidates(whereLookup(spec.command), ctx), checkFile);
         }
-        return finalizeAgentEntry(id, spec, collected, ctx, options);
+        const credentialsReady = credentialMarkers(id, ctx.home, entry.homeDir).some(file => exists(file));
+        let version = '';
+        if (entry.candidates.length) {
+            const file = versionFile(id, entry.candidates[0].executable);
+            try {
+                version = agentVersion(id, entry.matchingLocations, file && exists(file) ? readFile(file, 'utf8') : undefined);
+            } catch { /* Version metadata is optional. */ }
+        }
+        return finalizeAgentEntry(entry, credentialsReady, version);
     });
+}
+
+async function isFileAsync(file) {
+    try { return (await fs.promises.stat(file)).isFile(); } catch { return false; }
+}
+
+async function pathExistsAsync(file) {
+    try { await fs.promises.access(file); return true; } catch { return false; }
+}
+
+async function forEachLimited(items, visit) {
+    let next = 0;
+    async function worker() {
+        while (next < items.length) await visit(items[next++]);
+    }
+    await Promise.all(Array.from({ length: Math.min(items.length, DISCOVERY_CONCURRENCY) }, worker));
+}
+
+async function probeCandidates(entries, checkFile) {
+    const files = new Set();
+    for (const entry of entries) {
+        for (const file of entry.paths.keys()) files.add(file);
+    }
+    const available = new Set();
+    await forEachLimited([...files], async file => {
+        if (await checkFile(file)) available.add(file);
+    });
+    // A faster PATH lookup must never take precedence over a saved executable.
+    for (const entry of entries) entry.candidates = selectCandidates(entry.paths, file => available.has(file));
 }
 
 async function discoverAgentsAsync(config, options = {}) {
@@ -363,29 +404,40 @@ async function discoverAgentsAsync(config, options = {}) {
     const force = Boolean(options.force);
     const locations = options.locations ?? await installedLocationsAsync(platform, force);
     const ctx = createDiscoveryContext(options, locations);
-    const entries = Object.entries(AGENTS).map(([id, spec]) => ({
-        id,
-        spec,
-        collected: collectFastCandidates(id, spec, config, ctx)
-    }));
+    const checkFile = options.isFile ?? isFileAsync;
+    const exists = options.exists ?? pathExistsAsync;
+    const readFile = options.readFile ?? fs.promises.readFile;
+    const entries = Object.entries(AGENTS).map(([id, spec]) => planCandidates(id, spec, config, ctx));
+    await probeCandidates(entries, checkFile);
 
-    const missing = entries.filter(entry => entry.collected.candidates.length === 0);
-    if (missing.length > 0 && !options.env) {
-        const whereFn = options.where
-            ? (cmd => Promise.resolve(options.where(cmd)))
-            : (cmd => resolveWhereWindowsAsync(cmd, platform, force));
-        await Promise.all(missing.map(async entry => {
-            const results = await whereFn(entry.spec.command);
-            for (const located of results) {
-                if (ctx.isWindows && !path.extname(located)) {
-                    for (const ext of ctx.exts) entry.collected.add(located + ext, '系统 PATH 解析');
-                }
-                entry.collected.add(located, '系统 PATH 解析');
-            }
-        }));
+    const whereLookup = options.where ?? (options.env ? null : cmd => resolveWhereWindowsAsync(cmd, platform, force));
+    if (whereLookup) {
+        const missing = entries.filter(entry => !entry.candidates.length);
+        await forEachLimited(missing, async entry => {
+            entry.paths = whereCandidates(await whereLookup(entry.spec.command), ctx);
+        });
+        await probeCandidates(missing, checkFile);
     }
 
-    return entries.map(entry => finalizeAgentEntry(entry.id, entry.spec, entry.collected, ctx, options));
+    await forEachLimited(entries, async entry => {
+        const { id, homeDir, candidates, matchingLocations } = entry;
+        let credentialsReady = false;
+        for (const marker of credentialMarkers(id, ctx.home, homeDir)) {
+            if (await exists(marker)) {
+                credentialsReady = true;
+                break;
+            }
+        }
+        let version = '';
+        if (candidates.length) {
+            const file = versionFile(id, candidates[0].executable);
+            try {
+                version = agentVersion(id, matchingLocations, file && await exists(file) ? await readFile(file, 'utf8') : undefined);
+            } catch { /* Version metadata is optional. */ }
+        }
+        entry.result = finalizeAgentEntry(entry, credentialsReady, version);
+    });
+    return entries.map(entry => entry.result);
 }
 
 module.exports = { discoverAgents, discoverAgentsAsync, clearDiscoveryCache, PRIMARY_AGENTS, extractDirFromExecutableHint };

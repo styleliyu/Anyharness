@@ -1,0 +1,72 @@
+{
+    "cases": [
+        {
+            "message": "请求过于频繁，请稍后再试。",
+            "dsh": ["rate_limit"],
+            "codex": []
+        },
+        {
+            "message": "模型当前不可用，请选择其他模型后重试。",
+            "dsh": ["model_not_found"],
+            "codex": []
+        },
+        {
+            "message": "身份验证失败，请在电脑上重新登录。",
+            "dsh": ["authentication"],
+            "codex": ["unauthorized"]
+        },
+        {
+            "message": "使用额度已用尽，请检查额度或稍后再试。",
+            "dsh": ["quota_exceeded"],
+            "codex": ["usageLimitExceeded"]
+        },
+        {
+            "message": "上下文已满，请压缩对话或开启新窗口。",
+            "dsh": [],
+            "codex": ["contextWindowExceeded"]
+        },
+        {
+            "message": "网络连接中断，请检查网络后重试。",
+            "dsh": [],
+            "codex": ["responseStreamDisconnected", "responseStreamConnectionFailed", "httpConnectionFailed"]
+        },
+        {
+            "message": "服务暂时不可用，请稍后再试。",
+            "dsh": [],
+            "codex": ["serverOverloaded", "internalServerError"]
+        },
+        {
+            "message": "请求受服务策略限制，请调整内容后重试。",
+            "dsh": [],
+            "codex": ["cyberPolicy", "cyber_policy", "CyberPolicy"]
+        },
+        {
+            "message": "执行遇到异常，请在电脑上检查进度。",
+            "dsh": ["unknown"],
+            "codex": []
+        },
+        {
+            "message": "DeepSeek Harness 启动失败，请在电脑上检查安装和登录状态。",
+            "dshStartup": "start",
+            "dsh": [],
+            "codex": []
+        },
+        {
+            "message": "会话恢复失败，请在电脑上核对原会话状态。",
+            "dshStartup": "resume",
+            "dsh": [],
+            "codex": []
+        },
+        {
+            "message": "当前版本不支持恢复会话，请在电脑上更新 DeepSeek Harness。",
+            "dshStartup": "unsupported",
+            "dsh": [],
+            "codex": []
+        },
+        {
+            "message": "操作未能完成，请在电脑上检查会话状态。",
+            "dsh": [],
+            "codex": ["other"]
+        }
+    ]
+}

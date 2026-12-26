@@ -423,6 +423,18 @@ export const SetSessionPinnedRequestSchema = z.object({
 export type SetSessionPinnedRequest = z.infer<typeof SetSessionPinnedRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']
 
+// Destructive batch actions must identify the exact session generation reviewed on the device.
+const cleanupWatermark = z.number().int().nonnegative().safe()
+export const CleanupSessionRequestSchema = z.object({
+    createdAt: cleanupWatermark,
+    updatedAt: cleanupWatermark,
+    metadataVersion: cleanupWatermark,
+    agentStateVersion: cleanupWatermark,
+    contentRevision: cleanupWatermark
+}).strict()
+
+export type CleanupSessionRequest = z.infer<typeof CleanupSessionRequestSchema>
+
 /**
  * An empty string clears the custom name, so unlike session rename there is no
  * `min(1)`: the machine falls back to its hostname. The length ceiling is
@@ -678,6 +690,16 @@ export type CommandResponse = {
 
 export type GitCommandResponse = CommandResponse
 
+export const GitDiffFileRequestSchema = z.object({
+    cwd: z.string().optional(),
+    filePath: z.string().min(1),
+    originalPath: z.string().min(1).optional(),
+    staged: z.boolean().optional(),
+    timeout: z.number().optional()
+})
+
+export type GitDiffFileRequest = z.infer<typeof GitDiffFileRequestSchema>
+
 export const MAX_WORKSPACE_FILE_READ_BYTES = 10 * 1024 * 1024
 
 export type FileReadErrorCode = 'file_too_large' | 'outside_workspace' | 'not_regular_file'
@@ -785,12 +807,11 @@ export type WorkspaceGitDiffNumstatRequest = {
     timeout?: number
 }
 
-export type WorkspaceGitDiffFileRequest = {
-    cwd: string
-    filePath: string
-    staged?: boolean
-    timeout?: number
-}
+export const WorkspaceGitDiffFileRequestSchema = GitDiffFileRequestSchema.extend({
+    cwd: z.string().min(1)
+})
+
+export type WorkspaceGitDiffFileRequest = z.infer<typeof WorkspaceGitDiffFileRequestSchema>
 
 export type WorkspaceRipgrepRequest = {
     cwd: string

@@ -10,7 +10,9 @@ Windows 桌面端通过 `hapi host` 在同一进程托管 Hub 与 Runner。主�
 
 | 命令 | 用途 |
 | --- | --- |
-| `hapi runner status`、`hapi runner logs` | 检查 Runner 状态与日志位置 |
+| `hapi runner status`、`hapi runner logs` | 分别查看运行状态与最新日志位置 |
+| `hapi runner status --details` | 排查故障时查看 CLI 版本、控制端口与进程号 |
+| `hapi runner status --json` | 输出单行状态，支持追加 `--details`。见[脚本示例](../../README.md#脚本查询-runner) |
 | `hapi runner list` | 列出已经回传会话 ID 的进程 |
 | `hapi runner start --workspace-root <路径>` | 替换现有独立 Runner，在后台启动。可重复指定允许访问的根目录 |
 | `hapi runner start-sync --workspace-root <路径>` | 在前台启动，便于观察启动日志 |
@@ -43,8 +45,10 @@ Android 通过 Hub 的 REST 与 SSE 查看和操作会话。Runner 经 [Socket.I
 
 ## 排查与验证
 
-0.19.0 的 Runner 帮助仍含上游的 Claude 与 `hapi doctor clean` 提示。当前版本没有注册这两条命令。清理前请用 `hapi runner list` 核对会话，再按 ID 停止目标。
+1. 先核对 `HAPI_HOME`。独立 CLI 默认使用 `~/.hapi`，[桌面宿主](../../../desktop/src/config.cjs)使用其数据目录下的 `hub`。查错目录可能得到 `stopped`。
+2. 前台启动只提示工作区数量或访问范围。若提示 `--workspace-root #2` 不可用，请检查第二个根目录和访问权限。用 `hapi runner status --details` 核对版本、端口和进程号。完整启动参数和原始状态文件不会随状态输出。
+3. 若状态无法确认，先重试并核对最新日志。需要停止会话时，用 `hapi runner list` 核对 ID，再用 `hapi runner stop-session <id>` 停止目标。
 
 正常退出会移除 `runner.state.json`，历史启动和退出情况看日志。[恢复进程记录](runnerStateStore.ts)单独保存在 `runner.state.json.resume-processes.json`，只涵盖受跟踪的恢复进程。跨重启恢复或终止进程前要核对进程身份，避免 PID 复用误判。
 
-在仓库根目录执行 `bun run typecheck:cli` 和 `bun run --cwd cli test:win`。需要联调时使用隔离配置执行 `bun run test:cli:integration`。测试范围可查[启动等待](sessionStartup.test.ts)、[进程身份](runnerIdentity.test.ts)、[停止会话](run.stopSession.test.ts)和[Runner 联调](runner.integration.test.ts)。
+在仓库根目录执行 `bun run typecheck:cli` 和 `bun run test:cli`，覆盖[真实 CLI 状态输出](../commands/runnerStatus.cli.test.ts)、[启动等待](sessionStartup.test.ts)、[进程身份](runnerIdentity.test.ts)和[停止会话](run.stopSession.test.ts)。需要[Runner 联调](runner.integration.test.ts)时使用隔离配置执行 `bun run test:cli:integration`。

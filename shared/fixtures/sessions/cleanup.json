@@ -1,0 +1,11 @@
+{
+    "sessionId": "history-review-1",
+    "request": {
+        "createdAt": 1798012800123,
+        "updatedAt": 1798018200456,
+        "metadataVersion": 8,
+        "agentStateVersion": 12,
+        "contentRevision": 27
+    },
+    "response": { "ok": true }
+}

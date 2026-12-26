@@ -59,16 +59,26 @@ object PushNotifications {
     fun show(context: Context, payload: PushPayload) {
         context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).edit()
             .putString(payload.notificationTag, payload.sourceHubUrl).apply()
+        val issue = payload.severity == PushSeverity.ERROR
+        val sessionName = notificationTitle(payload.sessionId, payload.sessionName)
+        val title = if (issue) sessionName else notificationTitle(payload.sessionId, payload.displayTitle, sessionName)
+        val preview = notificationPreview(payload.displayBody, payload.sessionId)
+        val body = when {
+            issue -> "任务遇到问题，请打开窗口查看详情。"
+            else -> preview ?: "请打开窗口查看详情。"
+        }
         val builder = baseBuilder(context, payload.channelId, payload.sessionId, payload.sourceHubUrl)
-            .setContentTitle(payload.displayTitle)
-            .setContentText(firstLine(payload.displayBody))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(payload.displayBody))
-            .setSubText(payload.sessionName?.takeIf { it != payload.displayTitle })
+            .setContentTitle(title)
+            .setContentText(firstLine(body))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setSubText(sessionName.takeIf { it != title && it != "AnyHarness" })
             .setAutoCancel(true)
 
         severityColor(payload.severity)?.let(builder::setColor)
 
-        addConfiguredActions(context, builder, payload)
+        if (!issue && (payload.type != PushType.PERMISSION_REQUEST || preview != null)) {
+            addConfiguredActions(context, builder, payload.copy(title = title))
+        }
 
         notify(context, payload.notificationTag, builder.build())
     }
@@ -78,12 +88,16 @@ object PushNotifications {
      * semantic notification channel (RL-4: default zero vibration, optional quick approval).
      */
     fun showLocalAlert(context: Context, alert: LocalAlertEvent) {
-        val channelId = NotificationChannels.channelIdFor(alert.style) ?: return
+        val notification = buildLocalNotification(context, alert) ?: return
         context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).edit()
             .putString(alert.notificationTag, alert.hubUrl).apply()
+        notify(context, alert.notificationTag, notification)
+    }
 
+    internal fun buildLocalNotification(context: Context, alert: LocalAlertEvent): Notification? {
+        val channelId = NotificationChannels.channelIdFor(alert.style) ?: return null
         val builder = baseBuilder(context, channelId, alert.sessionId, alert.hubUrl)
-            .setContentTitle(alert.title)
+            .setContentTitle(notificationTitle(alert.sessionId, alert.title))
             .setContentText(firstLine(alert.body))
             .setStyle(NotificationCompat.BigTextStyle().bigText(alert.body))
             .setAutoCancel(true)
@@ -96,12 +110,14 @@ object PushNotifications {
         }
         builder.setColor(accent)
 
-        if (alert.includeQuickApprovalActions && alert.requestId != null) {
+        if (alert.category == AlertCategory.APPROVAL && alert.includeQuickApprovalActions &&
+            !alert.isInputRequest && !alert.requestId.isNullOrBlank()
+        ) {
             // Use the actual alert tag and channel so PermissionActionWorker updates/cancels this exact slot.
             addLocalPermissionActions(context, builder, alert, channelId)
         }
 
-        notify(context, alert.notificationTag, builder.build())
+        return builder.build()
     }
 
     private fun addLocalPermissionActions(
@@ -119,7 +135,7 @@ object PushNotifications {
                 .putExtra(NotificationActionReceiver.EXTRA_HUB_URL, alert.hubUrl)
                 .putExtra(NotificationActionReceiver.EXTRA_TAG, alert.notificationTag)
                 .putExtra(NotificationActionReceiver.EXTRA_CHANNEL_ID, channelId)
-                .putExtra(NotificationActionReceiver.EXTRA_TITLE, alert.title)
+                .putExtra(NotificationActionReceiver.EXTRA_TITLE, notificationTitle(alert.sessionId, alert.title))
                 .putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, requestId)
             return PendingIntent.getBroadcast(
                 context,
@@ -133,14 +149,14 @@ object PushNotifications {
                 0,
                 context.getString(R.string.notif_action_allow),
                 localActionIntent(NotificationActionReceiver.ACTION_APPROVE, slot = 1),
-            ).apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build(),
+            ).requireUnlock().build(),
         )
         builder.addAction(
             NotificationCompat.Action.Builder(
                 0,
                 context.getString(R.string.notif_action_deny),
                 localActionIntent(NotificationActionReceiver.ACTION_DENY, slot = 2),
-            ).build(),
+            ).requireUnlock().build(),
         )
     }
 
@@ -162,12 +178,20 @@ object PushNotifications {
                         control.revision, control.runtimeId, control.turnId)
                     val intent = Intent(context, NotificationActionReceiver::class.java)
                         .setAction(NotificationActionReceiver.ACTION_QUEUE)
-                        .setData(android.net.Uri.parse("hapi-internal://queue/${request.operationId}"))
+                        .setData(android.net.Uri.Builder().scheme("hapi-internal").authority("queue")
+                            .appendPath(payload.notificationTag).appendPath(request.operationId).build())
                         .putExtra(NotificationActionReceiver.EXTRA_HUB_URL, payload.sourceHubUrl)
                         .putExtra(NotificationActionReceiver.EXTRA_SESSION_ID, payload.sessionId)
                         .putExtra(NotificationActionReceiver.EXTRA_QUEUE_REQUEST, HapiJson.encodeToString(QueueControlRequest.serializer(), request))
-                    builder.addAction(0, if (!control.settled) context.getString(R.string.harness_control_check) else if (choice == "stop") context.getString(R.string.harness_stop_hold) else context.getString(R.string.harness_queue_resume),
-                        PendingIntent.getBroadcast(context, request.operationId.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                    val label = when {
+                        !control.settled -> R.string.harness_control_check
+                        choice == "stop" -> R.string.harness_stop_hold
+                        else -> R.string.harness_queue_resume
+                    }
+                    val action = PendingIntent.getBroadcast(
+                        context, request.operationId.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    builder.addAction(NotificationCompat.Action.Builder(0, context.getString(label), action).requireUnlock().build())
                     used++
                 }
             }
@@ -186,7 +210,7 @@ object PushNotifications {
         text: String,
     ) {
         val builder = baseBuilder(context, channelId, sessionId, context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).getString(tag, null))
-            .setContentTitle(title)
+            .setContentTitle(notificationTitle(sessionId, title))
             .setContentText(text)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -208,7 +232,7 @@ object PushNotifications {
         autoExpire: Boolean,
     ) {
         val builder = baseBuilder(context, channelId, sessionId, context.getSharedPreferences("notification_sources", Context.MODE_PRIVATE).getString(tag, null))
-            .setContentTitle(title)
+            .setContentTitle(notificationTitle(sessionId, title))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOnlyAlertOnce(true)
@@ -223,9 +247,17 @@ object PushNotifications {
 
     // ------------------------------------------------------------- helpers --
 
+    internal fun publicNotification(context: Context, channelId: String): Notification =
+        NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_stat_hapi)
+            .setContentTitle("AnyHarness")
+            .setContentText(context.getString(R.string.watch_public_body))
+            .build()
+
     private fun baseBuilder(context: Context, channelId: String, sessionId: String?, hubUrl: String? = null) =
         NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_hapi)
+            .setPublicVersion(publicNotification(context, channelId))
             .apply {
                 sessionId?.let { setContentIntent(openSessionIntent(context, it, hubUrl)) }
                 setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -275,14 +307,14 @@ object PushNotifications {
                 /* icon = */ 0,
                 context.getString(R.string.notif_action_allow),
                 actionIntent(context, NotificationActionReceiver.ACTION_APPROVE, payload, requestId, slot = 1),
-            ).apply { if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true) }.build()
+            ).requireUnlock().build()
         )
         builder.addAction(
             NotificationCompat.Action.Builder(
                 /* icon = */ 0,
                 context.getString(R.string.notif_action_deny),
                 actionIntent(context, NotificationActionReceiver.ACTION_DENY, payload, requestId, slot = 2),
-            ).build()
+            ).requireUnlock().build()
         )
     }
 
@@ -307,9 +339,13 @@ object PushNotifications {
                     // RemoteInput results must be attachable → mutable.
                     mutable = true,
                 ),
-            ).addRemoteInput(remoteInput).setAllowGeneratedReplies(false).build()
+            ).addRemoteInput(remoteInput).setAllowGeneratedReplies(false).requireUnlock().build()
         )
 
+    }
+
+    private fun NotificationCompat.Action.Builder.requireUnlock() = apply {
+        if (android.os.Build.VERSION.SDK_INT >= 31) setAuthenticationRequired(true)
     }
 
     private fun actionIntent(
@@ -327,7 +363,7 @@ object PushNotifications {
             .putExtra(NotificationActionReceiver.EXTRA_HUB_URL, payload.sourceHubUrl)
             .putExtra(NotificationActionReceiver.EXTRA_TAG, payload.notificationTag)
             .putExtra(NotificationActionReceiver.EXTRA_CHANNEL_ID, payload.channelId)
-            .putExtra(NotificationActionReceiver.EXTRA_TITLE, payload.displayTitle)
+            .putExtra(NotificationActionReceiver.EXTRA_TITLE, notificationTitle(payload.sessionId, payload.displayTitle))
             .apply { requestId?.let { putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, it) } }
         val mutability = if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
         return PendingIntent.getBroadcast(

@@ -20,6 +20,9 @@ import kotlinx.serialization.json.JsonObject
 // Usage
 // ---------------------------------------------------------------------------
 
+/** Native field selected by the decoder. Flat, unlabelled reports have no source. */
+enum class CodexUsageSource { LAST, TOTAL }
+
 /** `UsageData` — numbers stay [Double] (JS number semantics). */
 data class UsageData(
     val inputTokens: Double,
@@ -31,6 +34,7 @@ data class UsageData(
     val threadId: String? = null,
     val scopeRole: String? = null,
     val serviceTier: String? = null,
+    val codexSource: CodexUsageSource? = null,
 )
 
 // ---------------------------------------------------------------------------
@@ -451,6 +455,8 @@ data class ChatToolCall(
     val nativeKind: String? = null,
     val result: JsonElement? = null,
     val permission: ToolPermission? = null,
+    /** The last explicit agent-run report, independent of tool state and untrusted tool input. */
+    val reportedAgentStatus: String? = null,
 )
 
 sealed interface VisibleChatBlock

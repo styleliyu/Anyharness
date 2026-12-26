@@ -26,14 +26,48 @@ enum class WindowPhase(val label: String) {
     }
 }
 
+enum class TaskFocus(val label: String, val compactLabel: String) {
+    ALL("全部任务", "任务"),
+    PINNED("置顶", "置顶"),
+    FOLLOW_UP("待跟进", "跟进"),
+    BACKGROUND("后台任务", "后台"),
+    SCHEDULED("计划发送", "计划");
+
+    fun matches(session: SessionSummary, followUpIds: Set<String> = emptySet()): Boolean {
+        if (this != ALL && WorkbenchSearchMerger.isArchived(session)) return false
+        return when (this) {
+            ALL -> true
+            PINNED -> session.pinned == true || session.globalPinned == true
+            FOLLOW_UP -> session.id in followUpIds
+            BACKGROUND -> session.backgroundTaskCount > 0
+            SCHEDULED -> session.futureScheduledMessageCount > 0
+        }
+    }
+}
+
 data class WorkbenchFilterState(
     val selectedFlavors: Set<String> = emptySet(),
     val phase: WindowPhase = WindowPhase.ALL,
     val onlyUnread: Boolean = false,
     val timeWindow: SearchTimeWindow = SearchTimeWindow.ALL,
+    val focus: TaskFocus = TaskFocus.ALL,
+    val followUpIds: Set<String> = emptySet(),
 ) {
     val hasActiveFilters: Boolean
-        get() = selectedFlavors.isNotEmpty() || phase != WindowPhase.ALL || onlyUnread || timeWindow != SearchTimeWindow.ALL
+        get() = selectedFlavors.isNotEmpty() || phase != WindowPhase.ALL || onlyUnread ||
+            timeWindow != SearchTimeWindow.ALL || focus != TaskFocus.ALL
+
+    fun matches(row: SessionSummary, readState: LastSeenState, nowMs: Long): Boolean {
+        if (selectedFlavors.isNotEmpty()) {
+            val flavor = row.metadata?.flavor?.lowercase() ?: return false
+            if (flavor !in selectedFlavors) return false
+        }
+        if (!phase.matches(row) || !focus.matches(row, followUpIds)) return false
+        if (onlyUnread && !LastSeenStore.isUnread(row, readState)) return false
+        val maxAge = timeWindow.maxAgeMs ?: return true
+        val ts = row.updatedAt.takeIf { it > 0L } ?: row.lastUserMessageAt ?: row.createdAt ?: return false
+        return ts > 0L && nowMs - ts <= maxAge
+    }
 
     fun toggleFlavor(flavor: String?): WorkbenchFilterState {
         if (flavor == null) return copy(selectedFlavors = emptySet())
@@ -59,10 +93,11 @@ object WorkbenchSearchMerger {
     fun isRecent(session: SessionSummary): Boolean =
         isSubstantiveSession(session) && (!session.active || (!session.thinking && session.pendingRequestsCount == 0))
 
-    fun canBulkDelete(session: SessionSummary): Boolean =
-        !session.active && session.pendingRequestsCount == 0 && session.pinned != true &&
-            session.backgroundTaskCount == 0 && session.futureScheduledMessageCount == 0 &&
-            session.globalPinned != true && !isArchived(session)
+    fun canBulkDelete(session: SessionSummary, followUpIds: Set<String> = emptySet()): Boolean =
+        session.id !in followUpIds && !session.active && !session.thinking && session.pendingRequestsCount == 0 &&
+            session.pendingRequests.isEmpty() && session.pendingRequestKinds.isEmpty() &&
+            !TaskFocus.PINNED.matches(session) && !isArchived(session) && session.backgroundTaskCount == 0 &&
+            session.futureScheduledMessageCount == 0 && (session.nextScheduledAt ?: 0) <= 0
 
     fun isArchived(session: SessionSummary): Boolean =
         session.metadata?.lifecycleState == "archived"
@@ -78,26 +113,7 @@ object WorkbenchSearchMerger {
         filter: WorkbenchFilterState,
         readState: LastSeenState,
         nowMs: Long = System.currentTimeMillis(),
-    ): List<SessionSummary> {
-        return sessions.filter { row ->
-            if (filter.selectedFlavors.isNotEmpty()) {
-                val rowFlavor = row.metadata?.flavor?.lowercase()
-                if (rowFlavor == null || rowFlavor !in filter.selectedFlavors) {
-                    return@filter false
-                }
-            }
-            if (!filter.phase.matches(row)) return@filter false
-            if (filter.onlyUnread && !LastSeenStore.isUnread(row, readState)) {
-                return@filter false
-            }
-            val maxAge = filter.timeWindow.maxAgeMs
-            if (maxAge != null) {
-                val ts = row.updatedAt.takeIf { it > 0L } ?: row.lastUserMessageAt ?: row.createdAt ?: 0L
-                if (ts <= 0L || (nowMs - ts) > maxAge) return@filter false
-            }
-            true
-        }
-    }
+    ): List<SessionSummary> = sessions.filter { filter.matches(it, readState, nowMs) }
 
     fun localMetadataMatches(
         sessions: List<SessionSummary>,
@@ -128,8 +144,9 @@ object WorkbenchSearchMerger {
         val result = mutableListOf<MergedSearchRow>()
         val seen = mutableSetOf<String>()
 
-        for (session in localMatches) {
-            seen += session.id
+        for (match in localMatches) {
+            val session = current[match.id] ?: match
+            if (!seen.add(session.id) || !filter.matches(session, readState, nowMs)) continue
             val remote = remoteById[session.id]
             result += MergedSearchRow(
                 session = session,
@@ -142,7 +159,7 @@ object WorkbenchSearchMerger {
 
         for (hit in remoteHits) {
             val session = current[hit.session.id] ?: hit.session
-            if (!seen.add(session.id) || applyFilters(listOf(session), filter, readState, nowMs).isEmpty()) continue
+            if (!seen.add(session.id) || !filter.matches(session, readState, nowMs)) continue
             result += MergedSearchRow(
                 session = session,
                 snippet = hit.snippet.takeIf { it.isNotBlank() },
@@ -153,4 +170,10 @@ object WorkbenchSearchMerger {
         }
         return result
     }
+
+    internal val scheduledOrder = compareBy<SessionSummary> { it.nextScheduledAt?.takeIf { at -> at > 0 } ?: Long.MAX_VALUE }
+        .thenByDescending { it.pendingRequestsCount > 0 }
+        .thenByDescending { TaskFocus.PINNED.matches(it) }
+        .thenByDescending { it.updatedAt }
+        .thenBy { it.id }
 }

@@ -143,6 +143,24 @@ class UsageViewModelTest {
     // ------------------------------------------------------------ storage --
 
     @Test
+    fun `storage cleanup never renders a raw server error in the result notice`() = runTest {
+        val initial = SqliteStorageUsageResponse("/x/hapi.db", 100, 0, 0, 100, legacyMessageCount = 5)
+        val viewModel = StorageViewModel(
+            gateway = { initial },
+            scope = newVmScope(),
+            purgeLegacyGateway = { throw ApiError(503, body = "https://example.invalid/private?token=private") },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+        viewModel.purgeLegacyMessages()
+        advanceUntilIdle()
+        val current = viewModel.state.value as StorageUiState.Data
+        assertEquals(initial, current.usage)
+        assertFalse(current.isPurging)
+        assertEquals("暂时无法确认清理结果，请检查电脑连接后刷新。", current.purgeNotice)
+    }
+
+    @Test
     fun `storage refresh keeps data while refreshing and surfaces 403`() = runTest {
         var bytes = 100L
         val viewModel = StorageViewModel(

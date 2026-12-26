@@ -35,8 +35,63 @@ function metadataHasDisplayTitle(metadata: { name?: string; summary?: { text: st
     return Boolean(metadata?.name?.trim() || metadata?.summary?.text?.trim());
 }
 
+function taskFailureMessage(info: unknown): string {
+    // Some V2 transport errors are externally tagged enums. Their payload and
+    // the free-form provider message must never become assistant text.
+    const fields = Object.keys(record(info));
+    const kind = typeof info === 'string' ? info : fields.length === 1 ? fields[0] : null;
+    switch (kind) {
+        case 'unauthorized': return '身份验证失败，请在电脑上重新登录。';
+        case 'usageLimitExceeded': return '使用额度已用尽，请检查额度或稍后再试。';
+        case 'contextWindowExceeded': return '上下文已满，请压缩对话或开启新窗口。';
+        case 'responseStreamDisconnected':
+        case 'responseStreamConnectionFailed':
+        case 'httpConnectionFailed': return '网络连接中断，请检查网络后重试。';
+        case 'serverOverloaded':
+        case 'internalServerError': return '服务暂时不可用，请稍后再试。';
+        case 'cyberPolicy':
+        case 'cyber_policy':
+        case 'CyberPolicy': return '请求受服务策略限制，请调整内容后重试。';
+        default: return '操作未能完成，请在电脑上检查会话状态。';
+    }
+}
+
 /** Canonical V2 stream only. Stable message IDs also deduplicate snapshot replay at the hub. */
 const CODEX_STREAM_THROTTLE_MS = 100;
+const MAX_SPAWN_REQUESTS = 64;
+type SpawnSettings = { model?: string; reasoning_effort?: string };
+type AgentRunStatus = 'pending' | 'running' | 'completed' | 'failed' | 'canceled' | 'notFound';
+
+function isSpawnIdentity(value: unknown): value is string {
+    return typeof value === 'string' && value.length <= 256 && Boolean(value.trim());
+}
+
+function isSpawnLabel(value: string | undefined, limit: number): boolean {
+    return !!value && value.length <= limit && /^[\p{L}\p{N}._:/+-]+$/u.test(value);
+}
+
+function collaborationStatus(value: unknown): AgentRunStatus | undefined {
+    if (typeof value !== 'string' || value.length > 32) return undefined;
+    switch (value.trim().toLowerCase()) {
+        case 'pending':
+        case 'pendinginit':
+        case 'pending_init': return 'pending';
+        case 'running': return 'running';
+        case 'completed':
+        case 'complete':
+        case 'done': return 'completed';
+        case 'failed':
+        case 'errored':
+        case 'error': return 'failed';
+        case 'canceled':
+        case 'cancelled':
+        case 'interrupted':
+        case 'shutdown': return 'canceled';
+        case 'notfound':
+        case 'not_found': return 'notFound';
+        default: return undefined;
+    }
+}
 
 export class SharedCodexProjection {
     private converter = new AppServerEventConverter();
@@ -47,6 +102,8 @@ export class SharedCodexProjection {
     private readonly streamTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly turns = new Map<string, string>();
     private readonly turnModels = new Map<string, string>();
+    private readonly spawnRequests = new Map<string, SpawnSettings>();
+    private spawnSessionId?: string;
     // Unlike transcript emission, title side effects survive reset/replay.
     private readonly pendingTitles = new Map<string, string>();
     private readonly completedTitles = new Set<string>();
@@ -168,7 +225,40 @@ export class SharedCodexProjection {
         }
     }
 
-    private async project(method: string, params: unknown, modelAtReceipt?: string, fromHistory = false): Promise<void> {
+    // A replayed native item can omit its original request. Retain only the two
+    // explicit display fields for the lifetime of this thread's projection.
+    private spawnInput(input: unknown, item: Record<string, unknown>, threadId: unknown, turnId: string | undefined,
+        callId: string, replay: boolean): unknown {
+        const sessionId = isSpawnIdentity(this.session.sessionId) ? this.session.sessionId : undefined;
+        if (sessionId !== this.spawnSessionId) {
+            this.spawnRequests.clear();
+            this.spawnSessionId = sessionId;
+        }
+        if (!sessionId || threadId !== this.threadId || !isSpawnIdentity(threadId) || !isSpawnIdentity(turnId)
+            || !isSpawnIdentity(callId) || item.id !== callId) return input;
+
+        const key = JSON.stringify([turnId, callId]);
+        const fields = record(input);
+        const model = string(fields.model);
+        const effort = string(fields.reasoning_effort);
+        const previous = this.spawnRequests.get(key);
+        if (item.reasoningEffort === null || item.reasoning_effort === null
+            || ('model' in item && !isSpawnLabel(model, 160))
+            || (('reasoningEffort' in item || 'reasoning_effort' in item) && !isSpawnLabel(effort, 32))
+            || (model && previous?.model && model !== previous.model)
+            || (effort && previous?.reasoning_effort && effort !== previous.reasoning_effort)) {
+            this.spawnRequests.delete(key);
+            return input;
+        }
+        if (replay) return previous ? { ...previous, ...fields } : input;
+        if (!previous && (model || effort)) {
+            if (this.spawnRequests.size >= MAX_SPAWN_REQUESTS) this.spawnRequests.delete(this.spawnRequests.keys().next().value!);
+            this.spawnRequests.set(key, { ...(model ? { model } : {}), ...(effort ? { reasoning_effort: effort } : {}) });
+        }
+        return input;
+    }
+
+    private async project(method: string, params: unknown, modelAtReceipt?: string, fromHistory?: { threadId?: string }): Promise<void> {
         if (method.startsWith('codex/event/')) return;
         const p = record(params);
         const item = record(p.item);
@@ -265,7 +355,11 @@ export class SharedCodexProjection {
                 const result = record(event.result);
                 send({ type: 'tool-call-result', callId, output: result.Ok ?? result.Err ?? event.result, is_error: 'Err' in result }, key);
             } else if (event.type === 'codex_tool_call_begin' && callId) {
-                send({ type: 'tool-call', name: event.name, callId, input: event.input ?? event.arguments }, key);
+                const input = event.input ?? event.arguments;
+                const request = event.name === 'spawn_agent' && item.type === 'collabAgentToolCall'
+                    ? this.spawnInput(input, item, fromHistory ? fromHistory.threadId : p.threadId, turnId, callId, Boolean(fromHistory))
+                    : input;
+                send({ type: 'tool-call', name: event.name, callId, input: request }, key);
             } else if (event.type === 'codex_tool_call_end' && callId) {
                 send({ type: 'tool-call-result', callId, output: event.output, is_error: event.is_error }, key);
             } else if (event.type === 'compaction_started') {
@@ -316,23 +410,40 @@ export class SharedCodexProjection {
                     source: { ingress: 'tool_result', flavor: 'codex', toolName: 'view_image', ...(callId ? { toolCallId: callId } : {}) }
                 }, key);
             } else if (event.type === 'task_failed') {
-                send({ type: 'message', message: `Codex error: ${event.error ?? event.message ?? 'Turn failed'}` }, key);
+                const failure = record(p.error ?? record(p.turn).error);
+                const info = event.codex_error_info ?? p.codexErrorInfo ?? p.codex_error_info
+                    ?? failure.codexErrorInfo ?? failure.codex_error_info;
+                send({ type: 'error', message: taskFailureMessage(info) }, key);
             }
         }
-        if (item.type === 'collabAgentToolCall') {
-            const states = record(item.agentsStates);
-            for (const [agentId, state] of Object.entries(states)) {
-                const status = string(record(state).status) ?? 'running';
-                send({ type: 'agent-run-update', agentId, cardId: `codex-agent:${agentId}`,
-                    status: status === 'completed' ? 'completed' : status === 'errored' ? 'failed' : 'running',
-                    summary: record(state).message, input: item, scope: { role: 'child', threadId: agentId, parentThreadId: this.threadId }, scope_role: 'child', thread_id: agentId
-                }, `agent:${agentId}:${itemId}:${method}:${JSON.stringify(state)}`);
-            }
+        if (item.type !== 'collabAgentToolCall') return;
+        // Use the converter's canonical tool name so wait/close cleanup cannot reopen a terminal card.
+        const call = events.find(event => event.type === 'codex_tool_call_begin' || event.type === 'codex_tool_call_end');
+        const callId = itemId ?? call?.call_id;
+        const activityKind = string(call?.name);
+        const owner = fromHistory ? fromHistory.threadId : p.threadId ?? p.thread_id;
+        const sender = item.senderThreadId ?? item.sender_thread_id;
+        if (!activityKind || !isSpawnIdentity(callId) || owner !== this.threadId ||
+            (sender != null && sender !== this.threadId)) return;
+        const receivers = item.receiverThreadIds ?? item.receiver_thread_ids ?? item.targets;
+        if (receivers != null && !Array.isArray(receivers)) return;
+        const targets = receivers?.length ? new Set(receivers) : null;
+        for (const [agentId, value] of Object.entries(record(item.agentsStates ?? item.agents_states))) {
+            if (!isSpawnIdentity(agentId) || agentId === this.threadId || agentId === this.parentThreadId ||
+                (targets && !targets.has(agentId))) continue;
+            const state = record(value);
+            const status = collaborationStatus(state.status ?? state.state);
+            if (!status) continue;
+            send({ type: 'agent-run-update', agentId, cardId: `codex-agent:${agentId}`,
+                status, activityKind, summary: state.message, input: item,
+                scope: { role: 'child', threadId: agentId, parentThreadId: this.threadId }, scope_role: 'child', thread_id: agentId
+            }, `agent:${agentId}:${callId}:${method}:${JSON.stringify(state)}`);
         }
     }
 
     async history(thread: unknown): Promise<void> {
         if (record(thread).id === this.threadId) this.summaryThread = thread;
+        const source = { threadId: string(record(thread).id) };
         const turns = record(thread).turns;
         if (!Array.isArray(turns)) return;
         const titleRevision = this.titleRevision;
@@ -347,7 +458,7 @@ export class SharedCodexProjection {
                 if (!this.parentThreadId && string(record(item).id) && pendingTitle && !this.completedTitles.has(titleKey)) {
                     this.pendingTitles.set(titleKey, pendingTitle);
                 }
-                await this.project('item/started', params, undefined, true);
+                await this.project('item/started', params, undefined, source);
                 // Active snapshots can contain partial assistant text. Do not
                 // settle it under the final stable id and suppress completion.
                 if (turn.status !== 'inProgress' || record(item).status === 'completed' || record(item).type === 'userMessage'
@@ -360,7 +471,7 @@ export class SharedCodexProjection {
                         }
                         this.pendingTitles.delete(titleKey);
                     }
-                    await this.project('item/completed', params, undefined, true);
+                    await this.project('item/completed', params, undefined, source);
                 }
             }
         }

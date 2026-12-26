@@ -271,6 +271,49 @@ describe('machines routes', () => {
     })
 
 
+    it('does not forward an inherited mode or claim to apply an explicit mode for DSH', async () => {
+        const machine = createMachine()
+        const spawns: Parameters<SyncEngine['spawnSession']>[] = []
+        const engine: Partial<SyncEngine> = {
+            getMachine: () => machine,
+            getMachineByNamespace: () => machine,
+            spawnSession: async (...args) => {
+                spawns.push(args)
+                return { type: 'success', sessionId: 'session-1' }
+            }
+        }
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
+            getPeerSpawnDefaults: () => ({
+                agent: 'dsh', permissionMode: 'auto', models: { dsh: 'deepseek-test' }
+            })
+        }))
+        const spawn = (args: object) => app.request('/api/machines/machine-1/spawn', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ directory: '/tmp/project', ...args })
+        })
+
+        for (const args of [{ permissionMode: 'plan' }, { permissionMode: 'auto' }, { yolo: true }]) {
+            const response = await spawn(args)
+            expect(response.status).toBe(400)
+            expect(await response.json()).toMatchObject({ code: 'invalid_permission_mode' })
+        }
+        expect((await spawn({})).status).toBe(200)
+        expect((await spawn({ agent: 'dsh', yolo: false })).status).toBe(200)
+        expect(spawns).toHaveLength(2)
+        expect(spawns[0]?.[3]).toBe('deepseek-test')
+        for (const args of spawns) {
+            expect(args[2]).toBe('dsh')
+            expect(args[5]).toBeUndefined()
+            expect(args[10]).toBeUndefined()
+        }
+    })
+
     it('rejects incompatible explicit permissionMode for the resolved agent', async () => {
         const machine = createMachine()
         const engine = {

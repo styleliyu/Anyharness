@@ -31,6 +31,24 @@ import java.util.concurrent.atomic.AtomicReference
 class InspectionReadersTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun launchDetailsShowTheRequestWithoutInferringTheServiceTier() {
+        val launch = previewToolCall("child", "spawn_agent", input = mapOf(
+            "model" to "demo-model", "reasoning_effort" to "high", "fork_context" to "all",
+        ))
+        compose.setContent {
+            HapiTheme(dynamicColor = false) {
+                ToolReader(Inspected(launch, false), process = false, basePath = null,
+                    openFile = { _, _ -> }, back = {}, close = {})
+            }
+        }
+        compose.onNodeWithText("子代理启动请求").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("demo-model").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("high").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("未指定").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("全部继承").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("fast", ignoreCase = true).assertDoesNotExist()
+    }
+
     @Test fun androidGraphemePagingPreservesEmojiCombiningCharactersAndCrLf() {
         // Also runs on API 29's regex implementation, independently of the host JVM.
         val units = listOf("👩🏽‍💻", "e\u0301", "🇨🇳", "\r\n", " ", "中")

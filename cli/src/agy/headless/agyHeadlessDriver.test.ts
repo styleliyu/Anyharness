@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -44,7 +44,10 @@ function scriptableFakeChild(chunks: string[], exitCode = 0): ChildProcessWithou
         if (!closed) child.emit('close', code, signal);
     };
     const stdin = new Writable({
-        write(_chunk, _encoding, callback) { callback(); },
+        write(chunk, _encoding, callback) {
+            callback();
+            queueMicrotask(() => child.emit('prompt', String(chunk)));
+        },
         final(callback) { callback(); queueMicrotask(() => close(0)); },
     });
     Object.assign(child, {
@@ -97,6 +100,41 @@ function createSession(clientOverrides: Record<string, unknown> = {}) {
         startedBy: 'runner',
     });
     return { session, queue, client, sent };
+}
+
+// Observe the real timer after the driver has taken ownership of the failed
+// delivery. Child close alone is too early: finalization is still asynchronous.
+function observeRetryBackoff(driver: AgyHeadlessDriver) {
+    const wait = driver['waitForRetryBackoff'].bind(driver);
+    return new Promise<{ elapsed: Promise<boolean> }>((entered) => {
+        driver['waitForRetryBackoff'] = (signal) => {
+            const elapsed = wait(signal);
+            entered({ elapsed });
+            return elapsed;
+        };
+    });
+}
+
+async function startFailedTurn(localId?: string) {
+    const { session, queue, client } = createSession();
+    const spawnAgy = vi.fn(() => {
+        const child = scriptableFakeChild([], 1);
+        child.once('prompt', child.run);
+        return child;
+    });
+    const driver = new AgyHeadlessDriver({ session, spawnAgy });
+    const entered = observeRetryBackoff(driver);
+    queue.push('hello', { permissionMode: 'request-review' }, localId);
+    const launch = driver.launch();
+    const { elapsed } = await Promise.race([entered, launch.then(() => {
+        throw new Error('Driver exited before entering retry backoff');
+    })]);
+    const finish = async () => {
+        queue.close();
+        session.stopKeepAlive();
+        await launch;
+    };
+    return { session, queue, client, spawnAgy, driver, elapsed, finish };
 }
 
 const FULL_TURN = [
@@ -569,10 +607,13 @@ describe('AgyHeadlessDriver', () => {
 
         queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
         const launchPromise = driver.launch();
-        await new Promise((r) => setTimeout(r, 6000));
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
+        try {
+            await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalled(), { timeout: 12_000 });
+        } finally {
+            queue.close();
+            session.stopKeepAlive();
+            await launchPromise;
+        }
 
         // Acked only at exhaustion (with abort-restore), never before acceptance.
         expect(client.emitMessagesConsumed).toHaveBeenCalledTimes(1);
@@ -598,19 +639,20 @@ describe('AgyHeadlessDriver', () => {
 
         queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
         const launchPromise = driver.launch();
-        await new Promise((r) => setTimeout(r, 6000));
-        // Session stays alive after exhaustion (no exitReason); end it via close.
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
+        try {
+            await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith(
+                expect.objectContaining({ type: 'abort-restore', text: 'hello' })
+            ), { timeout: 12_000 });
+        } finally {
+            queue.close();
+            session.stopKeepAlive();
+            await launchPromise;
+        }
 
         // Retried up to the bound, then acked (never force-invoked by hub sweep)
         // and restored to the composer for resend.
         expect(spawnCount).toBe(3);
         expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']);
-        expect(client.sendSessionEvent).toHaveBeenCalledWith(
-            expect.objectContaining({ type: 'abort-restore', text: 'hello' })
-        );
     }, 15000);
 
     it('surfaces a soft-deny stderr notice as a chat hint even on exit 0', async () => {
@@ -1074,32 +1116,16 @@ describe('AgyHeadlessDriver', () => {
     });
 
     it('consumes and restores a requeued prompt killed during the retry backoff', async () => {
-        const { session, queue, client } = createSession();
-        // agy never accepts the prompt (exit 1, no output): the batch is requeued
-        // and the driver sleeps 1.5s. Killing the session DURING that backoff must
-        // still consume + restore (activeWebPrompt is already cleared by
-        // finishTurn, so the retry-delivery tracking covers it).
-        let spawnCount = 0;
-        const driver = new AgyHeadlessDriver({
-            session,
-            spawnAgy: () => {
-                spawnCount += 1;
-                return fakeAgyProcess([], 1);
-            },
-        });
+        const { session, client, spawnAgy, elapsed, finish } = await startFailedTurn('local-1');
+        try {
+            await session.kill();
+            expect(await elapsed).toBe(false);
+        } finally {
+            await finish();
+        }
 
-        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
-        const launchPromise = driver.launch();
-        // Wait past the first failed turn (spawn + close) so the batch is requeued
-        // and the backoff sleep is in progress.
-        await new Promise((r) => setTimeout(r, 400));
-        await session.kill();
-        await new Promise((r) => setTimeout(r, 200));
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
-
-        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']);
+        expect(spawnAgy).toHaveBeenCalledTimes(1);
+        expect(client.emitMessagesConsumed).toHaveBeenCalledExactlyOnceWith(['local-1']);
         expect(client.sendSessionEvent).toHaveBeenCalledWith(
             expect.objectContaining({ type: 'abort-restore', text: 'hello' })
         );
@@ -1139,96 +1165,53 @@ describe('AgyHeadlessDriver', () => {
     });
 
     it('cancels the retry when interrupted during the backoff', async () => {
-        const { session, queue, client } = createSession();
-        // First turn fails (exit 1, no output) → batch requeued + backoff. An
-        // interrupt during the wait must consume + restore the prompt and NOT
-        // spawn a retry.
-        let spawnCount = 0;
-        const driver = new AgyHeadlessDriver({
-            session,
-            spawnAgy: () => {
-                spawnCount += 1;
-                return fakeAgyProcess([], 1);
-            },
-        });
+        const { driver, client, spawnAgy, elapsed, finish } = await startFailedTurn('local-1');
+        try {
+            await driver['handleAbortRequest']();
+            expect(await elapsed).toBe(false);
+        } finally {
+            await finish();
+        }
 
-        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
-        const launchPromise = driver.launch();
-        // Wait past the first failed turn so the backoff is in progress.
-        await new Promise((r) => setTimeout(r, 400));
-        await driver['handleAbortRequest']();
-        await new Promise((r) => setTimeout(r, 2000));
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
-
-        // No retry spawn; delivery consumed + restored.
-        expect(spawnCount).toBe(1);
-        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']);
+        expect(spawnAgy).toHaveBeenCalledTimes(1);
+        expect(client.emitMessagesConsumed).toHaveBeenCalledExactlyOnceWith(['local-1']);
         expect(client.sendSessionEvent).toHaveBeenCalledWith(
             expect.objectContaining({ type: 'abort-restore', text: 'hello' })
         );
     }, 15000);
 
     it('cancels an id-less retry when interrupted during the backoff', async () => {
-        const { session, queue, client } = createSession();
-        // SendMessageRequestSchema permits omitting localId; for such a delivery
-        // cancelByLocalId removes nothing, so the retry cancellation must hold the
-        // batch outside the queue during the backoff (id-independent).
-        let spawnCount = 0;
-        const driver = new AgyHeadlessDriver({
-            session,
-            spawnAgy: () => {
-                spawnCount += 1;
-                return fakeAgyProcess([], 1);
-            },
-        });
+        const { driver, client, spawnAgy, elapsed, finish } = await startFailedTurn();
+        try {
+            await driver['handleAbortRequest']();
+            expect(await elapsed).toBe(false);
+        } finally {
+            await finish();
+        }
 
-        queue.push('hello', { permissionMode: 'request-review' }); // no localId
-        const launchPromise = driver.launch();
-        await new Promise((r) => setTimeout(r, 400));
-        await driver['handleAbortRequest']();
-        await new Promise((r) => setTimeout(r, 2000));
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
-
-        // No retry spawn; prompt restored (nothing to consume for id-less).
-        expect(spawnCount).toBe(1);
+        expect(spawnAgy).toHaveBeenCalledTimes(1);
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
         expect(client.sendSessionEvent).toHaveBeenCalledWith(
             expect.objectContaining({ type: 'abort-restore', text: 'hello' })
         );
     }, 15000);
 
     it('cancels an ID-bearing retry during the backoff (no second spawn)', async () => {
-        const { session, queue, client } = createSession();
-        let spawnCount = 0;
-        const driver = new AgyHeadlessDriver({
-            session,
-            spawnAgy: () => {
-                spawnCount += 1;
-                return fakeAgyProcess([], 1);
-            },
-        });
+        const { session, queue, client, spawnAgy, elapsed, finish } = await startFailedTurn('local-1');
+        const requeue = vi.spyOn(queue, 'unshift');
+        try {
+            expect(queue.cancelByLocalId('local-1')).toBe(false);
+            expect(session.cancelRetryDelivery?.('local-1')).toBe(true);
+            // The timer still expires. Keep the queue open until the driver has decided whether to retry.
+            expect(await elapsed).toBe(true);
+        } finally {
+            await finish();
+        }
 
-        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
-        const launchPromise = driver.launch();
-        await new Promise((r) => setTimeout(r, 400));
-        // Cancel the queued message (web Cancel path) while the batch sits in
-        // retry backoff: the queue has nothing (batch is outside it), but the
-        // driver-owned retry state must remove it so the retry never spawns.
-        const removed = session.queue.cancelByLocalId('local-1');
-        const retryRemoved = session.cancelRetryDelivery?.( 'local-1') ?? false;
-        await new Promise((r) => setTimeout(r, 2000));
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
-
-        // No retry spawn after the cancel; queue-level cancel found nothing
-        // (batch was outside the queue), the retry-state cancel removed it.
-        expect(removed).toBe(false);
-        expect(retryRemoved).toBe(true);
-        expect(spawnCount).toBe(1);
+        expect(requeue).not.toHaveBeenCalled();
+        expect(spawnAgy).toHaveBeenCalledTimes(1);
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalled();
+        expect(client.sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'abort-restore' }));
     }, 15000);
 
     it('adopts the conversation id from a step_update when init is absent', async () => {
@@ -1256,32 +1239,24 @@ describe('AgyHeadlessDriver', () => {
     }, 15000);
 
     it('keeps the session alive when the only retry item is canceled', async () => {
-        const { session, queue, client } = createSession();
-        let spawnCount = 0;
-        const driver = new AgyHeadlessDriver({
-            session,
-            spawnAgy: () => {
-                spawnCount += 1;
-                return fakeAgyProcess([], 1);
-            },
-        });
+        const { session, queue, client, spawnAgy, elapsed, finish } = await startFailedTurn('local-1');
+        const next = scriptableFakeChild([], 0);
+        const written = once(next, 'prompt');
+        try {
+            expect(session.cancelRetryDelivery?.('local-1')).toBe(true);
+            expect(await elapsed).toBe(true);
+            spawnAgy.mockReturnValueOnce(next);
+            queue.push('second', { permissionMode: 'request-review' }, 'local-2');
+            const [line] = await written;
+            next.feedStdout(FULL_TURN.at(-1)! + '\n');
+            next.run();
+            expect(JSON.parse(line).message.content).toBe('second');
+        } finally {
+            await finish();
+        }
 
-        queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
-        const launchPromise = driver.launch();
-        await new Promise((r) => setTimeout(r, 400));
-        // Cancel the only retry item: the session must stay alive (not break) and
-        // accept a later prompt.
-        session.cancelRetryDelivery?.('local-1');
-        await new Promise((r) => setTimeout(r, 2000));
-        // A newer message queued after the cancel must still be processed.
-        queue.push('second', { permissionMode: 'request-review' }, 'local-2');
-        await new Promise((r) => setTimeout(r, 1000));
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
-
-        // First spawn failed and was canceled; the second message spawned.
-        expect(spawnCount).toBe(2);
+        expect(spawnAgy).toHaveBeenCalledTimes(2);
+        expect(client.emitMessagesConsumed).toHaveBeenCalledExactlyOnceWith(['local-2']);
     }, 15000);
 
     it('does not restore an already-completed prompt when Stop arrives during close finalization', async () => {
@@ -1328,18 +1303,23 @@ describe('AgyHeadlessDriver', () => {
         });
 
         queue.push('hello', { permissionMode: 'request-review' }, 'local-1');
+        const written = once(child, 'prompt');
+        const entered = observeRetryBackoff(driver);
         const launchPromise = driver.launch();
-        await new Promise((r) => setTimeout(r, 30));
-        child.emit('error', new Error('spawn ENOENT'));
-        await new Promise((r) => setTimeout(r, 20));
-        child.emit('close', 1, null);
-        await new Promise((r) => setTimeout(r, 400));
-        // Stop during the retry backoff: must cancel, not respawn.
-        await driver['handleAbortRequest']();
-        await new Promise((r) => setTimeout(r, 2000));
-        queue.close();
-        session.stopKeepAlive();
-        await launchPromise;
+        try {
+            await written;
+            child.emit('error', new Error('spawn ENOENT'));
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(driver['retryDelivery']).toBeNull();
+            child.emit('close', 1, null);
+            const { elapsed } = await entered;
+            await driver['handleAbortRequest']();
+            expect(await elapsed).toBe(false);
+        } finally {
+            queue.close();
+            session.stopKeepAlive();
+            await launchPromise;
+        }
 
         expect(spawnCount).toBe(1);
         expect(client.sendSessionEvent).toHaveBeenCalledWith(

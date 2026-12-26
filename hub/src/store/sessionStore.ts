@@ -1,9 +1,10 @@
 import type { Database } from 'bun:sqlite'
-import type { SessionReadStateRequest } from '@hapi/protocol'
+import type { CleanupSessionRequest, SessionReadStateRequest } from '@hapi/protocol'
 import { updateSessionReadState } from './sessionReadState'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import {
+    cleanupSession,
     deleteSession,
     getDeletedLocalSessionTombstones,
     upsertDeletedLocalSessionTombstone,
@@ -160,6 +161,10 @@ export class SessionStore {
 
     deleteSession(id: string, namespace: string): boolean {
         return deleteSession(this.db, id, namespace)
+    }
+
+    cleanupSession(id: string, namespace: string, expected: CleanupSessionRequest): boolean {
+        return cleanupSession(this.db, id, namespace, expected)
     }
 
     getDeletedLocalSessionTombstones(namespace: string): Map<string, DeletedLocalSessionTombstone> {

@@ -15,6 +15,7 @@ import app.hapi.protocol.wire.MachineDirectoryEntry
 import app.hapi.protocol.wire.MachineListDirectoryResponse
 import app.hapi.protocol.wire.MachineMetadata
 import app.hapi.protocol.wire.MachinePathsExistsResponse
+import app.hapi.protocol.wire.RunnerState
 import app.hapi.protocol.wire.SpawnResponse
 import app.hapi.protocol.wire.SpawnSessionRequest
 import app.hapi.protocol.wire.SyncEvent
@@ -58,6 +59,8 @@ private class FakeGateway : NewSessionGateway, DshCatalogGateway {
     var entries: List<MachineDirectoryEntry> = emptyList()
     var existsAnswer: (String) -> Boolean? = { true }
     var spawnResult: SpawnResponse = SpawnResponse(type = "success", sessionId = "s-new")
+    var spawnFailure: Exception? = null
+    var onSpawn: () -> Unit = {}
     var codexResult: CodexModelsResponse = CodexModelsResponse(success = true, models = emptyList())
     var codexThrows: Exception? = null
     var availabilityResult = AgentAvailabilityResponse(
@@ -69,6 +72,8 @@ private class FakeGateway : NewSessionGateway, DshCatalogGateway {
 
     override suspend fun spawn(machineId: String, request: SpawnSessionRequest): SpawnResponse {
         spawnCalls.add(machineId to request)
+        onSpawn()
+        spawnFailure?.let { throw it }
         return spawnResult
     }
 
@@ -123,15 +128,19 @@ private class FakeMachineStore(initial: List<Machine> = emptyList()) : MachineLi
 private class FakePrefs(
     var stored: NewSessionPrefsData = NewSessionPrefsData(),
     var draft: NewSessionForm? = null,
+    var hasUnassigned: Boolean = false,
 ) : NewSessionPrefs {
     var draftCleared = false
+    var onWritePrefs: () -> Unit = {}
 
     override suspend fun readPrefs(): NewSessionPrefsData = stored
     override suspend fun writePrefs(data: NewSessionPrefsData) {
         stored = data
+        onWritePrefs()
     }
 
     override suspend fun readDraft(): NewSessionForm? = draft
+    override suspend fun hasUnassignedDraft(): Boolean = hasUnassigned
     override suspend fun writeDraft(draft: NewSessionForm) {
         this.draft = draft
     }
@@ -430,7 +439,7 @@ class NewSessionLogicTest {
 
 class NewSessionViewModelTest {
 
-    @Test fun `DSH uses its directory catalog and saves its chosen default before spawning`() = runTest {
+    @Test fun `DSH uses its directory catalog and keeps unsubmitted model changes in the draft only`() = runTest {
         val gateway = FakeGateway()
         val prefs = FakePrefs()
         val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), prefs)
@@ -443,7 +452,8 @@ class NewSessionViewModelTest {
         assertEquals(initialCodexCalls, gateway.codexCalls)
         vm.setModel("dsh-real")
         advanceUntilIdle()
-        assertEquals("dsh-real", prefs.stored.launchSettings["m1"]?.get("dsh")?.model)
+        assertEquals("dsh-real", prefs.draft?.model)
+        assertTrue(prefs.stored.launchSettings.isEmpty())
         assertTrue(gateway.spawnCalls.isEmpty())
         vm.setDirectory("/repo/two")
         advanceUntilIdle()
@@ -465,12 +475,18 @@ class NewSessionViewModelTest {
         prefs: FakePrefs,
         initialMachineId: String? = null,
         scope: CoroutineScope = newVmScope(),
+        accountNamespace: String = "default",
+        saveModelDefault: (String, String) -> Unit = { _, _ -> },
+        isCurrentAccount: () -> Boolean = { true },
     ): NewSessionViewModel = NewSessionViewModel(
         gateway = gateway,
         machineStore = machines,
         prefs = prefs,
         scope = scope,
         initialMachineId = initialMachineId,
+        accountNamespace = accountNamespace,
+        saveModelDefault = saveModelDefault,
+        isCurrentAccount = isCurrentAccount,
     )
 
     @Test
@@ -586,6 +602,33 @@ class NewSessionViewModelTest {
     }
 
     @Test
+    fun `switching accounts during spawn or after confirmation preserves the original draft and skips navigation`() = runTest {
+        for (changeDuringSpawn in listOf(true, false)) {
+            var active = true
+            val gateway = FakeGateway()
+            val prefs = FakePrefs()
+            val vmScope = newVmScope()
+            val vm = buildViewModel(
+                gateway, FakeMachineStore(listOf(machine("m1"))), prefs,
+                scope = vmScope, isCurrentAccount = { active },
+            )
+            val spawned = mutableListOf<String>()
+            vmScope.launch { vm.spawned.collect(spawned::add) }
+            advanceUntilIdle()
+            vm.setDirectory("/drafted")
+            advanceUntilIdle()
+            if (changeDuringSpawn) gateway.onSpawn = { active = false }
+            else prefs.onWritePrefs = { active = false }
+            vm.create()
+            advanceUntilIdle()
+            assertEquals(1, gateway.spawnCalls.size)
+            assertTrue(spawned.isEmpty())
+            assertFalse(prefs.draftCleared)
+            assertEquals("/drafted", prefs.draft?.directory)
+        }
+    }
+
+    @Test
     fun `spawn error lands inline and keeps the draft`() = runTest {
         val gateway = FakeGateway().apply {
             spawnResult = SpawnResponse(type = "error", message = "No runner")
@@ -599,10 +642,97 @@ class NewSessionViewModelTest {
         vm.create()
         advanceUntilIdle()
 
-        assertEquals("No runner", vm.uiState.value.spawnError)
+        assertEquals(NewSessionStrings().createFailed, vm.uiState.value.spawnError)
         assertFalse(vm.uiState.value.isSpawning)
         assertFalse(prefs.draftCleared)
         assertNotNull(prefs.draft) // edits persisted for back-out
+    }
+
+    @Test
+    fun `missing window id never clears the draft or navigates even on a success envelope`() = runTest {
+        val gateway = FakeGateway()
+        val prefs = FakePrefs()
+        val scope = newVmScope()
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), prefs, scope = scope)
+        val opened = mutableListOf<String>()
+        scope.launch { vm.spawned.collect(opened::add) }
+        advanceUntilIdle()
+        vm.setDirectory("/repo")
+        advanceUntilIdle()
+        for (id in listOf(null, "", "  ")) {
+            gateway.spawnResult = SpawnResponse(type = "success", sessionId = id, message = "Missing session ID")
+            vm.create()
+            advanceUntilIdle()
+            assertEquals(NewSessionStrings().createFailed, vm.uiState.value.spawnError)
+            assertFalse(prefs.draftCleared)
+            assertEquals("/repo", prefs.draft?.directory)
+            assertTrue(opened.isEmpty())
+        }
+        assertEquals(3, gateway.spawnCalls.size)
+    }
+
+    @Test
+    fun `only actionable creation errors can reach the form`() = runTest {
+        val gateway = FakeGateway()
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setDirectory("/repo")
+        advanceUntilIdle()
+        val strings = NewSessionStrings()
+        for ((error, expected) in listOf(
+            ApiError(403, "outside_workspace_roots", "private response") to strings.directoryOutsideWorkspaceRoots,
+            ApiError(409, "agent_unavailable", "missing executable") to strings.selectedAgentUnavailable,
+            ApiError(500, body = "CLI_API_TOKEN=hidden") to strings.createFailed,
+            IllegalArgumentException("Failed to resolve {{variable}} in /private/work") to strings.createFailed,
+        )) {
+            gateway.spawnFailure = error
+            vm.create()
+            advanceUntilIdle()
+            assertEquals(expected, vm.uiState.value.spawnError)
+            assertEquals("/repo", vm.uiState.value.form.directory)
+        }
+    }
+
+    @Test
+    fun `machine and runner presentation keeps identity only for explicit verification`() = runTest {
+        val id = "machine-private-12"
+        val unknown = machine(id, host = id.take(8)).copy(
+            runnerState = RunnerState(
+                status = "running",
+                lastSpawnError = HapiJson.parseToJsonElement("""{"message":"private details","at":123}"""),
+            ),
+        )
+        val vm = buildViewModel(FakeGateway(), FakeMachineStore(listOf(unknown)), FakePrefs())
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertTrue(state.previousLaunchFailed)
+        assertEquals(id, state.machines.single().id)
+        assertTrue(state.machines.single().label.isBlank())
+        assertEquals("工作电脑", NewSessionViewModel.machineOption(machine(id, host = " 工作电脑 ")).label)
+        assertFalse("private details" in state.toString())
+    }
+
+    @Test
+    fun `catalog directory and availability failures keep the raw response out of form labels`() = runTest {
+        val raw = "Exception in CLI at /private/files?token=sample %1\$s {{missing}}"
+        val gateway = FakeGateway().apply {
+            listDirectoryHandler = { _, _ -> throw IllegalStateException(raw) }
+            codexResult = CodexModelsResponse(success = false, error = raw)
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setAgent("codex")
+        vm.setDirectory("/repo/one")
+        advanceUntilIdle()
+        assertEquals(NewSessionStrings().codexModelsFailed, vm.uiState.value.modelsError)
+        assertEquals(NewSessionStrings().directoryLookupFailed, vm.uiState.value.directoryStatus?.message)
+        gateway.availabilityThrows = ApiError(500, body = raw)
+        vm.retryAgentAvailability()
+        advanceUntilIdle()
+        assertEquals(NewSessionStrings().agentAvailabilityFailed, vm.uiState.value.agentAvailabilityError)
+        assertFalse(vm.uiState.value.canCreate)
+        assertFalse(raw in vm.uiState.value.toString())
+        assertTrue(gateway.spawnCalls.isEmpty())
     }
 
     @Test
@@ -838,7 +968,94 @@ class NewSessionViewModelTest {
     }
 
     @Test
-    fun `restored draft survives and initial machine mismatch clears it`() = runTest {
+    fun `a selected offline target cannot fall back to another machine or reveal its path`() = runTest {
+        val draft = NewSessionForm(machineId = "m1", directory = "/private", agent = "dsh")
+        val prefs = FakePrefs(draft = draft, hasUnassigned = true)
+        val gateway = FakeGateway()
+        val other = machine("m2", homeDir = "/other")
+        val machines = FakeMachineStore(listOf(machine("m1").copy(active = false), other))
+        val vm = buildViewModel(gateway, machines, prefs)
+        advanceUntilIdle()
+        assertEquals(draft, vm.uiState.value.form)
+        assertTrue(vm.uiState.value.machineUnavailable)
+        assertTrue(vm.uiState.value.unassignedDraftHidden)
+        assertFalse(vm.uiState.value.canCreate)
+        assertEquals(listOf("m2"), vm.uiState.value.machines.map { it.id })
+        vm.create()
+        vm.openDirectoryBrowser()
+        vm.retryAgentAvailability()
+        advanceUntilIdle()
+        assertTrue(gateway.dshCalls.isEmpty())
+        assertTrue(gateway.pathsExistCalls.isEmpty())
+        assertTrue(gateway.availabilityCalls.isEmpty())
+        assertTrue(gateway.listDirectoryCalls.isEmpty())
+        assertTrue(gateway.spawnCalls.isEmpty())
+
+        machines.backing.value = listOf(other, machine("m1"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.machineUnavailable)
+        assertTrue(vm.uiState.value.canCreate)
+        assertEquals(listOf("m1" to "/private"), gateway.dshCalls)
+        assertEquals(listOf("m1" to listOf("/private")), gateway.pathsExistCalls)
+        machines.backing.value = listOf(other)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.machineUnavailable)
+        assertEquals("m1", vm.uiState.value.form.machineId)
+        vm.setMachine("m2")
+        advanceUntilIdle()
+        assertEquals("/other", vm.uiState.value.form.directory)
+        assertFalse(gateway.pathsExistCalls.any { it.first == "m2" && "/private" in it.second })
+        assertFalse(gateway.dshCalls.contains("m2" to "/private"))
+    }
+
+    @Test
+    fun `a remembered machine does not select another computer or its namespace`() = runTest {
+        val prefs = FakePrefs(stored = NewSessionPrefsData(
+            lastMachineId = "m1",
+            recentPaths = mapOf("m1" to listOf("/secret")),
+        ))
+        val gateway = FakeGateway()
+        val machines = FakeMachineStore(listOf(machine("m1").copy(namespace = "elsewhere"), machine("m2")))
+        val vm = buildViewModel(gateway, machines, prefs)
+        advanceUntilIdle()
+        vm.setMachine("missing")
+        vm.setMachine("m1")
+        vm.create()
+        advanceUntilIdle()
+        assertEquals("m1", vm.uiState.value.form.machineId)
+        assertTrue(vm.uiState.value.machineUnavailable)
+        assertTrue(gateway.pathsExistCalls.isEmpty())
+        assertTrue(gateway.codexCalls.isEmpty())
+        assertTrue(gateway.spawnCalls.isEmpty())
+    }
+
+    @Test
+    fun `new pairing or machine replacement during path probe prevents spawn and retains draft`() = runTest {
+        for (changeAccount in listOf(true, false)) {
+            var current = true
+            val machines = FakeMachineStore(listOf(machine("m1")))
+            val gateway = FakeGateway()
+            val prefs = FakePrefs()
+            val vm = buildViewModel(gateway, machines, prefs, isCurrentAccount = { current })
+            advanceUntilIdle()
+            vm.setDirectory("/drafted")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.canCreate)
+            gateway.existsAnswer = {
+                if (changeAccount) current = false
+                else machines.backing.value = listOf(machine("m1").copy(createdAt = 2))
+                true
+            }
+            vm.create()
+            advanceUntilIdle()
+            assertTrue(gateway.spawnCalls.isEmpty())
+            assertFalse(prefs.draftCleared)
+            assertEquals("/drafted", prefs.draft?.directory)
+        }
+    }
+
+    @Test
+    fun `restored draft survives and a mismatched initial machine does not inherit its path`() = runTest {
         val draft = NewSessionForm(
             machineId = "m1",
             directory = "/drafted",
@@ -859,7 +1076,7 @@ class NewSessionViewModelTest {
         assertEquals("yolo", form.permissionMode)
         assertEquals("wip", form.worktreeName)
 
-        // A different preselected machine invalidates the draft (web parity).
+        // A different preselection must not assume ownership of the existing draft.
         val prefs2 = FakePrefs(draft = draft.copy(machineId = "m1"))
         val vm2 = buildViewModel(
             FakeGateway(),
@@ -870,6 +1087,7 @@ class NewSessionViewModelTest {
         advanceUntilIdle()
         assertEquals("m9", vm2.uiState.value.form.machineId)
         assertEquals("", vm2.uiState.value.form.directory)
+        assertFalse(prefs2.draftCleared)
     }
 
     @Test
@@ -951,6 +1169,55 @@ class NewSessionViewModelTest {
         val options = (vm.uiState.value.permission as PermissionUi.NativeSelect).options
         assertEquals(listOf("default", "read-only", "autoReview", "yolo"), options.map { it.value })
         assertEquals(listOf("按需审批", "只读", "自动审核", "跳过审批"), options.map { it.label })
+    }
+
+    @Test
+    fun `a draft with approval bypass never changes quick launch until a confirmed creation`() = runTest {
+        val initial = NewSessionPrefsData(
+            lastMachineId = "m1",
+            launchSettings = mapOf("m1" to mapOf("codex" to PreferredLaunchSettings(permissionMode = "read-only"))),
+        )
+        val prefs = FakePrefs(stored = initial)
+        val models = mutableListOf<Pair<String, String>>()
+        val gateway = gatewayWithCodexModels("chosen")
+        val machines = FakeMachineStore(listOf(machine("m1")))
+        fun quick() = QuickLaunchApproval.resolve(prefs.stored, "m1", "codex")
+        val prior = quick()
+        val saveModel: (String, String) -> Unit = { agent, model -> models.add(agent to model) }
+        val editing = buildViewModel(gateway, machines, prefs, saveModelDefault = saveModel)
+        advanceUntilIdle()
+        editing.setDirectory("/work")
+        editing.setModel("chosen")
+        editing.setPermissionMode("yolo")
+        advanceUntilIdle()
+        assertEquals("yolo", prefs.draft?.permissionMode)
+        assertEquals("chosen", prefs.draft?.model)
+        assertEquals("只读", quick().description)
+        assertEquals(initial, prefs.stored)
+        assertTrue(models.isEmpty())
+
+        val reopened = buildViewModel(gateway, machines, prefs, saveModelDefault = saveModel)
+        advanceUntilIdle()
+        assertEquals("yolo", reopened.uiState.value.form.permissionMode)
+        for (result in listOf(SpawnResponse(type = "error"), SpawnResponse(type = "success", sessionId = " "))) {
+            gateway.spawnResult = result
+            reopened.create()
+            advanceUntilIdle()
+            assertEquals(initial, prefs.stored)
+            assertEquals(prior, quick())
+            assertEquals("yolo", prefs.draft?.permissionMode)
+            assertTrue(models.isEmpty())
+        }
+
+        gateway.spawnResult = SpawnResponse(type = "success", sessionId = "confirmed")
+        reopened.create()
+        advanceUntilIdle()
+        assertEquals(3, gateway.spawnCalls.size)
+        assertEquals(listOf("codex" to "chosen"), models)
+        assertNull(prefs.draft)
+        assertTrue(quick().skipsApproval)
+        assertTrue(quick().matches("m1", gateway.spawnCalls.last().second))
+        assertFalse(prior.matches("m1", gateway.spawnCalls.last().second))
     }
 
     @Test

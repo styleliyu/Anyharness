@@ -176,19 +176,19 @@ object UnifiedDiffParser {
                 }
                 file != null && line.startsWith("rename from ") -> {
                     file!!.isRename = true
-                    file!!.renameFrom = line.removePrefix("rename from ")
+                    file!!.renameFrom = decodeGitPath(line.removePrefix("rename from "))
                 }
                 file != null && line.startsWith("rename to ") -> {
                     file!!.isRename = true
-                    file!!.renameTo = line.removePrefix("rename to ")
+                    file!!.renameTo = decodeGitPath(line.removePrefix("rename to "))
                 }
                 file != null && line.startsWith("copy from ") -> {
                     file!!.isCopy = true
-                    file!!.renameFrom = line.removePrefix("copy from ")
+                    file!!.renameFrom = decodeGitPath(line.removePrefix("copy from "))
                 }
                 file != null && line.startsWith("copy to ") -> {
                     file!!.isCopy = true
-                    file!!.renameTo = line.removePrefix("copy to ")
+                    file!!.renameTo = decodeGitPath(line.removePrefix("copy to "))
                 }
                 file != null && INDEX_LINE.matches(line) -> Unit
                 BINARY_FILES.matches(line) -> {
@@ -224,7 +224,7 @@ object UnifiedDiffParser {
         var value = rawValue
         val tab = value.indexOf('\t')
         if (tab >= 0) value = value.substring(0, tab)
-        value = unquote(value)
+        value = decodeGitPath(value)
         if (value == "/dev/null") return null
         if (value.startsWith(prefix)) value = value.removePrefix(prefix)
         return value
@@ -238,10 +238,16 @@ object UnifiedDiffParser {
     private fun parseDiffGitPaths(payload: String): Pair<String, String>? {
         if (payload.startsWith("\"")) {
             val closing = findClosingQuote(payload) ?: return null
-            val old = unquote(payload.substring(0, closing + 1))
+            val old = decodeGitPath(payload.substring(0, closing + 1))
             val rest = payload.substring(closing + 1).trimStart()
-            val new = unquote(rest)
+            val new = decodeGitPath(rest)
             return stripPrefix(old, "a/") to stripPrefix(new, "b/")
+        }
+        val quotedSeparator = payload.lastIndexOf(" \"b/")
+        if (quotedSeparator >= 0) {
+            val old = stripPrefix(payload.substring(0, quotedSeparator), "a/")
+            val new = stripPrefix(decodeGitPath(payload.substring(quotedSeparator + 1)), "b/")
+            return old to new
         }
         val sep = payload.lastIndexOf(" b/")
         if (sep < 0) {
@@ -268,34 +274,6 @@ object UnifiedDiffParser {
             }
         }
         return null
-    }
-
-    /** Undo git's C-style path quoting (`"a/sp ace.txt"`, `\t`, `\\`, `\"`). */
-    private fun unquote(value: String): String {
-        if (!value.startsWith("\"") || !value.endsWith("\"") || value.length < 2) return value
-        val inner = value.substring(1, value.length - 1)
-        val sb = StringBuilder(inner.length)
-        var i = 0
-        while (i < inner.length) {
-            val c = inner[i]
-            if (c == '\\' && i + 1 < inner.length) {
-                when (val next = inner[i + 1]) {
-                    'n' -> sb.append('\n')
-                    't' -> sb.append('\t')
-                    'r' -> sb.append('\r')
-                    '\\', '"' -> sb.append(next)
-                    else -> {
-                        sb.append(c)
-                        sb.append(next)
-                    }
-                }
-                i += 2
-            } else {
-                sb.append(c)
-                i += 1
-            }
-        }
-        return sb.toString()
     }
 
     private class FileBuilder {

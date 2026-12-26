@@ -60,6 +60,9 @@ private fun setEarliestExecStartedAt(block: ToolCallBlock, execStartedAt: Double
 private fun getAgentRunCardId(event: JsonObject, fallback: String): String =
     getEventString(event, "cardId") ?: getEventString(event, "card_id") ?: fallback
 
+private fun reportedStatus(event: JsonObject): String? =
+    (event["status"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.length <= 64 && it.isNotBlank() }
+
 private fun isFallbackAgentRunCardId(cardId: String, agentId: String?): Boolean =
     agentId != null && cardId == "codex-agent:$agentId"
 
@@ -160,6 +163,18 @@ private fun isAgentToolOnlyUpdate(event: JsonObject): Boolean {
         || activityKind == "resume_agent"
         || activityKind == "close_agent"
         || isAgentNotFoundUpdate(event)
+}
+
+private fun isFirstReportedWait(event: JsonObject, spawned: SpawnedAgents): Boolean {
+    val kind = getEventString(event, "activityKind") ?: getEventString(event, "activity_kind")
+    if (kind != "wait_agent") return false
+    if (event.containsKey("activity_kind") && getEventString(event, "activity_kind") != kind) return false
+    val id = event.confirmedAgentId() ?: return false
+    if (id !in spawned) return false
+    return when (reportedStatus(event)) {
+        "running", "pending", "completed", "failed", "error", "canceled", "cancelled" -> true
+        else -> false
+    }
 }
 
 private fun isOrphanAgentRunBlock(block: ToolCallBlock): Boolean {
@@ -378,6 +393,7 @@ fun reduceTimeline(
 ): TimelineResult {
     val blocks = mutableListOf<ChatBlock>()
     val toolBlocksById = HashMap<String, ToolCallBlock>()
+    val spawned = SpawnedAgents()
     val agentRunBlocksByCardId = HashMap<String, ToolCallBlock>()
     val agentRunCardByAgentId = LinkedHashMap<String, String>()
     val agentRunTraceMessagesByCardId = HashMap<String, MutableList<NormalizedMessage>>()
@@ -497,7 +513,12 @@ fun reduceTimeline(
         toBlock.model = toBlock.model ?: fromBlock.model
 
         if (!isTerminalAgentRunState(toBlock.tool.state) && isTerminalAgentRunState(fromBlock.tool.state)) {
-            toBlock.tool = toBlock.tool.copy(state = fromBlock.tool.state)
+            toBlock.tool = toBlock.tool.copy(
+                state = fromBlock.tool.state,
+                reportedAgentStatus = fromBlock.tool.reportedAgentStatus,
+            )
+        } else if (toBlock.tool.reportedAgentStatus == null && fromBlock.tool.reportedAgentStatus != null) {
+            toBlock.tool = toBlock.tool.copy(reportedAgentStatus = fromBlock.tool.reportedAgentStatus)
         }
         if (toBlock.tool.result == null && fromBlock.tool.result != null) {
             toBlock.tool = toBlock.tool.copy(result = fromBlock.tool.result)
@@ -682,6 +703,7 @@ fun reduceTimeline(
                     && previousCardId == null
                     && rawIsFallback
                     && isAgentToolOnlyUpdate(event)
+                    && (cardId in toolBlocksById || !isFirstReportedWait(event, spawned))
                 ) {
                     continue
                 }
@@ -705,7 +727,11 @@ fun reduceTimeline(
                     model = msg.model,
                     localId = msg.localId,
                     meta = msg.meta,
-                    input = event["input"],
+                    // Trace and housekeeping events refer to the same child. Their raw
+                    // input belongs to a separate tool and may arrive after completion.
+                    input = event["input"].takeUnless {
+                        eventType == "agent-run-trace" || isAgentToolOnlyUpdate(event)
+                    },
                 )
 
                 if (mergeFromCardId != null) {
@@ -716,7 +742,8 @@ fun reduceTimeline(
                 }
 
                 if (eventType == "agent-run-start") {
-                    val status = getEventString(event, "status") ?: "running"
+                    val report = reportedStatus(event) ?: block.tool.reportedAgentStatus
+                    val status = report ?: "running"
                     val startedAt = getAgentRunStartedAt(event) ?: msg.createdAt.toDouble()
                     val patch = LinkedHashMap<String, JsonElement>()
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull
@@ -727,7 +754,7 @@ fun reduceTimeline(
                     patch.putAll(getAgentRunDisplayPatch(event))
                     patchAgentRunInput(block, patch)
                     val nextState = mapAgentRunStatusToToolState(status)
-                    block.tool = block.tool.copy(state = nextState)
+                    block.tool = block.tool.copy(state = nextState, reportedAgentStatus = report)
                     if (nextState == ToolState.RUNNING) {
                         setEarliestStartedAt(block, startedAt)
                     }
@@ -735,7 +762,8 @@ fun reduceTimeline(
                 }
 
                 if (eventType == "agent-run-update") {
-                    val status = getEventString(event, "status") ?: "running"
+                    val report = reportedStatus(event) ?: block.tool.reportedAgentStatus
+                    val status = report ?: "running"
                     val nextState = mapAgentRunStatusToToolState(status)
                     val startedAt = getAgentRunStartedAt(event)
                     if (
@@ -752,7 +780,7 @@ fun reduceTimeline(
                     )
                     patch.putAll(getAgentRunDisplayPatch(event))
                     patchAgentRunInput(block, patch)
-                    block.tool = block.tool.copy(state = nextState)
+                    block.tool = block.tool.copy(state = nextState, reportedAgentStatus = report)
                     if (nextState == ToolState.RUNNING) {
                         setEarliestStartedAt(block, startedAt ?: msg.createdAt.toDouble())
                     }
@@ -1026,6 +1054,7 @@ fun reduceTimeline(
                     }
 
                     is NormalizedAgentContent.ToolUse -> {
+                        spawned.onUse(c.id, c.name, firstUse = c.id !in toolBlocksById)
                         if (isChangeTitleToolName(c.name)) {
                             val title = context.titleChangesByToolUseId[c.id] ?: extractTitleFromChangeTitleInput(c.input)
                             if (!title.isNullOrEmpty() && !context.emittedTitleChangeToolUseIds.contains(c.id)) {
@@ -1171,6 +1200,7 @@ fun reduceTimeline(
                             execCompletedAt = msg.agentTimestamp?.toDouble(),
                             state = if (c.isError) ToolState.ERROR else ToolState.COMPLETED,
                         )
+                        spawned.onResult(block.tool)
                     }
 
                     is NormalizedAgentContent.Sidechain -> {

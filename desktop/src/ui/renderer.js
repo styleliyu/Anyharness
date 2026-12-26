@@ -1,7 +1,9 @@
-import { api, state, $, showToast, applyThemeDom, getAgyBridgePrefs } from './store.js';
-import { renderConnectPage, updateQrCountdownText, bindConnectEvents } from './pages/connect.js';
+import { api, state, $, showToast, applyThemeDom, getAgyBridgePrefs, refreshHostSessions, refreshSessions } from './store.js';
+import { renderConnectPage, updateQrCountdownText, bindConnectEvents, refreshDeviceList, deviceListReady } from './pages/connect.js';
+import { connectionInfo } from './connectionInfo.js';
 import { pairingMode } from './logic.js';
-import { renderWorkspacesPage, bindWorkspacesEvents } from './pages/workspaces.js';
+import { renderWorkspacesPage, bindWorkspacesEvents, leaveWorkspaceReview, openWorkspaceTask } from './pages/workspaces.js';
+import { bindQuickFind } from './pages/quickFind.js';
 import {
     renderAgentsPage,
     syncAgentMenuState,
@@ -14,7 +16,7 @@ import { renderSettingsPage, bindSettingsEvents, renderLogOutput } from './pages
 function renderChrome() {
     const snap = state.snapshot;
     if (!snap) return;
-    applyThemeDom(snap.config?.theme || 'light');
+    if (snap.phase !== 'unavailable') applyThemeDom(snap.config?.theme || 'light');
     if (snap.appVersion) {
         const verEl = $('app-version');
         if (verEl) verEl.textContent = `v${snap.appVersion}`;
@@ -29,13 +31,14 @@ function renderChrome() {
         : running
             ? '服务在线'
             : starting
-                ? '正在启动底座…'
+                ? '正在启动服务…'
                 : snap.error ? '服务异常' : '服务已停止';
 
-    $('sidebar-port').textContent = snap.port ? `127.0.0.1:${snap.port}` : '127.0.0.1:—';
+    $('sidebar-port').textContent = starting ? '正在准备服务' : running ? '本机服务已启动'
+        : snap.error ? '服务暂不可用' : '本机服务已停止';
     const toggleBtn = $('service-toggle-btn');
     toggleBtn.textContent = running ? '停止服务' : starting ? '处理中…' : '启动服务';
-    toggleBtn.disabled = starting;
+    toggleBtn.disabled = starting || snap.phase === 'unavailable';
 
     const visibleWsCount = state.workspaces.filter(w => w.visible).length;
     $('nav-ws-count').textContent = String(visibleWsCount || snap.config?.workspaceRoots?.length || 0);
@@ -61,6 +64,18 @@ function renderActivePage() {
 
 function switchPage(pageName) {
     if (state.page === pageName) return;
+    for (const details of document.querySelectorAll('details[data-technical][open]')) details.open = false;
+    if (state.page === 'settings') {
+        for (const [key, toggle, panel] of [
+            ['logsExpanded', 'logs-toggle', 'logs-body'],
+            ['proxyGuideExpanded', 'proxy-guide-toggle', 'proxy-guide-body']
+        ]) {
+            state[key] = false;
+            $(toggle).setAttribute('aria-expanded', 'false');
+            $(panel).classList.add('hidden');
+        }
+    }
+    if (state.page === 'workspaces') leaveWorkspaceReview();
     state.page = pageName;
     document.querySelector('.canvas').scrollTop = 0;
     if (state.openAgentMenu) {
@@ -78,8 +93,8 @@ function switchPage(pageName) {
     renderActivePage();
     const now = Date.now();
     if (pageName === 'connect') {
-        void refreshPairing(false);
-        if (now - state.lastFetched.devices > 15_000) void refreshDevices();
+        if (!deviceListReady() || now - state.lastFetched.devices > 15_000) void refreshDevices();
+        else void refreshPairing(false);
     } else if (pageName === 'workspaces') {
         if (now - state.lastFetched.workspaces > 20_000) void refreshWorkspacesAndSessions();
     } else if (pageName === 'agents') {
@@ -90,48 +105,47 @@ function switchPage(pageName) {
 }
 
 async function refreshDevices() {
-    try {
-        const res = await api['access-devices']();
-        state.devices = res?.items ?? [];
-        state.lastFetched.devices = Date.now();
-        if (state.page === 'connect') renderConnectPage(refreshPairing);
-    } catch { /* ignore */ }
+    await refreshDeviceList();
+    if (state.page !== 'connect') return;
+    renderConnectPage(refreshPairing);
+    void refreshPairing(false);
 }
 
 async function refreshPairing(force = false) {
+    if (!force && !deviceListReady()) return;
     if (!force && pairingMode(state.devices, state.showPairingQr) === 'paired') {
+        state.pairingRequest++;
         state.pairing = null;
         if (state.page === 'connect') renderConnectPage(refreshPairing);
         return;
     }
-    const hasEndpoint = Boolean(state.snapshot?.publicUrl || state.snapshot?.lanUrl);
-    if (!state.snapshot || state.snapshot.phase !== 'running' || !hasEndpoint) {
+    const links = connectionInfo(state.snapshot);
+    if (!links.remote && !links.lan) {
+        state.pairingRequest++;
         state.pairing = null;
         if (state.page === 'connect') renderConnectPage(refreshPairing);
         return;
     }
     if (!force && state.pairing?.expiresAt && state.pairing.expiresAt - Date.now() > 15_000) return;
+    const request = ++state.pairingRequest;
     try {
-        state.pairing = await api.pairing();
-    } catch (err) {
+        const code = await api.pairing();
+        if (request !== state.pairingRequest) return;
+        state.pairing = code;
+    } catch {
+        if (request !== state.pairingRequest) return;
         state.pairing = null;
-        showToast(`生成配对码失败：${err?.message || '请稍后重试'}`);
+        showToast('配对码生成失败，请检查连接后重试。', true);
     }
     if (state.page === 'connect') renderConnectPage(refreshPairing);
 }
 
-function updateSessions(result) {
-    state.sessionStatus = result.status === 'rejected' ? 'error' : result.value?.offline ? 'offline' : 'ready';
-    state.sessions = state.sessionStatus === 'ready' ? result.value.items : [];
-}
-
 async function refreshWorkspacesAndSessions(options = {}) {
-    const [ws, sess] = await Promise.allSettled([api.workspaces(options), api['active-sessions']()]);
+    const [ws] = await Promise.allSettled([api.workspaces(options), refreshSessions()]);
     if (ws.status === 'fulfilled') {
         state.workspaces = ws.value ?? [];
         state.lastFetched.workspaces = Date.now();
     }
-    updateSessions(sess);
     renderActivePage();
 }
 
@@ -147,17 +161,12 @@ async function refreshLight() {
     if (state.refreshingLight) return;
     state.refreshingLight = true;
     try {
-        const tasks = [api.state(), api.readiness(), api['active-sessions']()];
         const needDevices = state.page === 'connect';
-        if (needDevices) tasks.push(api['access-devices']());
-        const results = await Promise.allSettled(tasks);
-        if (results[0].status === 'fulfilled') state.snapshot = results[0].value;
-        if (results[1].status === 'fulfilled') state.readiness = results[1].value;
-        updateSessions(results[2]);
-        if (needDevices && results[3]?.status === 'fulfilled') {
-            state.devices = results[3].value?.items ?? [];
-            state.lastFetched.devices = Date.now();
-        }
+        const [, ready] = await Promise.allSettled([
+            refreshHostSessions().then(() => needDevices && refreshDeviceList()),
+            api.readiness()
+        ]);
+        if (ready.status === 'fulfilled') state.readiness = ready.value;
         renderActivePage();
         if (state.page === 'connect') void refreshPairing(false);
     } finally {
@@ -166,23 +175,15 @@ async function refreshLight() {
 }
 
 async function refreshAll(options = {}) {
-    const [snap, ready, ws, sess, devs] = await Promise.allSettled([
-        api.state(),
+    const [, ready, ws] = await Promise.allSettled([
+        refreshHostSessions().then(() => refreshDeviceList()),
         api.readiness(options),
-        api.workspaces(options),
-        api['active-sessions'](),
-        api['access-devices']()
+        api.workspaces(options)
     ]);
-    if (snap.status === 'fulfilled') state.snapshot = snap.value;
     if (ready.status === 'fulfilled') state.readiness = ready.value;
     if (ws.status === 'fulfilled') {
         state.workspaces = ws.value ?? [];
         state.lastFetched.workspaces = Date.now();
-    }
-    updateSessions(sess);
-    if (devs.status === 'fulfilled') {
-        state.devices = devs.value?.items ?? [];
-        state.lastFetched.devices = Date.now();
     }
     renderActivePage();
     if (state.page === 'connect') void refreshPairing(false);
@@ -208,10 +209,10 @@ function bindGlobalEvents() {
         applyThemeDom(mode);
         try {
             await api['set-theme'](mode);
-        } catch (error) {
+        } catch {
             if (state.snapshot?.config) state.snapshot.config.theme = prev;
             applyThemeDom(prev);
-            showToast(error.message || '切换主题失败', true);
+            showToast('切换主题失败', true);
         }
     };
 
@@ -234,8 +235,8 @@ function bindGlobalEvents() {
             if (running) await api.stop();
             else await api.start();
             await refreshAll();
-        } catch (error) {
-            showToast(error.message || '操作服务失败', true);
+        } catch {
+            showToast('服务操作未完成，请刷新状态，或在设置中查看诊断信息。', true);
         }
     });
 
@@ -254,8 +255,8 @@ function bindGlobalEvents() {
             try {
                 await api['copy-text'](target.dataset.sessionId);
                 showToast('已复制会话 ID');
-            } catch (error) {
-                showToast(error.message || '复制失败', true);
+            } catch {
+                showToast('复制失败', true);
             }
             return;
         }
@@ -266,50 +267,11 @@ function bindGlobalEvents() {
             }
             return;
         }
-        if (target.dataset.renameId) {
-            state.renamingDeviceId = target.dataset.renameId;
-            renderConnectPage(refreshPairing);
-            return;
-        }
-        if (target.dataset.renameCancel) {
-            state.renamingDeviceId = null;
-            renderConnectPage(refreshPairing);
-            return;
-        }
-        if (target.dataset.renameSave) {
-            const devId = target.dataset.renameSave;
-            const input = document.querySelector(`[data-rename-input="${devId}"]`);
-            const nextName = input?.value?.trim();
-            if (!nextName) {
-                showToast('设备名称不能为空', true);
-                return;
-            }
-            try {
-                await api['rename-device'](devId, nextName);
-                state.renamingDeviceId = null;
-                showToast('已更新设备名称');
-                await refreshDevices();
-            } catch (error) {
-                showToast(error.message || '重命名失败', true);
-            }
-            return;
-        }
-        if (target.dataset.revokeId) {
-            try {
-                const res = await api['revoke-device'](target.dataset.revokeId);
-                if (res?.cancelled) return;
-                showToast('已撤销该手机设备授权');
-                await refreshDevices();
-            } catch (error) {
-                showToast(error.message || '撤销失败', true);
-            }
-            return;
-        }
         if (target.dataset.openFolder) {
             try {
                 await api['open-folder'](target.dataset.openFolder);
-            } catch (error) {
-                showToast(error.message || '无法打开文件夹', true);
+            } catch {
+                showToast('无法打开文件夹，请确认目录仍可访问。', true);
             }
             return;
         }
@@ -325,10 +287,10 @@ function bindGlobalEvents() {
                 });
                 const st = await api['agy-bridge-status']?.(prefs.port).catch(() => null);
                 if (st) state.agyBridgeStatus = st;
-                showToast(res?.message || '已通过直连模式启动 Antigravity', !res?.ok);
+                showToast(res?.ok ? '已启动 Antigravity 直连' : '直连启动失败，请在 Agent 环境中检查连接设置。', !res?.ok);
                 renderActivePage();
-            } catch (error) {
-                showToast(error.message || '直连启动 Antigravity 失败', true);
+            } catch {
+                showToast('直连失败，请在 Agent 环境中检查连接设置。', true);
             } finally {
                 target.disabled = false;
             }
@@ -339,8 +301,8 @@ function bindGlobalEvents() {
             try {
                 await api['open-in-tool'](target.dataset.toolDir, tool);
                 showToast(`已通过 ${tool === 'vscode' ? 'VS Code' : tool === 'antigravity' ? 'Antigravity' : '终端'} 打开目录`);
-            } catch (error) {
-                showToast(error.message || `无法启动 ${tool}`, true);
+            } catch {
+                showToast('无法打开所选工具，请确认已安装。', true);
             }
             return;
         }
@@ -348,8 +310,8 @@ function bindGlobalEvents() {
             try {
                 await api['copy-text'](target.dataset.copyPath);
                 showToast('已复制完整目录路径');
-            } catch (error) {
-                showToast(error.message || '复制路径失败', true);
+            } catch {
+                showToast('复制路径失败', true);
             }
             return;
         }
@@ -364,10 +326,10 @@ function bindGlobalEvents() {
             const visible = target.dataset.nextVisible === 'true';
             try {
                 await api['set-workspace-visibility'](target.dataset.wsToggle, visible);
-                showToast(visible ? '已恢复该目录对手机开放（Runner 已热更新）' : '已对手机隐藏该目录（Hub 保持在线）');
+                showToast(visible ? '手机现在可以访问该目录' : '已对手机隐藏该目录');
                 await refreshWorkspacesAndSessions({ force: true });
-            } catch (error) {
-                showToast(error.message || '切换目录状态失败', true);
+            } catch {
+                showToast('未能确认访问范围，请重新扫描目录。', true);
             }
             return;
         }
@@ -398,6 +360,7 @@ function bindGlobalEvents() {
     });
 }
 
+const closeQuickFind = bindQuickFind({ switchPage, openWorkspaceTask });
 bindGlobalEvents();
 if (typeof api.onLogBatch === 'function') {
     api.onLogBatch(batch => {
@@ -413,7 +376,10 @@ if (typeof api.onLogBatch === 'function') {
 }
 if (typeof api.onNavigatePage === 'function') {
     api.onNavigatePage(page => {
-        if (page) switchPage(page);
+        if (page) {
+            closeQuickFind();
+            switchPage(page);
+        }
     });
 }
 void refreshAll();

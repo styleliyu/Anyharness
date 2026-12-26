@@ -5,8 +5,11 @@ import app.hapi.data.auth.HubCredentials
 import app.hapi.data.auth.InMemoryCredentialStore
 import app.hapi.data.fakeJwt
 import app.hapi.protocol.wire.ApprovePermissionRequest
+import app.hapi.protocol.wire.CleanupSessionRequest
+import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.SendMessageRequest
 import app.hapi.protocol.wire.SpawnSessionRequest
+import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -15,6 +18,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -83,6 +88,90 @@ class HapiApiTest {
         .setBody(body)
 
     private fun lastRequestBody() = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+
+    @Test
+    fun `cleanup sends only the five shared preconditions with the selected hub credentials`() = runBlocking {
+        val fixtures = File(checkNotNull(System.getProperty("hapi.fixtures.dir")))
+        val fixture = Json.parseToJsonElement(fixtures.resolve("sessions/cleanup.json").readText()).jsonObject
+        val id = fixture.getValue("sessionId").jsonPrimitive.content
+        val input = fixture.getValue("request").jsonObject
+        val expected = HapiJson.decodeFromJsonElement(CleanupSessionRequest.serializer(), input)
+        server.enqueue(ok(fixture.getValue("response").toString()))
+
+        session.api.cleanupSession(id, expected)
+
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/sessions/$id/cleanup", request.path)
+        assertEquals("Bearer $jwt", request.getHeader("Authorization"))
+        assertTrue(request.bodySize in 1L..2048L)
+        assertEquals(input, Json.parseToJsonElement(request.body.readUtf8()))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `cleanup never retries redirects exchanges credentials or falls back to DELETE`() = runBlocking {
+        val codes = listOf(404, 409, 405, 501, 401, 302, 503, 408, 201, 204)
+        for (status in codes) {
+            val body = when (status) {
+                409 -> """{"error":"session_changed"}"""
+                204 -> ""
+                else -> """{"ok":true}"""
+            }
+            server.enqueue(ok(body).setResponseCode(status)
+                .setHeader("Location", server.url("/api/sessions/s1"))
+                .setHeader("Retry-After", "0"))
+        }
+        server.enqueue(ok("""{"ok":true}"""))
+        codes.forEachIndexed { index, status ->
+            val error = assertFailsWith<ApiError> {
+                session.api.cleanupSession("s1", CleanupSessionRequest(0, 0, 0, 0, 0))
+            }
+            assertEquals(status, error.status)
+            if (status == 409) assertEquals("session_changed", error.code)
+            assertEquals(index + 1, server.requestCount, "Unexpected follow-up after HTTP $status")
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/api/sessions/s1/cleanup", request.path)
+            assertEquals(5, Json.parseToJsonElement(request.body.readUtf8()).jsonObject.size)
+        }
+    }
+
+    @Test
+    fun `cleanup binds the original credentials and rejects a reply after a pairing change`() = runBlocking {
+        val hub = server.url("/").toString().removeSuffix("/")
+        val credentials = InMemoryCredentialStore()
+        credentials.set(HubCredentials(hubUrl = hub, accessToken = "old", jwt = jwt))
+        HubSession(server.url("/"), credentials).use { paired ->
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                assertFailsWith<IllegalStateException> {
+                    paired.api.cleanupSession("s1", CleanupSessionRequest(1, 2, 3, 4, 5))
+                }
+            }
+            credentials.set(HubCredentials(hubUrl = hub, accessToken = "new", jwt = fakeJwt(ns = "other")))
+            paired.authenticator.clearCachedJwt()
+            server.enqueue(ok("""{"ok":true}"""))
+            pending.await()
+            assertEquals("Bearer $jwt", server.takeRequest().getHeader("Authorization"))
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `cleanup requires the literal positive acknowledgement and a nonempty session id`() = runBlocking {
+        val input = CleanupSessionRequest(1, 2, 3, 4, 5)
+        for (id in listOf("", "  ", ".", "..")) {
+            assertFailsWith<IllegalArgumentException> { session.api.cleanupSession(id, input) }
+        }
+        assertEquals(0, server.requestCount)
+        val invalid = listOf("", "{}", "null", "true", "<html>", """{"ok":false}""", """{"ok":"true"}""",
+            """{"ok":1}""", """{"ok":true,"error":"session_changed"}""")
+        for (body in invalid) {
+            server.enqueue(ok(body))
+            assertFailsWith<Exception> { session.api.cleanupSession("s1", input) }
+        }
+        assertEquals(invalid.size, server.requestCount)
+    }
 
     @Test
     fun `production clients reject cleartext hub urls`() {
@@ -395,7 +484,97 @@ class HapiApiTest {
     }
 
 
+    @Test
+    fun `Git rename fixture sends both paths and preserves the raw diff`() = runBlocking {
+        val fixtures = File(checkNotNull(System.getProperty("hapi.fixtures.dir")))
+        val fixture = Json.parseToJsonElement(fixtures.resolve("git/rename.json").readText()).jsonObject
+        val input = fixture.getValue("request").jsonObject
+        val path = input.getValue("path").jsonPrimitive.content
+        val originalPath = input.getValue("originalPath").jsonPrimitive.content
+        val staged = input.getValue("staged").jsonPrimitive.content.toBooleanStrict()
+        val expected = fixture.getValue("response").jsonObject
+        server.enqueue(ok(expected.toString()))
+
+        val diff = session.api.getGitDiffFile("s1", path, staged, originalPath)
+
+        val request = server.takeRequest()
+        val url = requireNotNull(request.requestUrl)
+        assertEquals("GET", request.method)
+        assertEquals("Bearer $jwt", request.getHeader("Authorization"))
+        assertEquals("/api/sessions/s1/git-diff-file", url.encodedPath)
+        assertEquals(path, url.queryParameter("path"))
+        assertEquals(originalPath, url.queryParameter("originalPath"))
+        assertEquals(staged.toString(), url.queryParameter("staged"))
+        assertTrue(diff.success)
+        assertEquals(expected.getValue("stdout").jsonPrimitive.content, diff.stdout)
+        assertEquals(expected.getValue("stderr").jsonPrimitive.content, diff.stderr)
+        assertEquals(expected.getValue("exitCode").jsonPrimitive.content.toInt(), diff.exitCode)
+    }
+
+    @Test
+    fun `Git diff treats reserved characters in both names as literal path data`() = runBlocking {
+        val path = "src/新 +%2F&staged=true#1.ts"
+        val originalPath = "src/旧 +%2F&path=x#2.ts"
+        server.enqueue(ok("""{"success":true,"stdout":""}"""))
+
+        session.api.getGitDiffFile("s1", path, originalPath = originalPath)
+
+        val url = requireNotNull(server.takeRequest().requestUrl)
+        assertEquals(path, url.queryParameter("path"))
+        assertEquals(originalPath, url.queryParameter("originalPath"))
+        assertNull(url.queryParameter("staged"))
+    }
+
+    @Test
+    fun `ordinary Git diff omits absent and empty source names and preserves false staged`() = runBlocking {
+        repeat(2) { server.enqueue(ok("""{"success":true,"stdout":""}""")) }
+
+        session.api.getGitDiffFile("s1", "plain.txt")
+        assertEquals("/api/sessions/s1/git-diff-file?path=plain.txt", server.takeRequest().path)
+
+        session.api.getGitDiffFile("s1", "plain.txt", staged = false, originalPath = "")
+        assertEquals("/api/sessions/s1/git-diff-file?path=plain.txt&staged=false", server.takeRequest().path)
+    }
+
     // --------------------------------------------------- health & binaries --
+
+    @Test
+    fun `activity uses the authenticated Hub client and preserves the requested time window`() = runBlocking {
+        val fixtures = File(checkNotNull(System.getProperty("hapi.fixtures.dir")))
+        val fixture = Json.parseToJsonElement(fixtures.resolve("activity/turns-and-waits.json").readText()).jsonObject
+        server.enqueue(ok(fixture.getValue("response").toString()))
+        val since = 1_790_000_000_000L
+        val until = since + 7 * 86_400_000L
+        val activity = session.api.getAgentActivity(since, until)
+
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/api/activity?since=$since&until=$until", request.path)
+        assertEquals("Bearer $jwt", request.getHeader("Authorization"))
+        assertEquals(since, activity.since)
+        assertEquals(until, activity.until)
+        assertEquals(until + 1_000, activity.generatedAt)
+        val review = activity.sessions.first()
+        assertEquals("工作电脑", review.machineName)
+        assertEquals(since - 2_000, review.turns.first().start)
+        assertNull(review.turns.last().end)
+        assertNull(review.waits.last().end)
+        assertNull(activity.sessions.last().path)
+    }
+
+    @Test
+    fun `activity delegates the default day to the Hub and propagates rejected ranges`() = runBlocking {
+        server.enqueue(ok("""{"since":0,"until":86400000,"generatedAt":86400000,"sessions":[]}"""))
+        assertTrue(session.api.getAgentActivity().sessions.isEmpty())
+        assertEquals("/api/activity", server.takeRequest().path)
+
+        server.enqueue(ok("""{"error":"The window can be at most 31 days"}""").setResponseCode(400))
+        val error = assertFailsWith<ApiError> {
+            session.api.getAgentActivity(since = 0, until = 32 * 86_400_000L)
+        }
+        assertEquals(400, error.status)
+        assertEquals("/api/activity?since=0&until=2764800000", server.takeRequest().path)
+    }
 
     @Test
     fun `usage summary sends range and timeZone and decodes with auth`() {

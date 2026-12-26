@@ -1,7 +1,12 @@
 package app.hapi.data.store
 
+import app.hapi.data.api.ApiError
 import app.hapi.data.sse.SseSubscriptionKey
+import app.hapi.protocol.wire.CleanupSessionRequest
+import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.SessionReadState
+import app.hapi.protocol.wire.SessionSummary
+import app.hapi.protocol.wire.SyncEvent
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -11,9 +16,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -63,6 +73,50 @@ class SessionStoreTest {
         assertEquals(listOf("a", "b"), store.sessions.value.map { it.id })
         assertEquals(300L, store.sessions.value.first().lastUserMessageAt)
     }
+
+    @Test
+    fun `in-flight list refresh keeps only newer SSE config fields and forgets them on the next GET`() =
+        runStoreTest { store, server ->
+            val initial = summary("a").copy(model = "old", effort = "high")
+            val other = summary("b").copy(model = "other")
+            server.enqueueJson(sessionsResponseJson(initial, other))
+            store.refresh()
+
+            val refresh = async(start = CoroutineStart.UNDISPATCHED) { store.refresh() }
+            store.applySessionEvent(globalScope, sessionUpdatedEvent("a", """{"model":"first","effort":null}"""))
+            store.applySessionEvent(globalScope, sessionUpdatedEvent("a", """{"model":"last","serviceTier":null}"""))
+            val stale = initial.copy(modelReasoningEffort = "medium", serviceTier = "fast")
+            val second = other.copy(serviceTier = "standard")
+            server.enqueueJson(sessionsResponseJson(stale, second))
+            refresh.await()
+
+            val byId = store.sessions.value.associateBy { it.id }
+            assertEquals(stale.copy(model = "last", effort = null, serviceTier = null), byId["a"])
+            assertEquals(second, byId["b"])
+            assertNull(store.currentDetail("a"))
+
+            server.enqueueJson(sessionsResponseJson(stale))
+            store.refresh()
+            assertEquals(stale, store.sessions.value.single())
+        }
+
+    @Test
+    fun `full session during refresh replaces all four config values before a later partial patch`() =
+        runStoreTest { store, server ->
+            val refresh = async(start = CoroutineStart.UNDISPATCHED) { store.refresh() }
+            val full = session("s1").copy(model = "new", modelReasoningEffort = "high", serviceTier = "fast")
+            store.applySessionEvent(globalScope, sessionAddedEvent("s1", fullSessionJson(full)))
+            store.applySessionEvent(globalScope, sessionUpdatedEvent("s1", """{"modelReasoningEffort":null}"""))
+            val old = summary("s1").copy(model = "old", effort = "low", modelReasoningEffort = "medium")
+            server.enqueueJson(sessionsResponseJson(old))
+            refresh.await()
+
+            assertEquals(
+                old.copy(model = "new", modelReasoningEffort = null, effort = null, serviceTier = "fast"),
+                store.sessions.value.single(),
+            )
+            assertEquals(full.copy(modelReasoningEffort = null), store.currentDetail("s1"))
+        }
 
     @Test
     fun `refresh failure throws and keeps previous state`() = runStoreTest { store, server ->
@@ -194,6 +248,53 @@ class SessionStoreTest {
     }
 
     // ----------------------------------------------------------- event: patch --
+
+    @Test
+    fun `shared runtime config updates reach cached rows without a detail or refetch`() = runStoreTest { store, server ->
+        val root = File(checkNotNull(System.getProperty("hapi.fixtures.dir")))
+        val fixture = HapiJson.parseToJsonElement(root.resolve("sessions/service-tier.json").readText()).jsonObject
+        val original = HapiJson.decodeFromJsonElement(SessionSummary.serializer(), fixture.getValue("summary"))
+        val other = summary("other").copy(serviceTier = "other-tier")
+        server.enqueueJson(sessionsResponseJson(original, other))
+        store.refresh()
+        val cachedOther = store.sessions.value.single { it.id == other.id }
+        assertEquals(original, store.sessions.value.single { it.id == original.id })
+
+        for (item in fixture.getValue("updates").jsonArray) {
+            val event = sessionUpdatedEvent(original.id, item.jsonObject.getValue("patch").toString())
+            val expected = HapiJson.decodeFromJsonElement(
+                SessionSummary.serializer(), item.jsonObject.getValue("expectedSummary"),
+            )
+            store.applySessionEvent(globalScope, event)
+            val current = store.sessions.value
+            assertEquals(expected, current.single { it.id == original.id })
+            assertSame(cachedOther, current.single { it.id == other.id })
+            store.applySessionEvent(globalScope, event)
+            assertSame(current, store.sessions.value)
+        }
+        assertNull(store.currentDetail(original.id))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `config from another session pipe or conflicting namespace is ignored`() = runStoreTest { store, _ ->
+        val original = session("s1").copy(serviceTier = "fast")
+        store.applySessionEvent(globalScope, sessionAddedEvent("s1", fullSessionJson(original)))
+        val before = store.sessions.value
+        val update = SyncEvent.SessionUpdated(
+            sessionId = "s1", data = HapiJson.parseToJsonElement("""{"serviceTier":null}"""),
+        )
+        store.applySessionEvent(SseSubscriptionKey.Session("s2"), update)
+        store.applySessionEvent(globalScope, update.copy(namespace = "elsewhere"))
+        val other = original.copy(namespace = "elsewhere", serviceTier = "unrelated")
+        store.applySessionEvent(globalScope, sessionUpdatedEvent("s1", fullSessionJson(other)))
+        assertSame(before, store.sessions.value)
+        assertEquals(original, store.currentDetail("s1"))
+
+        store.applySessionEvent(SseSubscriptionKey.Session("s1"), update.copy(namespace = original.namespace))
+        assertNull(store.sessions.value.single().serviceTier)
+        assertEquals(original.copy(serviceTier = null), store.currentDetail("s1"))
+    }
 
     @Test
     fun `stale versioned patch leaves detail and summary untouched`() = runStoreTest { store, server ->
@@ -422,6 +523,110 @@ class SessionStoreTest {
     }
 
     @Test
+    fun `stores without conditional cleanup cannot silently call delete`() = runTest {
+        val store = FakeSessionListStore()
+        val row = summary("s1").copy(createdAt = 1, contentRevision = 3)
+        assertFailsWith<UnsupportedOperationException> { store.cleanupSession(row) }
+        assertTrue(store.calls.isEmpty())
+    }
+
+    @Test
+    fun `cleanup requires a complete safe version tuple and an unchanged inactive row`() = runStoreTest { store, server ->
+        val max = 9_007_199_254_740_991L
+        val row = summary("s1").copy(createdAt = 0, contentRevision = 0)
+        assertEquals(CleanupSessionRequest(0, 0, 0, 0, 0), CleanupSessionRequest.from(row))
+        assertEquals(CleanupSessionRequest(max, max, max, max, max), CleanupSessionRequest.from(
+            summary("s1", updatedAt = max, metadataVersion = max, agentStateVersion = max)
+                .copy(createdAt = max, contentRevision = max),
+        ))
+        server.enqueueJson(sessionsResponseJson(row))
+        store.refresh()
+        val invalid = mutableListOf(row.copy(createdAt = null), row.copy(contentRevision = null))
+        for (value in listOf(-1L, max + 1)) {
+            invalid += row.copy(createdAt = value)
+            invalid += row.copy(updatedAt = value)
+            invalid += row.copy(metadataVersion = value)
+            invalid += row.copy(agentStateVersion = value)
+            invalid += row.copy(contentRevision = value)
+            assertFailsWith<IllegalArgumentException> { CleanupSessionRequest(0, 0, 0, 0, value) }
+        }
+        for (bad in invalid) {
+            assertNull(CleanupSessionRequest.from(bad))
+            assertFailsWith<IllegalArgumentException> { store.cleanupSession(bad) }
+        }
+        assertFailsWith<IllegalStateException> { store.cleanupSession(row.copy(updatedAt = 1)) }
+        assertFailsWith<IllegalStateException> { store.cleanupSession(row.copy(id = "gone")) }
+        val active = row.copy(active = true)
+        server.enqueueJson(sessionsResponseJson(active))
+        store.refresh()
+        assertFailsWith<IllegalStateException> { store.cleanupSession(active) }
+        assertEquals(2, server.requestCount)
+        assertEquals(active, store.sessions.value.single())
+    }
+
+    @Test
+    fun `cleanup keeps cached summary and detail until explicit success`() = runStoreTest { store, server ->
+        val row = summary("s1", updatedAt = 2, metadataVersion = 1, agentStateVersion = 1)
+            .copy(createdAt = 1, contentRevision = 3)
+        val other = summary("s2")
+        server.enqueueJson(sessionsResponseJson(row, other))
+        store.refresh()
+        val detail = session("s1", updatedAt = 2, active = false).copy(contentRevision = 3)
+        server.enqueueJson("""{"session":${fullSessionJson(detail)}}""")
+        store.loadSessionDetail("s1")
+        val before = store.sessions.value
+
+        for (code in listOf(404, 409, 200)) {
+            server.enqueueJson("""{"error":"session_changed"}""", code)
+            val error = assertFailsWith<Exception> { store.cleanupSession(row) }
+            if (code != 200) assertEquals(code, (error as ApiError).status)
+            assertSame(before, store.sessions.value)
+            assertEquals(detail, store.currentDetail("s1"))
+        }
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { store.cleanupSession(row) }
+        assertSame(before, store.sessions.value)
+        assertEquals(detail, store.currentDetail("s1"))
+        server.enqueueJson("""{"ok":true}""")
+        pending.await()
+        assertEquals(listOf(other), store.sessions.value)
+        assertNull(store.currentDetail("s1"))
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun `cleanup response after the hub was closed leaves the local row intact`() = runStoreTest { _, server ->
+        val owner = CoroutineScope(Job())
+        val store = SessionStore(apiFor(server), owner)
+        val row = summary("s1").copy(createdAt = 1, contentRevision = 3)
+        server.enqueueJson(sessionsResponseJson(row))
+        store.refresh()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            assertFailsWith<kotlin.coroutines.cancellation.CancellationException> { store.cleanupSession(row) }
+        }
+        owner.cancel()
+        server.enqueueJson("""{"ok":true}""")
+        pending.await()
+        assertFailsWith<kotlin.coroutines.cancellation.CancellationException> { store.cleanupSession(row) }
+        assertEquals(row, store.sessions.value.single())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `cleanup acknowledgement cannot erase a replacement session with the same id`() = runStoreTest { store, server ->
+        val row = summary("s1").copy(createdAt = 1, contentRevision = 3)
+        server.enqueueJson(sessionsResponseJson(row))
+        store.refresh()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { store.cleanupSession(row) }
+        store.applySessionEvent(globalScope, sessionRemovedEvent("s1"))
+        val replacement = session("s1", updatedAt = 9).copy(createdAt = 9, contentRevision = 0)
+        store.applySessionEvent(globalScope, sessionAddedEvent("s1", fullSessionJson(replacement)))
+        server.enqueueJson("""{"ok":true}""")
+        pending.await()
+        assertEquals(9L, store.sessions.value.single().createdAt)
+        assertEquals(replacement, store.currentDetail("s1"))
+    }
+
+    @Test
     fun `delete removes optimistically and restores on 409`() = runStoreTest { store, server ->
         server.enqueueJson(sessionsResponseJson(namedSummary("s1"), namedSummary("s2")))
         store.refresh()
@@ -471,7 +676,7 @@ class SessionStoreTest {
             val store = SessionStore(apiFor(server), backgroundScope, dir)
             server.enqueueJson(
                 sessionsResponseJson(
-                    summary("pinned", updatedAt = 100, pinned = true),
+                    summary("pinned", updatedAt = 100, pinned = true).copy(serviceTier = "fast"),
                     summary("recent", updatedAt = 900),
                 )
             )
@@ -481,6 +686,8 @@ class SessionStoreTest {
             val cold = SessionStore(apiFor(server), backgroundScope, dir)
             assertEquals(listOf("pinned", "recent"), cold.sessions.value.map { it.id })
             assertTrue(cold.sessions.value.first().pinned == true)
+            assertEquals("fast", cold.sessions.value.first().serviceTier)
+            assertNull(cold.sessions.value.last().serviceTier)
             assertTrue(File(dir, "sessions.json").isFile)
         } finally {
             server.shutdown()

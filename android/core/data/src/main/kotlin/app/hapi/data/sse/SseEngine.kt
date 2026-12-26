@@ -2,6 +2,7 @@ package app.hapi.data.sse
 
 import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.SyncEvents
+import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
@@ -10,18 +11,19 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Supplies the JWT for the SSE URL. Deliberately minimal so `sse/` stays
@@ -75,7 +77,7 @@ sealed interface EngineEvent {
  *
  * - token fetch → connect → handshake gate (`connection-changed
  *   {status:connected}`) with a 10 s connect deadline → live streaming;
- * - resume cursor = last non-null frame id, kept **per key** (a cursor
+ * - resume cursor = last accepted data event id, kept **per key** (a cursor
  *   replayed under a different filter set would verify against the wrong
  *   filter), advanced only **after** the downstream emit returns — i.e. after
  *   every collector has accepted the event into its collect loop. A busy
@@ -133,6 +135,8 @@ class SseEngine(
         val events = MutableSharedFlow<EngineEvent>()
         val state = MutableStateFlow(ConnectionState())
         val reconnectRevision = MutableStateFlow(0L)
+        val streamLock = Mutex()
+        @Volatile var lastActivityAtMs = 0L
         var phase = ConnectionState.Phase.Idle
         var lastFailure: ConnectionFailure? = null
         var job: Job? = null
@@ -157,13 +161,16 @@ class SseEngine(
     fun connectionOutageNotice(key: SseSubscriptionKey): Flow<OutageNotice?> =
         connectionState(key).reconnectOutageNotice(nowMs)
 
-    /** Cancellation joins the previous attempt before opening another socket. */
+    private fun reconnectLocked(sub: Subscription, reason: DisconnectReason? = null) {
+        if (sub.job?.isActive != true) return
+        if (reason != null) sub.lastFailure = ConnectionFailure(reason)
+        publishState(sub, ConnectionState.Phase.Backoff)
+        sub.reconnectRevision.value++
+    }
+
     fun requestReconnect(key: SseSubscriptionKey) {
         synchronized(lock) {
-            val sub = subscriptions[key.key] ?: return
-            if (sub.job?.isActive != true) return
-            publishState(sub, ConnectionState.Phase.Backoff)
-            sub.reconnectRevision.value += 1
+            subscriptions[key.key]?.let { reconnectLocked(it) }
         }
     }
 
@@ -172,21 +179,17 @@ class SseEngine(
             val previous = networkRoute.value
             if (previous == route) return
             networkRoute.value = route
-            // The first callback establishes the baseline, not a route change.
-            if (previous == null) return
-            subscriptions.values.filter { it.job?.isActive == true }.forEach { sub ->
-                publishState(sub, ConnectionState.Phase.Backoff)
-                sub.reconnectRevision.value += 1
-            }
+            // The first online callback establishes the baseline. Coming back
+            // online already releases attempts parked in awaitForeground().
+            if (previous?.networkId == null && route.networkId != null) return
+            subscriptions.values.forEach { reconnectLocked(it) }
         }
     }
 
     /** Seamlessly reconnects all active SSE streams while preserving per-key resume cursors. */
     fun requestReconnectAll() {
         synchronized(lock) {
-            subscriptions.values.filter { it.job?.isActive == true }.forEach { sub ->
-                sub.reconnectRevision.value += 1
-            }
+            subscriptions.values.forEach { reconnectLocked(it) }
         }
     }
 
@@ -196,18 +199,24 @@ class SseEngine(
     /** Starts the connection loop for [key] (idempotent per [owner], reference-counted across distinct owners). */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun subscribe(key: SseSubscriptionKey, owner: Any = DEFAULT_OWNER) {
-        val sub = subscription(key)
         synchronized(lock) {
+            val sub = subscription(key)
             sub.owners.add(owner)
             if (sub.job?.isActive == true) {
                 return
             }
-            val previous = sub.job
+            val route = networkRoute.value
+            if (route != null && route.networkId == null) {
+                publishState(sub, ConnectionState.Phase.Backoff)
+            }
             sub.job = scope.launch {
-                previous?.join()
-                sub.reconnectRevision.collectLatest {
-                    awaitForeground()
-                    runSubscriptionLoop(key, sub)
+                // Rapid close/open/close must also wait for the original
+                // transport's finally block, even if the middle job never ran.
+                sub.streamLock.withLock {
+                    sub.reconnectRevision.collectLatest { revision ->
+                        awaitForeground()
+                        runSubscriptionLoop(key, sub, revision)
+                    }
                 }
             }
         }
@@ -215,20 +224,19 @@ class SseEngine(
 
     /** Releases [owner] from [key]; tears down only when no active owners remain. */
     fun unsubscribe(key: SseSubscriptionKey, owner: Any = DEFAULT_OWNER) {
-        val job = synchronized(lock) {
+        synchronized(lock) {
             val sub = subscriptions[key.key] ?: return
-            sub.owners.remove(owner)
-            if (sub.owners.isNotEmpty()) {
+            if (!sub.owners.remove(owner) || sub.owners.isNotEmpty()) {
                 return
             }
             sub.lastIdleAtMs = nowMs()
-            val activeJob = sub.job
+            sub.job?.cancel()
             sub.job = null
+            sub.reconnectRevision.value++
+            sub.lastFailure = null
             publishState(sub, ConnectionState.Phase.Idle)
             pruneIdleSubscriptionsLocked()
-            activeJob
         }
-        job?.cancel()
     }
 
     private fun pruneIdleSubscriptionsLocked() {
@@ -237,7 +245,8 @@ class SseEngine(
             .filter { (k, sub) ->
                 k != SseSubscriptionKey.Global.key &&
                     sub.owners.isEmpty() &&
-                    sub.job?.isActive != true &&
+                    !sub.streamLock.isLocked &&
+                    sub.state.subscriptionCount.value == 0 &&
                     sub.events.subscriptionCount.value == 0
             }
             .sortedBy { it.value.lastIdleAtMs }
@@ -260,16 +269,9 @@ class SseEngine(
      */
     fun setLifecycleForeground(foreground: Boolean) {
         synchronized(lock) {
-            val wasActive = isStreamActive()
+            if (this.foreground.value == foreground) return
             this.foreground.value = foreground
-            val nowActive = isStreamActive()
-            val resuming = nowActive && !wasActive
-            subscriptions.values.forEach {
-                publishState(it, it.phase)
-                if (resuming && it.phase == ConnectionState.Phase.Backoff && it.job?.isActive == true) {
-                    it.reconnectRevision.value++
-                }
-            }
+            updateLifecycleLocked(resuming = foreground)
         }
     }
 
@@ -284,18 +286,30 @@ class SseEngine(
             val wasActive = isStreamActive()
             if (backgroundKeepAlive.value == active) return
             backgroundKeepAlive.value = active
-            val nowActive = isStreamActive()
-            val resuming = nowActive && !wasActive
-            subscriptions.values.forEach {
-                publishState(it, it.phase)
-                if (resuming && it.phase == ConnectionState.Phase.Backoff && it.job?.isActive == true) {
-                    it.reconnectRevision.value++
-                }
+            updateLifecycleLocked(resuming = !wasActive && isStreamActive())
+        }
+    }
+
+    private fun updateLifecycleLocked(resuming: Boolean) {
+        subscriptions.values.forEach { sub ->
+            when {
+                resuming && sub.phase == ConnectionState.Phase.Connected &&
+                    nowMs() - sub.lastActivityAtMs >= ReconnectPolicy.RESUME_STALE_MS ->
+                    reconnectLocked(sub, DisconnectReason.VisibilityRecovery)
+                resuming && sub.phase == ConnectionState.Phase.Backoff -> reconnectLocked(sub)
+                else -> publishState(sub, sub.phase)
             }
         }
     }
 
-    private fun publishState(sub: Subscription, phase: ConnectionState.Phase) = synchronized(lock) {
+    private fun publishState(
+        sub: Subscription,
+        phase: ConnectionState.Phase,
+        revision: Long? = null,
+        failure: ConnectionFailure? = null,
+    ): Boolean = synchronized(lock) {
+        if (revision != null && revision != sub.reconnectRevision.value) return false
+        if (failure != null) sub.lastFailure = failure
         sub.phase = phase
         val visiblePhase = if (!isStreamActive() && phase != ConnectionState.Phase.Idle) ConnectionState.Phase.Suspended else phase
         val start = when (visiblePhase) {
@@ -304,10 +318,10 @@ class SseEngine(
             else -> null
         }
         if (visiblePhase == ConnectionState.Phase.Connected) sub.lastFailure = null
-        val failure = if (visiblePhase == ConnectionState.Phase.Connected) null else sub.lastFailure
         val previous = sub.state.value
         val resumed = visiblePhase == ConnectionState.Phase.Connected && previous.phase != visiblePhase
-        sub.state.value = ConnectionState(visiblePhase, start, failure, if (resumed) previous.epoch + 1 else previous.epoch)
+        sub.state.value = ConnectionState(visiblePhase, start, sub.lastFailure, if (resumed) previous.epoch + 1 else previous.epoch)
+        true
     }
 
     private fun subscription(key: SseSubscriptionKey): Subscription = synchronized(lock) {
@@ -316,30 +330,31 @@ class SseEngine(
 
     private fun cursorFor(key: SseSubscriptionKey): String? = synchronized(lock) { cursors[key.key] }
 
-    private fun setCursor(key: SseSubscriptionKey, id: String) {
-        synchronized(lock) { cursors[key.key] = id }
-    }
-
-    private suspend fun runSubscriptionLoop(key: SseSubscriptionKey, sub: Subscription) {
+    private suspend fun runSubscriptionLoop(key: SseSubscriptionKey, sub: Subscription, revision: Long) {
         var attempt = 0
         var authRetriedThisCycle = false
         var forceTokenRefresh = false
         while (coroutineContext.isActive) {
-            publishState(sub, ConnectionState.Phase.Connecting)
-            val token = tokenProvider.freshToken(forceTokenRefresh)
+            if (!publishState(sub, ConnectionState.Phase.Connecting, revision)) return
+            val token = try {
+                tokenProvider.freshToken(forceTokenRefresh)
+            } catch (_: IOException) {
+                null
+            }
             forceTokenRefresh = false
+            if (revision != sub.reconnectRevision.value) return
             if (token == null) {
-                publishState(sub, ConnectionState.Phase.Backoff)
+                if (!publishState(sub, ConnectionState.Phase.Backoff, revision)) return
                 attempt = backoffThenAwaitForeground(attempt)
                 continue
             }
 
-            val outcome = runAttempt(key, sub, token)
-            sub.lastFailure = ConnectionFailure(
+            val outcome = runAttempt(key, sub, token, revision)
+            val failure = ConnectionFailure(
                 reason = outcome.endReason ?: DisconnectReason.Closed,
                 httpCode = outcome.failureCode.takeIf { outcome.endReason == DisconnectReason.TransportError },
             )
-            publishState(sub, ConnectionState.Phase.Backoff)
+            if (!publishState(sub, ConnectionState.Phase.Backoff, revision, failure)) return
 
             if (outcome.handshakeReached) {
                 // "Reset the attempt counter to 0 on every successful open."
@@ -382,9 +397,8 @@ class SseEngine(
         }.first { it }
     }
 
-    private class AttemptState {
+    private class AttemptState(val revision: Long) {
         @Volatile var handshakeReached = false
-        @Volatile var lastActivityAtMs = 0L
         @Volatile var failureCode: Int? = null
 
         /**
@@ -395,11 +409,7 @@ class SseEngine(
          */
         @Volatile var sawFailure = false
 
-        /**
-         * Set by whoever ends the attempt (watchdog / resume check before
-         * cancelling, transport failure, clean EOF) — the last writer wins,
-         * resolved at the end of [runAttempt] when null.
-         */
+        /** The watchdog supplies a reason before cancellation, otherwise [runAttempt] resolves it. */
         @Volatile var endReason: DisconnectReason? = null
     }
 
@@ -407,9 +417,10 @@ class SseEngine(
         key: SseSubscriptionKey,
         sub: Subscription,
         token: String,
+        revision: Long,
     ): AttemptState = coroutineScope {
-        val state = AttemptState()
-        state.lastActivityAtMs = nowMs()
+        val state = AttemptState(revision)
+        sub.lastActivityAtMs = nowMs()
         val cursor = cursorFor(key)
         val url = buildEventsUrl(
             baseUrl = baseUrlProvider(),
@@ -422,8 +433,9 @@ class SseEngine(
         val collector = launch {
             try {
                 transport.open(url, cursor).collect { transportEvent ->
+                    if (revision != sub.reconnectRevision.value) return@collect
                     when (transportEvent) {
-                        TransportEvent.Connected -> state.lastActivityAtMs = nowMs()
+                        TransportEvent.Connected -> sub.lastActivityAtMs = nowMs()
                         is TransportEvent.Event -> handleRawEvent(key, sub, transportEvent.event, state)
                         is TransportEvent.Failure -> {
                             state.sawFailure = true
@@ -433,17 +445,16 @@ class SseEngine(
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 // SseTransport's contract is to materialize errors as Failure
                 // events; a throwing transport degrades to a codeless failure.
+                state.sawFailure = true
             }
         }
-        val watchdog = launch { runWatchdog(state, collector) }
-        val resumeCheck = launch { runForegroundResumeCheck(state, collector) }
+        val watchdog = launch { runWatchdog(sub, state, collector) }
 
         collector.join()
         watchdog.cancel()
-        resumeCheck.cancel()
         if (state.endReason == null) {
             state.endReason = when {
                 // Any transport failure — coded or codeless — is a transport
@@ -462,7 +473,7 @@ class SseEngine(
      * [ReconnectPolicy.STALE_MS] kills the connection; checked every
      * [ReconnectPolicy.WATCHDOG_TICK_MS], skipped while backgrounded.
      */
-    private suspend fun runWatchdog(state: AttemptState, collector: Job) {
+    private suspend fun runWatchdog(sub: Subscription, state: AttemptState, collector: Job) {
         val connectDeadline = nowMs() + ReconnectPolicy.CONNECT_TIMEOUT_MS
         while (!state.handshakeReached) {
             val remaining = connectDeadline - nowMs()
@@ -478,28 +489,12 @@ class SseEngine(
             if (!isStreamActive()) {
                 continue
             }
-            if (nowMs() - state.lastActivityAtMs >= ReconnectPolicy.STALE_MS) {
+            if (nowMs() - sub.lastActivityAtMs >= ReconnectPolicy.STALE_MS) {
                 state.endReason = DisconnectReason.HeartbeatTimeout
                 collector.cancel()
                 return
             }
         }
-    }
-
-    /**
-     * On background→foreground, distrust a connection whose last frame is
-     * older than [ReconnectPolicy.RESUME_STALE_MS] and rebuild it right away
-     * (the watchdog skipped its checks while backgrounded).
-     */
-    private suspend fun runForegroundResumeCheck(state: AttemptState, collector: Job) {
-        combine(foreground, backgroundKeepAlive) { visible, keepAlive -> visible || keepAlive }
-            .drop(1)
-            .collect { active ->
-                if (active && nowMs() - state.lastActivityAtMs >= ReconnectPolicy.RESUME_STALE_MS) {
-                    state.endReason = DisconnectReason.VisibilityRecovery
-                    collector.cancel()
-                }
-            }
     }
 
     private suspend fun handleRawEvent(
@@ -508,8 +503,9 @@ class SseEngine(
         raw: SseRawEvent,
         state: AttemptState,
     ) {
-        state.lastActivityAtMs = nowMs()
+        sub.lastActivityAtMs = nowMs()
         val parsed = SyncEvents.parse(raw.data)
+        if (state.revision != sub.reconnectRevision.value) return
 
         if (!state.handshakeReached) {
             // The hub guarantees connection-changed{status:connected} first.
@@ -522,15 +518,15 @@ class SseEngine(
                 return
             }
             state.handshakeReached = true
-            publishState(sub, ConnectionState.Phase.Connected)
+            if (!publishState(sub, ConnectionState.Phase.Connected, state.revision)) return
             sub.events.emit(EngineEvent.Handshake(data.subscriptionId, resumeVerdict(data.resume)))
             return
         }
 
         when (parsed) {
-            is SyncEvent.Heartbeat -> {
-                // Watchdog food only (activity recorded above); no emission.
-            }
+            // OkHttp repeats the previous (possibly undecodable) frame's id.
+            // Heartbeats and repeated handshakes have no cursor of their own.
+            is SyncEvent.Heartbeat -> return
             is SyncEvent.ConnectionChanged -> {
                 // One handshake per connection normally; surface a repeat the
                 // way web re-fires onConnect on every connection-changed.
@@ -538,6 +534,7 @@ class SseEngine(
                 if (data?.status == "connected") {
                     sub.events.emit(EngineEvent.Handshake(data.subscriptionId, resumeVerdict(data.resume)))
                 }
+                return
             }
             is SyncEvent.Unknown -> {
                 if (parsed.raw == null) {
@@ -548,16 +545,19 @@ class SseEngine(
                 // Unknown-but-well-formed type: skipped without emission
                 // (redelivery cannot help), cursor advances below.
             }
-            else -> sub.events.emit(EngineEvent.Sync(parsed))
+            else -> {
+                sub.events.emit(EngineEvent.Sync(parsed))
+                if (parsed is SyncEvent.Toast) return // Visibility-only notices also have no replay id.
+            }
         }
 
         // At-least-once: the cursor moves past an event only after the
         // downstream emit returned (every collector accepted it; with the
         // zero-buffer flow a busy collector suspends the emit, keeping later
-        // events unacknowledged). Frames without an id (heartbeat,
-        // connection-changed) leave it untouched — SSE cursors are sticky.
-        if (raw.id != null) {
-            setCursor(key, raw.id)
+        // events unacknowledged). A route switch during hand-off keeps the
+        // previous cursor so the replacement can replay this event.
+        if (raw.id != null) synchronized(lock) {
+            if (state.revision == sub.reconnectRevision.value) cursors[key.key] = raw.id
         }
     }
 

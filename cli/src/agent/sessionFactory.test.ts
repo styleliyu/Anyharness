@@ -8,7 +8,8 @@ const {
     sessionSyncClientMock,
     notifyRunnerSessionStartedMock,
     readSettingsMock,
-    getProcessStartMarkerMock
+    getProcessStartMarkerMock,
+    readWorktreeEnvMock
 } = vi.hoisted(() => ({
     getSessionMock: vi.fn(),
     getOrCreateSessionMock: vi.fn(),
@@ -16,13 +17,18 @@ const {
     sessionSyncClientMock: vi.fn(),
     notifyRunnerSessionStartedMock: vi.fn(async () => ({})),
     readSettingsMock: vi.fn(),
-    getProcessStartMarkerMock: vi.fn<(pid: number) => string | null>(() => null)
+    getProcessStartMarkerMock: vi.fn<typeof import('@/utils/process').getProcessStartMarkerAsync>(async () => null),
+    readWorktreeEnvMock: vi.fn<typeof import('@/utils/worktreeEnv').readWorktreeEnv>(async () => null)
 }))
 
 vi.mock('@/utils/process', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/utils/process')>()),
-    getProcessStartMarker: getProcessStartMarkerMock
+    getProcessStartMarkerAsync: getProcessStartMarkerMock
 }))
+
+// These sessions use synthetic directories. Probing the test runner's Git checkout
+// would attach unrelated worktree metadata and launch several processes per case.
+vi.mock('@/utils/worktreeEnv', () => ({ readWorktreeEnv: readWorktreeEnvMock }))
 
 vi.mock('@/api/api', () => ({
     ApiClient: {
@@ -355,8 +361,8 @@ describe('bootstrapExistingSession', () => {
         )
     })
 
-    it('advertises remote terminal capability in session metadata', () => {
-        const metadata = buildSessionMetadata({
+    it('advertises remote terminal capability in session metadata', async () => {
+        const metadata = await buildSessionMetadata({
             flavor: 'codex',
             startedBy: 'terminal',
             workingDirectory: '/tmp/project',
@@ -365,14 +371,38 @@ describe('bootstrapExistingSession', () => {
         })
 
         expect(metadata.capabilities?.terminal).toBe(true)
+        expect(metadata.worktree).toBeUndefined()
     })
 
-    it('reports the start marker of its own process next to hostPid', () => {
+    it('includes the detected worktree while keeping the selected working directory', async () => {
+        const worktree = {
+            basePath: '/tmp/project',
+            worktreePath: '/tmp/project-worktrees/review',
+            branch: 'review',
+            name: 'review',
+            createdAt: 100
+        }
+        readWorktreeEnvMock.mockResolvedValueOnce(worktree)
+        const metadata = await buildSessionMetadata({
+            flavor: 'codex',
+            startedBy: 'terminal',
+            workingDirectory: worktree.worktreePath + '/src',
+            machineId: 'machine-1',
+            now: 123
+        })
+
+        expect(metadata.worktree).toEqual(worktree)
+        expect(metadata.path).toBe(worktree.worktreePath + '/src')
+    })
+
+    it('probes worktree and process identity concurrently and reports the marker next to hostPid', async () => {
         // The runner compares this against the live PID before adopting an
         // untracked webhook, so a reused PID is never pinned to this session.
-        getProcessStartMarkerMock.mockReturnValueOnce('Mon Sep 28 10:00:00 2026')
+        let release!: () => void
+        readWorktreeEnvMock.mockReturnValueOnce(new Promise(resolve => { release = () => resolve(null) }))
+        getProcessStartMarkerMock.mockResolvedValueOnce('Mon Sep 28 10:00:00 2026')
 
-        const metadata = buildSessionMetadata({
+        const pending = buildSessionMetadata({
             flavor: 'claude',
             startedBy: 'runner',
             workingDirectory: '/tmp/project',
@@ -381,15 +411,17 @@ describe('bootstrapExistingSession', () => {
         })
 
         expect(getProcessStartMarkerMock).toHaveBeenCalledWith(process.pid)
+        release()
+        const metadata = await pending
         expect(metadata.hostPid).toBe(process.pid)
         expect(metadata.hostStartMarker).toBe('Mon Sep 28 10:00:00 2026')
     })
 
-    it('omits the start marker when the platform probe fails', () => {
+    it('omits the start marker when the platform probe fails', async () => {
         // null from the probe must not reach the hub as a null string.
-        getProcessStartMarkerMock.mockReturnValueOnce(null)
+        getProcessStartMarkerMock.mockResolvedValueOnce(null)
 
-        const metadata = buildSessionMetadata({
+        const metadata = await buildSessionMetadata({
             flavor: 'claude',
             startedBy: 'runner',
             workingDirectory: '/tmp/project',
@@ -400,11 +432,8 @@ describe('bootstrapExistingSession', () => {
         expect(metadata.hostStartMarker).toBeUndefined()
     })
 
-    it('does not probe the start marker for terminal sessions', () => {
-        // The runner only reads the marker of runner-started sessions; the
-        // probe is a synchronous process spawn (PowerShell on Windows) that a
-        // terminal start must not pay for.
-        const metadata = buildSessionMetadata({
+    it('does not probe the start marker for terminal sessions', async () => {
+        const metadata = await buildSessionMetadata({
             flavor: 'cursor',
             startedBy: 'terminal',
             workingDirectory: '/tmp/project',

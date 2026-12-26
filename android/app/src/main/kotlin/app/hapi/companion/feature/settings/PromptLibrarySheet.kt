@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,11 +25,17 @@ internal fun PromptLibrarySheet(
     draft: String,
     onInsert: (String) -> Unit,
     onDismiss: () -> Unit,
+    initialGlobalPrompt: SavedPrompt? = null,
 ) {
     val prefs = LocalAppGraph.current.quickPromptPrefs
     val scope = rememberCoroutineScope()
     val latestDirectory by rememberUpdatedState(directory)
-    var state by remember { mutableStateOf(PromptLibraryState(directory)) }
+    var state by remember(initialGlobalPrompt) {
+        mutableStateOf(
+            if (initialGlobalPrompt == null) PromptLibraryState(directory)
+            else PromptLibraryState(null, original = initialGlobalPrompt),
+        )
+    }
     val page = state
     val target = page.target
     val available = remember(target, directory) { page.availableIn(directory) }
@@ -139,6 +144,7 @@ internal fun PromptLibrarySheet(
                             label = { Text(if (target == null) "全局短语 · 最多 ${QuickPromptPrefs.MAX_PROMPT_LENGTH} 字" else "指令内容") },
                             enabled = !saving, minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth(),
                         )
+                        PromptTemplateHint(page.body)
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (draft.isNotBlank() && page.body.isEmpty()) {
@@ -154,31 +160,26 @@ internal fun PromptLibrarySheet(
                     }
                 }
                 current != null -> {
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                        if (current.name.isNotEmpty()) Text(current.name, fontWeight = FontWeight.SemiBold)
-                        SelectionContainer { Text(current.body, style = MaterialTheme.typography.bodyMedium) }
-                    }
-                    if (deleting) Text("确定删除这条指令？", color = colors.error)
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(enabled = !saving, onClick = {
+                    PromptLibraryPreview(
+                        prompt = current,
+                        directory = directory,
+                        deleting = deleting,
+                        saving = saving,
+                        onDelete = {
                             if (deleting) write("已删除") { prefs.delete(target, current) }
                             else deleting = true
-                        }) { Text(if (deleting) "确认删除" else "删除", color = colors.error) }
-                        TextButton(enabled = !saving, onClick = {
+                        },
+                        onEditOrCancel = {
                             if (deleting) deleting = false else state = page.copy(editing = true)
                             notice = null
-                        }) { Text(if (deleting) "取消" else "编辑") }
-                        Spacer(Modifier.weight(1f))
-                        if (!deleting) Button(onClick = {
-                            if (stillCurrent()) {
-                                onInsert(current.body)
+                        },
+                        onInsert = { text ->
+                            if (stillCurrent() && directory == latestDirectory && !saving && !deleting) {
+                                onInsert(text)
                                 onDismiss()
                             }
-                        }) { Text("插入") }
-                    }
+                        },
+                    )
                 }
                 else -> key(target) {
                     val entries by remember(prefs, target) { prefs.library(target) }.collectAsState(initial = null)

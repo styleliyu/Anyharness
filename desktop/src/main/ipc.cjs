@@ -16,6 +16,8 @@ const {
     restoreDshBridgeBackup
 } = require('../services/dshBridgeInstaller.cjs');
 const { probeCodexDaemonStatus } = require('../services/codexDaemonProbe.cjs');
+const { customAcpSummaries } = require('../services/agentStartup.cjs');
+const { handoffSaver } = require('../services/handoff-file.cjs');
 const {
     inspectAntigravityBridgeStatus,
     launchAntigravityWithBridge,
@@ -186,6 +188,8 @@ function registerIpcHandlers({
     handle('diagnostics', options => controller.diagnostics(options || {}));
     handle('probe-endpoint', url => controller.probePublicEndpoint(url));
     handle('probe-channels', () => controller.probeAllChannels());
+    handle('activity-review', range => controller.activityReview(range));
+    handle('save-handoff', handoffSaver({ getMainWindow, managerUrl, dialog, controller }));
     handle('active-sessions', async () => {
         const res = await controller.activeSessions();
         const activeCount = (res.items ?? []).filter(s => s.active).length;
@@ -272,7 +276,7 @@ function registerIpcHandlers({
             });
         }
         trayManager.refresh();
-        return config;
+        return controller.snapshot().config;
     });
     handle('choose-program', async () => (await dialog.showOpenDialog(getMainWindow(), {
         properties: ['openFile'],
@@ -392,13 +396,13 @@ function registerIpcHandlers({
         return controller.api('/api/storage/purge-legacy-messages', {});
     });
     handle('get-custom-acp-agents', async () => ({
-        agents: loadCustomAcpAgents()
+        agents: customAcpSummaries(loadCustomAcpAgents())
     }));
     handle('save-custom-acp-agent', async payload => ({
-        agents: upsertCustomAcpAgent(payload)
+        agents: customAcpSummaries(upsertCustomAcpAgent(payload))
     }));
     handle('delete-custom-acp-agent', async id => ({
-        agents: removeCustomAcpAgent(id)
+        agents: customAcpSummaries(removeCustomAcpAgent(id))
     }));
     handle('dsh-bridge-status', async () => inspectDshBridgeStatus());
     handle('dsh-bridge-install', async () => installDshBridge({

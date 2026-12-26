@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentState, Metadata } from '@/api/types';
@@ -56,7 +57,7 @@ vi.mock('../utils/buildHapiMcpBridge', () => ({ buildHapiMcpBridge: async () => 
 describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Codex shared runtime', () => {
     afterEach(() => { vi.unstubAllEnvs(); state.sessions.clear(); state.beforeBootstrap = undefined; });
     it('projects native async questions and delivers answers during generation and after completion', async () => {
-        const home = await mkdtemp('/tmp/hapi-shared-async-'); state.home = home;
+        const home = await mkdtemp(join(tmpdir(), 'hapi-shared-async-')); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
         const modelRequests: Record<string, unknown>[] = [];
         let release!: () => void;
@@ -126,7 +127,7 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
         }
     }, 60_000);
     it('seeds the generated fork title before binding child history', async () => {
-        const home = await mkdtemp('/tmp/hapi-shared-fork-summary-'); state.home = home;
+        const home = await mkdtemp(join(tmpdir(), 'hapi-shared-fork-summary-')); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
         const http = createServer((request, response) => {
             if (!request.url?.endsWith('/responses')) { response.writeHead(404).end(); return; }
@@ -167,7 +168,7 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
         }
     }, 60_000);
     it('rejects a child ID before creating a HAPI binding or calling native resume', async () => {
-        const home = await mkdtemp('/tmp/hapi-shared-child-'); state.home = home;
+        const home = await mkdtemp(join(tmpdir(), 'hapi-shared-child-')); state.home = home;
         const ch = join(home, 'codex'); await mkdir(ch);
         await writeFile(join(ch, 'config.toml'), 'model = "mock-model"\nmodel_provider = "mock"\n[model_providers.mock]\nname = "No model calls"\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n');
         vi.stubEnv('CODEX_HOME', ch); vi.stubEnv('HOME', home);
@@ -190,7 +191,7 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
         } finally { requests.mockRestore(); await rm(home, { recursive: true, force: true }); }
     }, 30_000);
     it.each(['abort', 'failure'])('cleans up the native engine and partial roots on startup %s', async outcome => {
-        const home = await mkdtemp('/tmp/hapi-shared-startup-'); state.home = home;
+        const home = await mkdtemp(join(tmpdir(), 'hapi-shared-startup-')); state.home = home;
         const ch = join(home, 'codex'); await mkdir(ch);
         await writeFile(join(ch, 'config.toml'), 'model = "mock-model"\nmodel_provider = "mock"\n[model_providers.mock]\nname = "No model calls"\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n');
         vi.stubEnv('CODEX_HOME', ch); vi.stubEnv('HOME', home);
@@ -216,7 +217,7 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
         } finally { release(); abort.abort(); await running.catch(() => {}); await rm(home, { recursive: true, force: true }); }
     }, 30_000);
     it('reports the bootstrap start marker to the runner although the hub view of the metadata lacks it', async () => {
-        const home = await mkdtemp('/tmp/hapi-shared-marker-'); state.home = home;
+        const home = await mkdtemp(join(tmpdir(), 'hapi-shared-marker-')); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
         await writeFile(join(ch, 'config.toml'), `model = "mock-model"\nmodel_provider = "mock"\n[model_providers.mock]\nname = "No model calls"\nbase_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects."${cwd}"]\ntrust_level = "trusted"\n`);
         vi.stubEnv('CODEX_HOME', ch); vi.stubEnv('HOME', home);
@@ -235,7 +236,7 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
         } finally { abort.abort(); await running.catch(() => {}); await rm(home, { recursive: true, force: true, maxRetries: 3 }); }
     }, 30_000);
     it('binds empty roots, exchanges messages, isolates /new, and archives only the selected root', async () => {
-        const home = await mkdtemp('/tmp/hapi-shared-test-'); state.home = home;
+        const home = await mkdtemp(join(tmpdir(), 'hapi-shared-test-')); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
         const modelRequests: unknown[] = [];
         const http = createServer((request, response) => {

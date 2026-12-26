@@ -76,6 +76,23 @@ describe('codexCommand', () => {
         })
     })
 
+    it('shows both supported resume forms when no native ID is provided', async () => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+        try {
+            await expect(codexCommand.run(createCommandContext(['resume']))).rejects.toThrow('exit')
+            expect(exit).toHaveBeenCalledWith(1)
+            const hint = log.mock.calls[0]?.[1]
+            expect(hint).toContain('hapi codex resume <native-id>')
+            expect(hint).toContain('hapi codex resume --last')
+            expect(hint).not.toContain('hapi resume')
+            expect(runCodexMock).not.toHaveBeenCalled()
+        } finally {
+            exit.mockRestore()
+            log.mockRestore()
+        }
+    })
+
     it('checks Codex version before resuming a local session', async () => {
         await codexCommand.run(createCommandContext(['resume', 'session-123']))
 

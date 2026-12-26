@@ -100,29 +100,49 @@ describe('explicit per-session title lock', () => {
     })
 })
 
+const restartStepTimeoutMs = 30_000
+
 it('persists a lock through a real database close and reopen', () => {
     const directory = mkdtempSync(join(tmpdir(), 'hapi-title-lock-'))
     try {
         // Separate processes guarantee an actual restart and release SQLite
         // prepared-statement handles before cleanup on Windows.
         const dbPath = join(directory, 'hapi.db')
-        const imports = `import { Store } from './hub/src/store'; import { SessionCache } from './hub/src/sync/sessionCache';`
-        const create = Bun.spawnSync([process.execPath, '-e', imports + `
-            const store = new Store(process.argv[1]);
+        const runStep = (phase: 'create' | 'reopen', body: string) => {
+            const child = Bun.spawnSync([process.execPath, '-e', `
+                import { Store } from './hub/src/store';
+                import { SessionCache } from './hub/src/sync/sessionCache';
+                const store = new Store(process.argv[1]);
+                try { ${body} } finally { store.close(); }
+            `, dbPath], {
+                cwd: join(import.meta.dir, '../../..'),
+                env: { ...process.env, HAPI_HOME: directory, DB_PATH: dbPath },
+                timeout: restartStepTimeoutMs,
+                killSignal: 'SIGKILL',
+                windowsHide: true
+            })
+            if (child.exitedDueToTimeout) {
+                throw new Error(`Title lock ${phase} timed out after ${restartStepTimeoutMs}ms`)
+            }
+            const reason = child.signalCode ? `signal ${child.signalCode}` : `exit ${child.exitCode}`
+            expect(child.exitCode, `Title lock ${phase} (${reason}): ${child.stderr.toString().slice(-1200)}`).toBe(0)
+            return child.stdout.toString()
+        }
+        runStep('create', `
             const cache = new SessionCache(store, { emit() {} });
             const session = cache.getOrCreateSession('persist', { path: '/project', host: 'localhost' }, null, 'default');
-            await cache.renameSession(session.id, 'Pinned', true); store.close();
-        `, dbPath], { cwd: join(import.meta.dir, '../../..') })
-        expect(create.exitCode).toBe(0)
-        const reopen = Bun.spawnSync([process.execPath, '-e', imports + `
-            const store = new Store(process.argv[1]); const current = store.sessions.getSessions()[0];
-            store.sessions.updateSessionMetadata(current.id, { name: 'After restart' }, current.metadataVersion, 'default');
-            console.log(JSON.stringify(store.sessions.getSession(current.id).metadata)); store.close();
-        `, dbPath], { cwd: join(import.meta.dir, '../../..') })
-        expect(reopen.exitCode).toBe(0)
-        expect(JSON.parse(reopen.stdout.toString())).toMatchObject({ titleLocked: true, name: 'Pinned' })
+            await cache.renameSession(session.id, 'Pinned', true);
+        `)
+        const reopened = runStep('reopen', `
+            const current = store.sessions.getSessions()[0];
+            const update = store.sessions.updateSessionMetadata(current.id, { name: 'After restart' }, current.metadataVersion, 'default');
+            console.log(JSON.stringify({ result: update.result, metadata: store.sessions.getSession(current.id).metadata }));
+        `)
+        expect(JSON.parse(reopened)).toMatchObject({
+            result: 'success', metadata: { titleLocked: true, name: 'Pinned' }
+        })
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
-})
+}, 2 * restartStepTimeoutMs + 10_000)
 
 it('preserves a preallocated lock at adoption and rejects forged bootstrap locks', async () => {
     const { store, cache } = setup()

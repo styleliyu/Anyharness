@@ -321,7 +321,7 @@ private fun GeneratedGatedMediaCardContent(block: GeneratedImageBlock, modifier:
                 }
             }
             error != null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GeneratedMediaErrorLine(label, error!!.message, modifier = Modifier.weight(1f))
+                GeneratedMediaErrorLine(label, error = null, modifier = Modifier.weight(1f))
                 TextButton(onClick = { error = null; retryTick++ }) { Text("重试") }
             }
             !loadRequested -> GeneratedMediaGateButton(kind) { loadRequested = true }

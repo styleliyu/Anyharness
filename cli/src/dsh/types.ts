@@ -1,3 +1,5 @@
+export const DSH_UNSUPPORTED_CONTROLS_MESSAGE = 'DSH 暂不支持切换工具权限、执行模式或沙盒。收到工具审批请求时，请逐次确认。'
+
 export type DshMode = {
     /** Opaque ACP config-option value (dsh: JSON-encoded provider+model tuple).
      * null = explicit reset to the server default ("Default" in the picker);

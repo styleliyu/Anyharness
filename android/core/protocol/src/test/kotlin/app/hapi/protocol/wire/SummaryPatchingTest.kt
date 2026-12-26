@@ -1,11 +1,17 @@
 package app.hapi.protocol.wire
 
-import kotlinx.serialization.json.JsonNull
+import app.hapi.protocol.patch.applySessionDetailPatch
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class SummaryPatchingTest {
 
@@ -206,6 +212,52 @@ class SummaryPatchingTest {
     }
 
     // ------------------------------------------------- patch application --
+
+    @Test
+    fun `shared session configuration projects and patches identically in the list and detail`() {
+        val root = File(checkNotNull(System.getProperty("hapi.fixtures.dir")))
+        val fixture = HapiJson.parseToJsonElement(root.resolve("sessions/service-tier.json").readText()).jsonObject
+        assertEquals(1, fixture.getValue("fixtureVersion").jsonPrimitive.int)
+        var session = HapiJson.decodeFromJsonElement(Session.serializer(), fixture.getValue("session"))
+        var row = HapiJson.decodeFromJsonElement(SessionSummary.serializer(), fixture.getValue("summary"))
+        assertEquals("fast", row.serviceTier)
+        assertEquals(row, SummaryPatching.toSessionSummary(session))
+        val legacy = HapiJson.decodeFromJsonElement(SessionSummary.serializer(), fixture.getValue("legacySummary"))
+        assertEquals(row.copy(serviceTier = null), legacy)
+
+        val updates = fixture.getValue("updates").jsonArray
+        assertTrue(updates.isNotEmpty())
+        for ((index, item) in updates.withIndex()) {
+            val patch = requireNotNull(SessionPatches.parse(item.jsonObject.getValue("patch")))
+            val expected = HapiJson.decodeFromJsonElement(
+                SessionSummary.serializer(), item.jsonObject.getValue("expectedSummary"),
+            )
+            val next = SummaryPatching.applySessionSummaryPatch(row, patch)
+            assertEquals(expected, next, "summary update $index")
+            assertEquals(row == expected, SummaryPatching.isRenderIrrelevantPatch(row, next), "visibility $index")
+            session = applySessionDetailPatch(session, patch) ?: session
+            assertEquals(expected, SummaryPatching.toSessionSummary(session), "detail update $index")
+            row = next
+        }
+    }
+
+    @Test
+    fun `explicit null clears each configuration field independently`() {
+        val row = makeSummary(model = "mock", modelReasoningEffort = "high", effort = "medium").copy(serviceTier = "fast")
+        val cleared = mapOf(
+            "model" to row.copy(model = null),
+            "modelReasoningEffort" to row.copy(modelReasoningEffort = null),
+            "effort" to row.copy(effort = null),
+            "serviceTier" to row.copy(serviceTier = null),
+        )
+        for ((key, expected) in cleared) {
+            val patch = requireNotNull(SessionPatches.parse(HapiJson.parseToJsonElement("""{"$key":null}""")))
+            val next = SummaryPatching.applySessionSummaryPatch(row, patch)
+            assertEquals(expected, next, key)
+            assertFalse(SummaryPatching.isRenderIrrelevantPatch(row, next), key)
+            assertTrue(SummaryPatching.isRenderIrrelevantPatch(next, SummaryPatching.applySessionSummaryPatch(next, patch)))
+        }
+    }
 
     @Test
     fun `flat fields are last-write-wins and updatedAt is max-monotonic`() {

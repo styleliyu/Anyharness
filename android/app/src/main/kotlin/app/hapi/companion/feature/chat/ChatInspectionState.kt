@@ -13,6 +13,7 @@ internal data class Inspected<T>(val value: T, val stale: Boolean)
 /** Screen-owned selection snapshots. Recycled rows never own an inspector or a payload Bundle. */
 internal class ChatInspectionState {
     private var tools = emptyMap<String, ToolCallBlock>()
+    private var agentTools = emptyList<ToolCallBlock>()
     private var groups = emptyMap<String, ToolGroupBlock>()
     private var messages = emptyMap<String, UserTextBlock>()
     private val savedTools = mutableMapOf<String, ToolCallBlock>()
@@ -34,16 +35,24 @@ internal class ChatInspectionState {
         val nextTools = mutableMapOf<String, ToolCallBlock>()
         val nextGroups = mutableMapOf<String, ToolGroupBlock>()
         val nextMessages = mutableMapOf<String, UserTextBlock>()
-        fun collect(block: VisibleChatBlock) {
+        val nextAgents = mutableListOf<ToolCallBlock>()
+        fun collect(block: VisibleChatBlock, topLevel: Boolean) {
             when (block) {
-                is ToolCallBlock -> { nextTools[block.id] = block; block.children.forEach(::collect) }
-                is ToolGroupBlock -> { nextGroups[block.id] = block; block.tools.forEach(::collect) }
+                is ToolCallBlock -> {
+                    nextTools[block.id] = block
+                    if (topLevel && (block.tool.name == "spawn_agent" || block.tool.name == "CodexAgent")) {
+                        nextAgents.add(block)
+                    }
+                    block.children.forEach { collect(it, false) }
+                }
+                is ToolGroupBlock -> { nextGroups[block.id] = block; block.tools.forEach { collect(it, topLevel) } }
                 is UserTextBlock -> nextMessages[block.id] = block
                 else -> Unit
             }
         }
-        blocks.forEach(::collect)
+        blocks.forEach { collect(it, true) }
         tools = nextTools
+        agentTools = nextAgents
         groups = nextGroups
         messages = nextMessages
         savedTools.keys.toList().forEach { id -> tools[id]?.let { savedTools[id] = it } }
@@ -60,6 +69,16 @@ internal class ChatInspectionState {
         val live = tools[id]
         val value = live ?: savedTools[id] ?: savedGroups.values.firstNotNullOfOrNull { group -> group.tools.find { it.id == id } }
         return value?.let { Inspected(it, live == null) }
+    }
+
+    @Synchronized fun currentAgentTools(): List<ToolCallBlock> = agentTools
+
+    @Synchronized fun retainCurrentAgent(id: String, source: List<ToolCallBlock>, expectedReset: Long): Boolean {
+        if (mutableReset.value != expectedReset) return false
+        val selected = source.singleOrNull { it.id == id } ?: return false
+        if (tools[id] !== selected || agentTools.singleOrNull { it.id == id } !== selected) return false
+        savedTools[id] = selected
+        return true
     }
 
     @Synchronized fun group(id: String): Inspected<ToolGroupBlock>? =
@@ -79,6 +98,7 @@ internal class ChatInspectionState {
     @Synchronized fun invalidate() {
         clearSelections()
         tools = emptyMap(); groups = emptyMap(); messages = emptyMap()
+        agentTools = emptyList()
         epoch = null
         mutableReset.value++
         mutableRevision.value++

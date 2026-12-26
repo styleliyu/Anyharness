@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.data.sse.ConnectionFailure
+import app.hapi.data.sse.DisconnectReason
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -101,6 +103,8 @@ class HomeTopBarTest {
 
     @Test fun oneHubMenuOwnsSwitchPairSettingsAndSignOut() {
         mount()
+        compose.onNodeWithContentDescription(label(R.string.home_hub_menu))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
         compose.onNodeWithContentDescription(label(R.string.home_menu)).assertDoesNotExist()
         openHubMenu()
         compose.onNodeWithText("alpha.example").assertIsSelected().performClick()
@@ -117,6 +121,33 @@ class HomeTopBarTest {
         compose.onNodeWithText(label(R.string.home_sign_out)).performClick()
         compose.runOnIdle { assertEquals(listOf("https://beta.example", "pair", "settings", "sign-out"), actions) }
         compose.onNodeWithText("alpha.example").assertDoesNotExist()
+    }
+
+    @Test fun reconnectOnlyShowsDiagnosticsOnRequestAndKeepsRetryIndependent() {
+        val failure = mutableStateOf<ConnectionFailure?>(ConnectionFailure(DisconnectReason.TransportError, 503))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.5f)) {
+                HapiTheme {
+                    Box(Modifier.width(290.dp)) {
+                        ReconnectingBanner(GlobalConnectionNotice.Reconnecting(failure.value), { actions += "retry" })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("HTTP", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.connection_reason_transport_error), substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("查看连接详情").assertIsDisplayed().performClick()
+        compose.onNodeWithText("HTTP 503", substring = true).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(emptyList<String>(), actions) }
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("点击重连").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("retry"), actions)
+            failure.value = null
+        }
+        compose.onNodeWithContentDescription("查看连接详情").assertDoesNotExist()
+        compose.onNodeWithText("HTTP", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("点击重连").assertIsDisplayed()
     }
 
     @Test fun filterActionShowsAppliedStateAndStaysAvailableWithoutActiveFilters() {

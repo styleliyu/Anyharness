@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite'
-import { QueueControlSchema } from '@hapi/protocol'
+import { QueueControlSchema, type CleanupSessionRequest } from '@hapi/protocol'
+import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
 import { createHash, randomUUID } from 'node:crypto'
@@ -9,6 +10,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
+import { decodeMessageContent } from './contentCodec'
 
 function runInTransaction<T>(db: Database, operation: () => T): T {
     return db.inTransaction ? operation() : db.transaction(operation)()
@@ -1068,6 +1070,50 @@ export function removeDeletedLocalSessionTombstone(
         WHERE namespace = ? AND flavor = ? AND native_session_id = ?
     `).run(namespace, flavor, nativeSessionId)
     return result.changes > 0
+}
+
+function hasUndeliveredUserMessage(db: Database, id: string): boolean {
+    // Agent history can also carry local IDs. Decode one candidate at a time
+    // because the content may be a compressed envelope, including older rows.
+    const query = db.prepare<{ content: string | Uint8Array }, [string]>(`
+        SELECT content FROM messages
+        WHERE session_id = ? AND invoked_at IS NULL
+          AND (local_id IS NOT NULL OR scheduled_at IS NOT NULL)
+    `)
+    try {
+        for (const row of query.iterate(id)) {
+            const content = decodeMessageContent(row.content)
+            if (content === null || unwrapRoleWrappedRecordEnvelope(content)?.role === 'user') return true
+        }
+        return false
+    } finally {
+        query.finalize()
+    }
+}
+
+export function cleanupSession(db: Database, id: string, namespace: string, expected: CleanupSessionRequest): boolean {
+    return runInTransaction(db, () => {
+        // Pinning and queue transitions need not change any snapshot version.
+        const row = prepareCached(db, `
+            SELECT metadata, agent_state FROM sessions
+            WHERE id = ? AND namespace = ? AND created_at = ? AND updated_at = ?
+              AND metadata_version = ? AND agent_state_version = ? AND content_revision = ?
+              AND pinned = 0 AND global_pinned = 0 AND active = 0
+        `).get(id, namespace, expected.createdAt, expected.updatedAt, expected.metadataVersion,
+            expected.agentStateVersion, expected.contentRevision) as Pick<DbSessionRow, 'metadata' | 'agent_state'> | null
+        if (!row) return false
+
+        const metadata = safeJsonParse(row.metadata)
+        const state = safeJsonParse(row.agent_state)
+        if (row.metadata !== null && row.metadata !== 'null' && !isPlainObject(metadata)) return false
+        if (row.agent_state !== null && row.agent_state !== 'null' && !isPlainObject(state)) return false
+        if (isPlainObject(metadata) && (metadata.lifecycleState === 'archived'
+            || metadata.lifecycleState === 'running' || metadata.codexResumePending)) return false
+        const requests = isPlainObject(state) ? state.requests : null
+        if (requests != null && (!isPlainObject(requests) || Object.keys(requests).length > 0)) return false
+        if (hasUndeliveredUserMessage(db, id)) return false
+        return deleteSession(db, id, namespace)
+    })
 }
 
 export function deleteSession(db: Database, id: string, namespace: string): boolean {

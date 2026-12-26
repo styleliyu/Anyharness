@@ -4,8 +4,7 @@ const os = require('node:os');
 const { fileURLToPath } = require('node:url');
 
 const markers = ['.git', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'CMakeLists.txt', 'build.gradle', 'build.gradle.kts', '*.sln'];
-const codexHeadCache = new Map();
-const jsonFileCache = new Map();
+let workspaceFileCache = new Map();
 const agyDbCache = new Map();
 
 function normalizeWorkspacePath(rawPath, platform = process.platform) {
@@ -106,16 +105,21 @@ function scanProjects(parent) {
     return result;
 }
 
-function readJsonCached(filePath) {
+function fingerprint({ dev, ino, mtimeMs, ctimeMs, size }) {
+    return `${dev}:${ino}:${mtimeMs}:${ctimeMs}:${size}`;
+}
+
+function readWorkspaceFile(next, file, project, stat) {
     try {
-        const st = fs.statSync(filePath);
-        const cached = jsonFileCache.get(filePath);
-        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-            return cached.data;
+        const stamp = fingerprint(stat ?? fs.statSync(file));
+        let entry = next.get(file) ?? workspaceFileCache.get(file);
+        if (entry?.stamp !== stamp) {
+            const value = project(file);
+            if (value === null || fingerprint(fs.statSync(file)) !== stamp) return null;
+            entry = { stamp, value };
         }
-        const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        jsonFileCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, data });
-        return data;
+        next.set(file, entry);
+        return entry.value;
     } catch {
         return null;
     }
@@ -131,8 +135,8 @@ function collectRecentFiles(root, ext, limit = 120) {
             if (entry.isDirectory()) walk(full);
             else if (entry.isFile() && full.toLowerCase().endsWith(ext)) {
                 try {
-                    const st = fs.statSync(full);
-                    collected.push({ file: full, mtimeMs: st.mtimeMs, size: st.size });
+                    const { dev, ino, mtimeMs, ctimeMs, size } = fs.statSync(full);
+                    collected.push({ file: full, dev, ino, mtimeMs, ctimeMs, size });
                 } catch { /* ignore */ }
             }
         }
@@ -141,15 +145,9 @@ function collectRecentFiles(root, ext, limit = 120) {
     return collected.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
 }
 
-function readCodexCwdFromHeader(file, mtimeMs, size) {
-    const cached = codexHeadCache.get(file);
-    if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
-        return cached.cwd;
-    }
-    let cwd = null;
-    let fd = null;
+function readCodexCwdFromHeader(file) {
+    const fd = fs.openSync(file, 'r');
     try {
-        fd = fs.openSync(file, 'r');
         const buf = Buffer.alloc(32 * 1024);
         const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
         const lines = buf.subarray(0, bytes).toString('utf8').split(/\r?\n/).slice(0, 60);
@@ -158,66 +156,63 @@ function readCodexCwdFromHeader(file, mtimeMs, size) {
             try {
                 const record = JSON.parse(line);
                 if (record?.type === 'session_meta' && typeof record?.payload?.cwd === 'string' && record.payload.cwd.trim()) {
-                    cwd = record.payload.cwd.trim();
-                    break;
+                    return record.payload.cwd.trim();
                 }
             } catch { /* ignore partial line */ }
         }
-    } catch {
-        cwd = null;
+        return null;
     } finally {
-        if (fd !== null) try { fs.closeSync(fd); } catch { /* ignore */ }
+        fs.closeSync(fd);
     }
-    codexHeadCache.set(file, { mtimeMs, size, cwd });
-    return cwd;
 }
 
-function extractCodexWorkspaces(codexHome) {
+function extractCodexWorkspaces(codexHome, next) {
     const sessionsRoot = path.join(codexHome, 'sessions');
     if (!fs.existsSync(sessionsRoot)) return [];
     const results = [];
     for (const item of collectRecentFiles(sessionsRoot, '.jsonl', 120)) {
-        const cwd = readCodexCwdFromHeader(item.file, item.mtimeMs, item.size);
+        const cwd = readWorkspaceFile(next, item.file, readCodexCwdFromHeader, item);
         if (cwd) results.push({ path: cwd, source: 'codex', lastActiveAt: item.mtimeMs });
     }
     return results;
 }
 
-function extractDshWorkspaces(dshHomes) {
+function readDshRows(file, kind) {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const table = kind === 'shard' ? [data] : data?.tables?.[kind];
+    if (!table || typeof table !== 'object') return [];
+    const explicitWorkspace = kind === 'workspaces';
+    const rows = new Map();
+    for (const entry of Object.values(table)) {
+        const raw = explicitWorkspace ? entry?.path : entry?.identity?.cwd || (kind === 'shard' && entry?.cwd);
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        const cwd = raw.trim();
+        const lastActiveAt = explicitWorkspace
+            ? Date.parse(entry.updatedAt || entry.createdAt || '') || 0
+            : Math.max(Number(entry?.rows?.sessionListMetadata?.val?.lastPromptAt) || 0, Number(entry?.identity?.createdAt) || 0);
+        const existing = rows.get(cwd);
+        if (!existing || lastActiveAt > existing.lastActiveAt) {
+            rows.set(cwd, { path: cwd, source: 'dsh', lastActiveAt, explicitWorkspace });
+        }
+    }
+    return Array.from(rows.values());
+}
+
+function extractDshWorkspaces(dshHomes, next) {
     const results = [];
+    function append(file, kind) {
+        const rows = readWorkspaceFile(next, file, path => readDshRows(path, kind));
+        if (rows) for (const row of rows) results.push(row);
+    }
     for (const dshHome of dshHomes) {
-        const ws = readJsonCached(path.join(dshHome, 'storages', 'workspace.json'));
-        if (ws?.tables?.workspaces && typeof ws.tables.workspaces === 'object') {
-            for (const entry of Object.values(ws.tables.workspaces)) {
-                if (typeof entry?.path === 'string' && entry.path.trim()) {
-                    const ts = Date.parse(entry.updatedAt || entry.createdAt || '') || 0;
-                    results.push({ path: entry.path.trim(), source: 'dsh', lastActiveAt: ts, explicitWorkspace: true });
-                }
-            }
-        }
-        const cache = readJsonCached(path.join(dshHome, 'storages', 'session_projcache.json'));
-        if (cache?.tables?.sessions && typeof cache.tables.sessions === 'object') {
-            for (const entry of Object.values(cache.tables.sessions)) {
-                const cwd = entry?.identity?.cwd;
-                if (typeof cwd === 'string' && cwd.trim()) {
-                    const lastPrompt = Number(entry?.rows?.sessionListMetadata?.val?.lastPromptAt) || 0;
-                    const createdAt = Number(entry?.identity?.createdAt) || 0;
-                    results.push({ path: cwd.trim(), source: 'dsh', lastActiveAt: Math.max(lastPrompt, createdAt) });
-                }
-            }
-        }
+        append(path.join(dshHome, 'storages', 'workspace.json'), 'workspaces');
+        append(path.join(dshHome, 'storages', 'session_projcache.json'), 'sessions');
         const shardsDir = path.join(dshHome, 'storages', 'session_projcache', 'sessions');
         if (fs.existsSync(shardsDir)) {
             try {
                 for (const item of fs.readdirSync(shardsDir, { withFileTypes: true })) {
                     if (!item.isFile() || !item.name.toLowerCase().endsWith('.json')) continue;
-                    const shard = readJsonCached(path.join(shardsDir, item.name));
-                    const cwd = shard?.identity?.cwd || shard?.cwd;
-                    if (typeof cwd === 'string' && cwd.trim()) {
-                        const lastPrompt = Number(shard?.rows?.sessionListMetadata?.val?.lastPromptAt) || 0;
-                        const createdAt = Number(shard?.identity?.createdAt) || 0;
-                        results.push({ path: cwd.trim(), source: 'dsh', lastActiveAt: Math.max(lastPrompt, createdAt) });
-                    }
+                    append(path.join(shardsDir, item.name), 'shard');
                 }
             } catch { /* ignore */ }
         }
@@ -321,11 +316,14 @@ function discoverAgentWorkspaces(options = {}) {
         ...(options.extraDshHome ? [options.extraDshHome] : [])
     ];
 
+    // Retain only directory summaries for files still present in this scan.
+    const next = new Map();
     const rawEntries = [
         ...extractAgyWorkspaces(agyHomes),
-        ...extractCodexWorkspaces(codexHome),
-        ...extractDshWorkspaces(dshHomes)
+        ...extractCodexWorkspaces(codexHome, next),
+        ...extractDshWorkspaces(dshHomes, next)
     ];
+    workspaceFileCache = next;
 
     const merged = new Map();
     for (const entry of rawEntries) {
@@ -357,8 +355,7 @@ function discoverAgentWorkspaces(options = {}) {
 }
 
 function clearWorkspaceDiscoveryCache() {
-    codexHeadCache.clear();
-    jsonFileCache.clear();
+    workspaceFileCache.clear();
     agyDbCache.clear();
 }
 

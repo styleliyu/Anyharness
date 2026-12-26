@@ -160,3 +160,72 @@ test('workspace includes late pending windows and uses the full request count in
     });
     expect(items.find(item => item.id === 'old')).toMatchObject({ lifecycleState: 'archived', pendingCount: 0 });
 });
+
+describe('workspace session configuration', () => {
+    const absent = { model: null, modelReasoningEffort: null, effort: null, serviceTier: null };
+
+    async function project(sessions, getSecrets) {
+        const service = new WorkspaceService({
+            home: os.tmpdir(), isRunning: () => true, hasAuth: () => true, getSecrets,
+            api: async route => {
+                expect(route).toBe('/api/sessions');
+                return { sessions };
+            }
+        });
+        return (await service.activeSessions()).items;
+    }
+
+    test('agrees with the shared snapshot, legacy summary and tier updates including custom identifiers', async () => {
+        const { summary, legacySummary, updates } = require('../../shared/fixtures/sessions/service-tier.json');
+        for (const row of [summary, legacySummary, ...updates.map(update => update.expectedSummary)]) {
+            const [projected] = await project([row]);
+            expect(projected).toMatchObject({
+                model: row.model, modelReasoningEffort: row.modelReasoningEffort,
+                effort: row.effort, serviceTier: row.serviceTier ?? null
+            });
+        }
+    });
+
+    test('keeps model, reasoning, agent effort and service tier distinct without passing through session data', async () => {
+        const rows = await project([
+            {
+                id: 'codex', metadata: { flavor: 'codex', name: 'Review' },
+                model: ' provider/gpt-5.4:alpha ', modelReasoningEffort: 'xhigh', effort: 'budget_4k', serviceTier: 'fast',
+                messages: ['private-input'], pendingRequests: [{ input: 'private-args' }],
+                agentState: { requests: { approval: { arguments: 'private-command' } } }
+            },
+            { id: 'agy', model: 'Gemini 3 Pro (High)', effort: 'max' },
+            { id: 'standard', model: '模型 3.1-beta', serviceTier: 'standard' }
+        ]);
+        expect(rows[0]).toMatchObject({
+            model: 'provider/gpt-5.4:alpha', modelReasoningEffort: 'xhigh', effort: 'budget_4k', serviceTier: 'fast'
+        });
+        expect(rows[1]).toMatchObject({ ...absent, model: 'Gemini 3 Pro (High)', effort: 'max' });
+        expect(rows[2]).toMatchObject({ ...absent, model: '模型 3.1-beta', serviceTier: 'standard' });
+        expect(JSON.stringify(rows)).not.toContain('private-');
+    });
+
+    test('leaves old summaries and invalid or unreported values blank without inferring from other fields', async () => {
+        const rows = await project([
+            { id: 'legacy', metadata: { flavor: 'codex', model: 'ignore', dshDesiredConfiguration: { effort: 'high' } } },
+            { id: 'bad', model: { text: 'model' }, modelReasoningEffort: ' ', effort: ['high'], serviceTier: 'server tier' },
+            { id: 'large', model: 'a-'.repeat(65), modelReasoningEffort: 'b-'.repeat(17), effort: 'c-'.repeat(17) },
+            { id: 'missing', ...absent }
+        ]);
+        for (const row of rows) expect(row).toMatchObject(absent);
+    });
+
+    test('omits credential-like values, paths, control characters and secrets from before and after a refresh', async () => {
+        let reads = 0;
+        const rejected = [
+            'tenant/old-value', 'new-value', 'Bearer confidential', 'sk-demo', 'ahp.fake.value',
+            'https://example.org', 'D:/private', 'provider/../private', 'model\nother', 'model\u202eother',
+            '<b>name</b>', 'key?token=abc', '1'.repeat(32), 'abc secret', 'www.example.org'
+        ];
+        const rows = await project(rejected.map((value, index) => ({
+            id: String(index), model: value, modelReasoningEffort: value, effort: value, serviceTier: value
+        })), () => [reads++ === 0 ? 'old-value' : 'new-value']);
+        for (const row of rows) expect(row).toMatchObject(absent);
+        expect(reads).toBe(2);
+    });
+});

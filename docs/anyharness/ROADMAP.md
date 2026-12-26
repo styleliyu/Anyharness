@@ -2,9 +2,9 @@
 
 ## 当前基线
 
-**0.19.0 已完成 Windows 与 Android 本地交付。** 聊天里的短命令与审批操作同排，工作台可原位核对请求。手机支持目录和全局常用指令、草稿恢复，以及按电脑和账号隔离的本机记录。
+**0.20.0 已完成 Windows 与 Android 本地交付。** 电脑端支持快速查找、执行回顾与保存交接摘要，手机端支持稍后跟进、对话查找、子代理记录和逐行审阅。两端默认收起诊断信息。安装包与配套更新副本的版本、摘要和验收范围见[交付记录](versions/v0.20.0/EXECUTION.md#stage-2-双端交付)。
 
-[手机使用指南](MOBILE.md) · [界面实拍](versions/v0.19.0/SCREENSHOTS.md) · [交接与验收](versions/v0.19.0/EXECUTION.md#stage-4-双端交付) · [各版记录](README.md)
+[手机使用指南](MOBILE.md) · [界面实拍](versions/v0.20.0/SCREENSHOTS.md) · [源码与测试索引](DEVELOPMENT.md) · [各版记录](README.md)
 
 ## 接下来验证
 

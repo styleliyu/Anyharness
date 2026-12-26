@@ -18,7 +18,12 @@ export function windowsProcessTableCommand(pids?: number[], includeCommandLine =
             '  catch [System.ArgumentException] { continue }',
             '  try {',
             '    try { $marker=$p.StartTime.ToUniversalTime().ToString("yyyy-MM-dd\'T\'HH:mm:ss.ffffff\'0Z\'", [System.Globalization.CultureInfo]::InvariantCulture) }',
-            '    catch { if($p.HasExited){continue}; throw }',
+            '    catch { $exited=$p.HasExited; if(($exited -is [bool]) -and $exited){continue}; throw }',
+            // StartTime remains readable through a retained handle after exit.
+            // An unavailable exit state must invalidate the entire probe.
+            '    $exited=$p.HasExited',
+            '    if($exited -isnot [bool]){throw "Process exit state unavailable"}',
+            '    if($exited){continue}',
             '    [pscustomobject]@{ProcessId=$processId;ParentProcessId=0;CreationDate=$marker}',
             '  } finally { if($p){$p.Dispose()} }',
             '}', ')', '@{complete=$true;processes=$rows} | ConvertTo-Json -Depth 4 -Compress',

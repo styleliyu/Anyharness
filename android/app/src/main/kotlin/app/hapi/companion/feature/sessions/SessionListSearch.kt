@@ -145,6 +145,7 @@ object SessionListSearch {
     fun collectSessionSearchFields(
         summary: SessionSummary,
         machineLabel: String,
+        title: String = SessionListViewModel.sessionTitle(summary),
     ): SessionSearchFields {
         val metadata = summary.metadata
         val pathParts = buildList {
@@ -153,7 +154,7 @@ object SessionListSearch {
             metadata?.worktree?.worktreePath?.takeIf { it.isNotEmpty() }?.let(::add)
         }
         return SessionSearchFields(
-            title = listOf(SessionListViewModel.sessionTitle(summary)).filter { it.isNotEmpty() },
+            title = listOf(title).filter { it.isNotEmpty() },
             worktreeLabel = listOf(worktreeLabel(summary) ?: "").filter { it.isNotEmpty() },
             summary = listOf(metadata?.summary?.text ?: "").filter { it.isNotEmpty() },
             flavor = listOf(metadata?.flavor ?: "").filter { it.isNotEmpty() },
@@ -248,6 +249,7 @@ object SessionListSearch {
     fun buildSessionSearchScoreIndex(
         sessions: List<SessionSummary>,
         query: String,
+        fallbackTitles: Map<String, String> = emptyMap(),
         resolveMachineLabel: (machineId: String?) -> String,
     ): SessionSearchScoreIndex {
         val normalized = query.trim().lowercase()
@@ -260,7 +262,10 @@ object SessionListSearch {
         val scores = mutableMapOf<String, Double>()
         val matchedIds = mutableSetOf<String>()
         for (session in sessions) {
-            val fields = collectSessionSearchFields(session, resolveMachineLabel(session.metadata?.machineId))
+            val fields = collectSessionSearchFields(
+                session, resolveMachineLabel(session.metadata?.machineId),
+                fallbackTitles[session.id] ?: SessionListViewModel.sessionTitle(session),
+            )
             val result = scoreSessionSearchFields(fields, terms, normalized, wildcard)
             if (!result.matched) continue
             matchedIds += session.id

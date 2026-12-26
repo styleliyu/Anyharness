@@ -1,0 +1,69 @@
+{
+    "fixtureVersion": 1,
+    "events": [
+        {
+            "type": "tool-call",
+            "name": "spawn_agent",
+            "callId": "c1",
+            "input": {
+                "agent_type": "explorer",
+                "fork_context": false,
+                "model": "child-demo",
+                "reasoning_effort": "high"
+            },
+            "turn_id": "turn",
+            "id": "codex:thread:turn:c1:codex_tool_call_begin"
+        },
+        {
+            "type": "tool-call-result",
+            "callId": "c1",
+            "output": {
+                "agent_id": "a1",
+                "agentId": "a1",
+                "status": "completed",
+                "agentsStates": {}
+            },
+            "is_error": false,
+            "turn_id": "turn",
+            "id": "codex:thread:turn:c1:codex_tool_call_end"
+        },
+        {
+            "type": "tool-call",
+            "name": "spawn_agent",
+            "callId": "review",
+            "input": {
+                "task_name": "review",
+                "model": "review-model",
+                "reasoning_effort": "low"
+            },
+            "turn_id": "turn",
+            "id": "codex:thread:turn:review:codex_tool_call_begin"
+        },
+        {
+            "type": "tool-call",
+            "name": "spawn_agent",
+            "callId": "edit",
+            "input": {
+                "task_name": "edit"
+            },
+            "turn_id": "turn",
+            "id": "codex:thread:turn:edit:codex_tool_call_begin"
+        },
+        {
+            "type": "tool-call-result",
+            "callId": "edit",
+            "output": "{\"agent_id\":\"edit\"}",
+            "is_error": false,
+            "turn_id": "turn",
+            "id": "codex:thread:turn:edit:codex_tool_call_end"
+        },
+        {
+            "type": "tool-call-result",
+            "callId": "review",
+            "output": "{\"agent_id\":\"review\"}",
+            "is_error": false,
+            "turn_id": "turn",
+            "id": "codex:thread:turn:review:codex_tool_call_end"
+        }
+    ]
+}

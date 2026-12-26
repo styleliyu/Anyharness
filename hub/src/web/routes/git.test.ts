@@ -324,6 +324,34 @@ describe('file search route', () => {
         expect(await response.json()).toEqual({ success: true, files: [], pathSearch: true })
     })
 
+    it('reports an unavailable workspace for both exact file and directory searches', async () => {
+        const session = {
+            id: 'session-1',
+            namespace: 'default',
+            active: true,
+            metadata: { path: '/project' }
+        } as unknown as Session
+        const checked: string[][] = []
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'session-1', session }),
+            statFiles: async (_sessionId: string, paths: string[]) => {
+                checked.push(paths)
+                return { success: false, error: 'Session path not available' }
+            }
+        } as unknown as Partial<SyncEngine>
+        const app = buildApp(engine)
+        for (const query of ['src/file.ts', 'src/']) {
+            const response = await app.request('/api/sessions/session-1/files?query=' + encodeURIComponent(query))
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({
+                success: false,
+                error: 'Session path not available',
+                pathSearch: true
+            })
+        }
+        expect(checked).toEqual([['src/file.ts'], ['src']])
+    })
+
     it('does not fall back to global search for missing files or directories', async () => {
         const session = {
             id: 'session-1',

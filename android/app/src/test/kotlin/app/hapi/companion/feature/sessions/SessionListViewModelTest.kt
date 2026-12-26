@@ -284,12 +284,48 @@ class SessionListViewModelTest {
         )
         val first = viewModel.uiState.first { it.rows.size == 5 }.machineFilters
         assertEquals(listOf("a", "b", "z", "retired", UNKNOWN_MACHINE_ID), first.map { it.id })
-        assertEquals(listOf("Devbox · a", "devbox · b"), first.take(2).map { it.label })
+        assertEquals(listOf("Devbox（1）", "devbox（2）"), first.take(2).map { it.label })
+        assertEquals(listOf("未命名电脑", "未知电脑"), first.takeLast(2).map { it.label })
         assertTrue(first.first { it.id == "retired" }.unnamed)
         sessions.set(*sessions.backing.value.toTypedArray(), summary("z2", machineId = "z"), summary("z3", machineId = "z"))
         val updated = viewModel.uiState.first { it.rows.size == 7 }.machineFilters
         assertEquals(first.map { it.id }, updated.map { it.id })
         assertEquals(3, updated.first { it.id == "z" }.sessionCount)
+    }
+
+    @Test
+    fun `untitled windows remain distinct and searchable across filtering and reordering`() = runTest {
+        val (viewModel, sessions, _) = buildViewModel()
+        val a = summary("secret-a-1234", path = " ", name = "  ", summaryText = "\n", machineId = "private-machine-a")
+        val b = summary("secret-b-5678", path = "", machineId = "private-machine-b")
+        val c = summary("c", name = "未命名窗口（1）")
+        sessions.set(b, c, a)
+        val first = viewModel.uiState.first { it.rows.size == 3 }.rows.associateBy { it.id }
+        assertEquals("未命名窗口（1）", first.getValue(c.id).title)
+        assertEquals("未命名窗口（2）", first.getValue(a.id).title)
+        assertEquals("未命名窗口（3）", first.getValue(b.id).title)
+        assertEquals("未命名电脑（1）", first.getValue(a.id).machine?.label)
+        assertEquals("未命名电脑（2）", first.getValue(b.id).machine?.label)
+        sessions.set(a.copy(updatedAt = 20), b.copy(updatedAt = 30), c)
+        viewModel.setMachineFilter("private-machine-b")
+        val filtered = viewModel.uiState.first { it.activeMachineFilter == "private-machine-b" }
+        assertEquals(first.getValue(b.id).title, filtered.rows.single().title)
+        viewModel.clearFilters()
+        for (query in listOf("未命名窗口（3）", "secret-b", "private-machine-b", "未命名电脑（2）")) {
+            viewModel.setSearchQuery(query)
+            val result = viewModel.uiState.first { it.searchQuery == query && it.activeMachineFilter == null }
+            assertEquals(listOf(b.id), result.rows.map { it.id })
+        }
+    }
+
+    @Test
+    fun `real titles summaries and Windows directory names take precedence over the private fallback`() {
+        val base = summary("secret-id", path = "D:\\project\\desktop\\")
+        assertEquals("desktop", SessionListViewModel.sessionTitle(base))
+        assertEquals("未命名窗口", SessionListViewModel.sessionTitle(base.copy(metadata = null)))
+        assertEquals("未命名窗口", SessionListViewModel.sessionTitle(summary("secret-id", path = "/")))
+        assertEquals("User title", SessionListViewModel.sessionTitle(summary("secret-id", name = "User title")))
+        assertEquals("Task", SessionListViewModel.sessionTitle(summary("secret-id", name = " ", summaryText = "Task")))
     }
 
     @Test
@@ -315,7 +351,7 @@ class SessionListViewModelTest {
         assertEquals("tail-name", byId.getValue("s3").title)
 
         // Meta = `project · machine`: last two path segments, then the
-        // machine label (displayName wins; unlisted machines shorten the id;
+        // machine label (displayName wins; unlisted machines use readable labels;
         // shown because several machines are known and no filter is active).
         assertEquals("repo/app", byId.getValue("s1").meta)
         assertEquals("Devbox", byId.getValue("s1").machine?.label)
@@ -492,6 +528,8 @@ class SessionListViewModelTest {
         viewModel.renameSession("s1", "Another")
         collector.join()
         assertTrue(seen is SessionListError.RenameFailed)
+        assertEquals("s1", seen?.sessionId)
+        assertEquals("未能确认新名称，请刷新后核对。", seen?.message)
     }
 
     @Test
@@ -544,7 +582,7 @@ class SessionListViewModelTest {
 
         val error = seen
         assertTrue(error is SessionListError.ReopenFailed)
-        assertEquals("Cannot reopen (missing: cursorSessionId)", error.message)
+        assertEquals("会话信息不完整，请在电脑上检查原窗口。", error.message)
     }
 
     // -------------------------------------------------- date-range lens --

@@ -2,9 +2,11 @@ package app.hapi.companion.di
 
 import android.content.Context
 import app.hapi.companion.feature.chat.composer.ChatDrafts
+import app.hapi.companion.feature.diff.DiffReviewDrafts
 import app.hapi.companion.feature.home.ActivityHistoryStore
 import app.hapi.companion.feature.home.ActivityRecorder
 import app.hapi.companion.feature.home.ConnectionChrome
+import app.hapi.companion.feature.home.FollowUpStore
 import app.hapi.companion.feature.home.WorkbenchApprovals
 import app.hapi.data.HubSession
 import app.hapi.data.auth.AuthEvents
@@ -67,6 +69,7 @@ class HubGraph(
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val storedCredentials = credentialStore.get(hubUrl)
+    internal val localPairingId = storedCredentials?.localPairingId
     private val readNamespace = storedCredentials?.jwt?.let { JwtPeek.peek(it)?.ns }?.takeIf(String::isNotBlank)
     private val accountCache = HubAccountCache(context.filesDir, context.cacheDir, hubUrl, readNamespace)
 
@@ -104,7 +107,7 @@ class HubGraph(
     val sseEngine: SseEngine = SseEngine(
         baseUrl = session.hubUrl,
         transport = sseTransport,
-        tokenProvider = SessionTokenProvider(session, credentialStore),
+        tokenProvider = SessionTokenProvider(session, credentialStore, localPairingId),
         scope = scope,
         baseUrlProvider = endpointRouter::currentBaseUrl,
     ).also { sseEngineRef = it }
@@ -125,6 +128,16 @@ class HubGraph(
     val projectStore = app.hapi.data.store.ProjectStore(session.api, scope, hubDir, readNamespace)
     val lastSeenStore: LastSeenStore = LastSeenStore(scope, hubDir, namespace = readNamespace)
     internal val workbenchApprovals = WorkbenchApprovals(this)
+    internal val diffReviews = DiffReviewDrafts()
+    internal val followUps = FollowUpStore(
+        dataStore = context.hapiDataStore,
+        hubUrl = session.hubUrl,
+        scope = scope,
+        namespace = namespace,
+        connection = sseEngine.connectionState(SseSubscriptionKey.Global),
+        sessions = sessionStore.sessions,
+        authenticatedNamespace = { session.authenticator.currentJwt()?.let { JwtPeek.peek(it)?.ns } },
+    )
     internal val activityRecorder = ActivityRecorder(
         scope = scope,
         namespace = namespace,
@@ -283,15 +296,20 @@ class HubGraph(
 class SessionTokenProvider(
     private val session: HubSession,
     private val credentialStore: CredentialStore,
+    private val localPairingId: String?,
 ) : SseTokenProvider {
 
     override suspend fun freshToken(forceRefresh: Boolean): String? {
         if (forceRefresh) {
-            withContext(Dispatchers.IO) {
-                credentialStore.get(session.hubUrl)?.let { credentials ->
+            val cleared = withContext(Dispatchers.IO) {
+                synchronized(credentialStore) {
+                    val credentials = credentialStore.get(session.hubUrl)
+                    if (credentials == null || credentials.localPairingId != localPairingId) return@synchronized false
                     credentialStore.set(credentials.copy(jwt = null, jwtObtainedAtMs = null))
+                    true
                 }
             }
+            if (!cleared) return null
             session.authenticator.clearCachedJwt()
         }
         return session.ensureFreshToken()

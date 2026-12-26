@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { MachinePathPolicy } from '@/api/machinePathPolicy'
+import { registerRipgrepHandlers } from './handlers/ripgrep'
 import { MAX_WORKSPACE_FILE_BYTES, registerWorkspaceFileHandlers, type WorkspaceFilePathPolicy } from './workspaceFileHandlers'
 
 const execFileAsync = promisify(execFile)
@@ -41,7 +42,7 @@ describe('workspace file RPC handlers', () => {
     })
 
     afterEach(async () => {
-        await rm(rootDir, { recursive: true, force: true })
+        await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
     })
 
     it('registers all read-only workspace operations on the machine scope', () => {
@@ -103,6 +104,69 @@ describe('workspace file RPC handlers', () => {
                 { path: 'missing.ts' },
             ],
         })
+    })
+
+    it('checks each distinct search path once and preserves the original spellings and order', async () => {
+        const paths = Array.from({ length: 64 }, (_, i) => ['src/index.ts', 'src', './src/index.ts', './src'][i % 4])
+        const checks: string[] = []
+        let active = 0
+        let peak = 0
+        const manager = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+        registerWorkspaceFileHandlers(manager, {
+            resolveForCheck: async path => {
+                checks.push(path)
+                peak = Math.max(peak, ++active)
+                await Promise.resolve()
+                active--
+                return path
+            },
+            isWithinSpawnRoots: () => true,
+        })
+
+        const result = await callWorkspaceHandler(manager, RPC_METHODS.WorkspaceStatFiles, { cwd: rootDir, paths })
+        expect(result.success).toBe(true)
+        expect((result.entries as Array<{ path: string }>).map(entry => entry.path)).toEqual(paths)
+        expect(checks).toEqual([rootDir, join(rootDir, 'src', 'index.ts'), join(rootDir, 'src')])
+        expect(peak).toBeGreaterThan(1)
+        expect(peak).toBeLessThanOrEqual(16)
+    })
+
+    it('checks access independently for overlapping requests for the same directory', async () => {
+        const manager = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+        let checks = 0
+        registerWorkspaceFileHandlers(manager, {
+            resolveForCheck: async path => path,
+            isWithinSpawnRoots: path => path === rootDir || ++checks === 1,
+        })
+        const list = () => callWorkspaceHandler(manager, RPC_METHODS.WorkspaceListDirectory, { cwd: rootDir, path: 'src' })
+        const [allowed, denied] = await Promise.all([list(), list()])
+        expect(allowed).toMatchObject({ success: true, entries: [{ name: 'index.ts' }] })
+        expect(denied).toEqual({ success: false, error: 'Path is outside workspace roots' })
+        expect(checks).toBe(2)
+    })
+
+    it('reports a failed workspace path check and accepts a later retry', async () => {
+        const manager = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+        let fail = true
+        registerWorkspaceFileHandlers(manager, {
+            resolveForCheck: async path => {
+                if (fail && path !== rootDir) throw new Error('Workspace lookup failed')
+                return path
+            },
+            isWithinSpawnRoots: () => true,
+        })
+        const read = () => callWorkspaceHandler(manager, RPC_METHODS.WorkspaceStatFiles, { cwd: rootDir, paths: ['src'] })
+        expect(await read()).toEqual({ success: false, error: 'Workspace lookup failed' })
+        fail = false
+        expect(await read()).toMatchObject({ success: true, entries: [{ path: 'src', type: 'directory' }] })
+    })
+
+    it('rejects the whole batch if any search result resolves outside the session', async () => {
+        const manager = new RpcHandlerManager({ scopePrefix: 'machine-test' })
+        registerWorkspaceFileHandlers(manager, new MachinePathPolicy({ workspaceRoots: [tmpdir()] }))
+        const paths = [...Array<string>(25).fill('src/index.ts'), '../outside.ts']
+        const result = await callWorkspaceHandler(manager, RPC_METHODS.WorkspaceStatFiles, { cwd: rootDir, paths })
+        expect(result).toEqual({ success: false, error: 'Path is outside the session workspace' })
     })
 
     it('rejects oversized (>10 MiB) and non-regular files before reading them', async () => {
@@ -246,8 +310,7 @@ describe('workspace file RPC handlers', () => {
         })
         expect(diffFile).toMatchObject({ success: true })
         expect(diffFile.stdout).toContain('diff --git')
-
-    })
+    }, 30_000)
 
     it.skipIf(!existsSync(getBinaryPath()))('runs ripgrep against the requested workspace without a session CLI', async () => {
         const ripgrep = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
@@ -257,6 +320,56 @@ describe('workspace file RPC handlers', () => {
         })
         expect(ripgrep).toMatchObject({ success: true })
         expect(String(ripgrep.stdout).replaceAll('\\', '/')).toContain('src/index.ts')
+    })
+
+    it.skipIf(!existsSync(getBinaryPath()))('bounds both search routes at 200 matches and sees updated Git ignores after reconnect', async () => {
+        await execFileAsync('git', ['init', '-q'], { cwd: rootDir, windowsHide: true })
+        const folder = join(rootDir, 'src', '目录 空格')
+        await mkdir(folder)
+        await Promise.all(Array.from({ length: 205 }, (_, index) =>
+            writeFile(join(folder, `part-${String(index).padStart(3, '0')}.kt`), 'fixture')))
+        await writeFile(join(folder, 'ignored.kt'), 'ignored')
+        await writeFile(join(rootDir, '.gitignore'), 'ignored.kt\n')
+        registerRipgrepHandlers(rpc, rootDir)
+        const methods = [RPC_METHODS.Ripgrep, RPC_METHODS.WorkspaceRipgrep]
+        const search = async (method: string) => {
+            const result = await callWorkspaceHandler(rpc, method, {
+                cwd: rootDir, args: ['--files'], fileSearch: { query: 'src/目录 空格/*.kt', limit: 200 },
+            })
+            expect(result).toMatchObject({ success: true, exitCode: 0 })
+            return String(result.stdout).trim().replaceAll('\\', '/').split('\n')
+        }
+        for (const method of methods) {
+            const hits = await search(method)
+            expect(hits).toHaveLength(200)
+            expect(new Set(hits).size).toBe(200)
+            expect(hits.every(path => path.startsWith('src/目录 空格/part-'))).toBe(true)
+        }
+        rpc.onSocketDisconnect()
+        await writeFile(join(rootDir, '.gitignore'), 'ignored.kt\npart-1*.kt\n')
+        await writeFile(join(folder, 'new.kt'), 'new')
+        for (const method of methods) {
+            const hits = await search(method)
+            expect(hits).toHaveLength(106)
+            expect(hits).toContain('src/目录 空格/new.kt')
+            expect(hits.some(path => path.includes('part-1') || path.endsWith('ignored.kt'))).toBe(false)
+        }
+    }, 30_000)
+
+    it.skipIf(!existsSync(getBinaryPath()))('distinguishes a vanished directory from a successful empty search', async () => {
+        const result = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+            cwd: rootDir,
+            args: ['--files', '--', 'deleted'],
+            fileSearch: { query: '', limit: 10 },
+        })
+        expect(result).toMatchObject({ success: false, error: expect.stringContaining('File search failed') })
+
+        const noMatches = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+            cwd: rootDir,
+            args: ['--files', '--iglob', '*.nonexistent'],
+            fileSearch: { query: '*.nonexistent', limit: 10 },
+        })
+        expect(noMatches).toMatchObject({ success: true, stdout: '' })
     })
 
     it('keeps Git fallback operations inside a nested session workspace', async () => {
@@ -316,5 +429,5 @@ describe('workspace file RPC handlers', () => {
             expect(escapedDiff).toMatchObject({ success: true })
             expect(String(escapedDiff.stdout)).not.toContain('sibling changed')
         }
-    })
+    }, 30_000)
 })

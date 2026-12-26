@@ -19,6 +19,69 @@ function simulateHubRestart(store: Store): SyncEngine {
 }
 
 describe('permission mode persistence', () => {
+    for (const source of ['config', 'keepalive'] as const) {
+        it(`persists a switch back to default across an unrelated metadata update via ${source}`, async () => {
+            const store = new Store(':memory:')
+            const engine = createEngine(store)
+            const session = engine.getOrCreateSession(
+                'permission-mode-conflict-' + source,
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex', preferredPermissionMode: 'yolo' },
+                null,
+                'default'
+            )
+            const concurrent = store.sessions.updateSessionMetadata(
+                session.id, { ...session.metadata, codexSessionId: 'new-thread' },
+                session.metadataVersion, session.namespace
+            )
+            expect(concurrent.result).toBe('success')
+            if (source === 'config') {
+                await engine.applySessionConfig(session.id, { permissionMode: 'default' })
+            } else {
+                engine.handleSessionAlive({ sid: session.id, time: Date.now(), permissionMode: 'default' })
+            }
+
+            const persisted = simulateHubRestart(store).getSession(session.id)
+            expect(persisted?.permissionMode).toBe('default')
+            expect(persisted?.metadata?.preferredPermissionMode).toBe('default')
+            expect(persisted?.metadata?.codexSessionId).toBe('new-thread')
+            expect(engine.getSession(session.id)?.metadataVersion).toBe(persisted?.metadataVersion)
+        })
+    }
+
+    it('does not acknowledge or cache a new permission mode after a failed save', async () => {
+        const store = new Store(':memory:')
+        const engine = createEngine(store)
+        const session = engine.getOrCreateSession(
+            'permission-mode-save-error',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex', preferredPermissionMode: 'default' },
+            null,
+            'default'
+        )
+        store.sessions.updateSessionMetadata = () => ({ result: 'error' })
+        await expect(engine.applySessionConfig(session.id, { permissionMode: 'yolo' })).rejects.toThrow()
+        expect(engine.getSession(session.id)?.permissionMode).toBe('default')
+        expect(simulateHubRestart(store).getSession(session.id)?.permissionMode).toBe('default')
+    })
+
+    it('keeps a competing read-only choice instead of retrying an old request for yolo', async () => {
+        const store = new Store(':memory:')
+        const engine = createEngine(store)
+        const session = engine.getOrCreateSession(
+            'permission-mode-competition',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex', preferredPermissionMode: 'default' },
+            null,
+            'default'
+        )
+        const concurrent = store.sessions.updateSessionMetadata(
+            session.id, { ...session.metadata, preferredPermissionMode: 'read-only' },
+            session.metadataVersion, session.namespace
+        )
+        expect(concurrent.result).toBe('success')
+        await expect(engine.applySessionConfig(session.id, { permissionMode: 'yolo' })).rejects.toThrow()
+        expect(engine.getSession(session.id)?.permissionMode).toBe('read-only')
+        expect(simulateHubRestart(store).getSession(session.id)?.permissionMode).toBe('read-only')
+    })
+
     it('restores permission mode from keepalive after hub restart', () => {
         const store = new Store(':memory:')
         const engine = createEngine(store)
@@ -87,7 +150,31 @@ describe('permission mode persistence', () => {
         expect(reloadedSession?.permissionMode).toBe('yolo')
     })
 
-    it('passes persisted permission mode when resuming after hub restart', async () => {
+    it('keeps DSH model selection independent of unsupported approval modes while offline', async () => {
+        const store = new Store(':memory:')
+        const engine = createEngine(store)
+        const session = engine.getOrCreateSession(
+            'dsh-offline-approval',
+            { path: '/tmp/project', host: 'localhost', flavor: 'dsh', preferredPermissionMode: 'plan' },
+            null,
+            'default'
+        )
+        await expect(engine.applySessionConfig(session.id, { permissionMode: 'auto' })).rejects.toThrow()
+        await expect(engine.applySessionConfig(session.id, { executionMode: 'plan' })).rejects.toThrow()
+        await engine.applySessionConfig(session.id, { model: 'deepseek-test' })
+        const response = await engine.getSessionCapabilities(session.id)
+        expect(response.capabilities).toMatchObject({
+            permissionModes: [], executionModes: [], currentExecutionMode: null, currentModel: 'deepseek-test'
+        })
+        expect(simulateHubRestart(store).getSession(session.id)?.metadata?.preferredPermissionMode).toBe('plan')
+    })
+
+    it.each([
+        ['yolo', undefined],
+        ['read-only', 'yolo'],
+        ['default', 'yolo'],
+        ['read-only', 'default']
+    ] as const)('resumes persisted %s despite the phone reporting %s after hub restart', async (saved, reported) => {
         const store = new Store(':memory:')
         const engine = createEngine(store)
 
@@ -115,7 +202,7 @@ describe('permission mode persistence', () => {
         engine.handleSessionAlive({
             sid: session.id,
             time: Date.now(),
-            permissionMode: 'yolo'
+            permissionMode: saved
         })
         engine.handleSessionEnd({ sid: session.id, time: Date.now() })
 
@@ -151,10 +238,11 @@ describe('permission mode persistence', () => {
         }
         ;(restartedEngine as any).waitForSessionActive = async () => true
 
-        const result = await restartedEngine.resumeSession(session.id, 'default')
+        const result = await restartedEngine.resumeSession(session.id, 'default',
+            reported === undefined ? undefined : { permissionMode: reported })
 
         expect(result).toEqual({ type: 'success', sessionId: session.id })
-        expect(capturedSpawnPermissionMode).toBe('yolo')
+        expect(capturedSpawnPermissionMode).toBe(saved)
         expect(configRpcCalls).toBe(0)
     })
 

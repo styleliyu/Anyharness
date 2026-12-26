@@ -1,22 +1,5 @@
 package app.hapi.protocol.git
 
-/**
- * Parser for the raw `git status --porcelain=v2 --branch` stdout the hub
- * relays verbatim in `GET /api/sessions/:id/git-status`
- * (`GitCommandResponse.stdout`). Behavioral twin of
- * `parseStatusSummaryV2`/`buildGitStatusFiles` in `web/src/lib/gitParsers.ts`
- * — including its quirks, which the Kotlin port reproduces on purpose so both
- * clients render identical lists:
- *
- * - Rename/copy (`2`) records assign the first tab-separated path to [GitFileEntryV2.from]
- *   and the second to [GitFileEntryV2.path] (the web parser's reading of the
- *   `<path><sep><origPath>` payload).
- * - Unmerged (`u`) records surface in both staged and unstaged lists when both
- *   XY letters are set (e.g. `UU`).
- * - Untracked entries ending in `/` are kept in [GitStatusSummary.notAdded] but
- *   dropped from the merged [GitStatusFiles].
- */
-
 /** One `1 ` / `2 ` / `u ` record: XY letters + path(s). */
 data class GitFileEntryV2(
     val path: String,
@@ -62,7 +45,9 @@ data class GitFileStatus(
     val linesAdded: Int,
     val linesRemoved: Int,
     val oldPath: String? = null,
-)
+) {
+    val renameSource: String? get() = oldPath.takeIf { status == GitFileChange.RENAMED }
+}
 
 /** Merged status + numstat model the Changes tab renders (web `GitStatusFiles`). */
 data class GitStatusFiles(
@@ -97,7 +82,7 @@ object GitStatusParser {
         val ignored = mutableListOf<String>()
         var branch = GitBranchInfo()
 
-        for (line in statusOutput.trim().split("\n").filter { it.isNotEmpty() }) {
+        for (line in statusOutput.lineSequence()) {
             when {
                 line.startsWith("# branch.oid ") ->
                     BRANCH_OID.find(line)?.let { branch = branch.copy(oid = it.groupValues[1]) }
@@ -108,8 +93,8 @@ object GitStatusParser {
                 line.startsWith("# branch.ab ") ->
                     BRANCH_AB.find(line)?.let {
                         branch = branch.copy(
-                            ahead = it.groupValues[1].toInt(),
-                            behind = it.groupValues[2].toInt(),
+                            ahead = it.groupValues[1].toIntOrNull(),
+                            behind = it.groupValues[2].toIntOrNull(),
                         )
                     }
                 line.startsWith("1 ") ->
@@ -117,7 +102,7 @@ object GitStatusParser {
                         files += GitFileEntryV2(
                             index = match.groupValues[1],
                             workingDir = match.groupValues[2],
-                            path = match.groupValues[9],
+                            path = decodeGitPath(match.groupValues[9]),
                         )
                     }
                 line.startsWith("2 ") ->
@@ -125,8 +110,9 @@ object GitStatusParser {
                         files += GitFileEntryV2(
                             index = match.groupValues[1],
                             workingDir = match.groupValues[2],
-                            from = match.groupValues[11],
-                            path = match.groupValues[12],
+                            // Porcelain v2 lists the destination first. Numstat uses the opposite order.
+                            path = decodeGitPath(match.groupValues[11]),
+                            from = decodeGitPath(match.groupValues[12]),
                         )
                     }
                 line.startsWith("u ") ->
@@ -134,11 +120,11 @@ object GitStatusParser {
                         files += GitFileEntryV2(
                             index = match.groupValues[1],
                             workingDir = match.groupValues[2],
-                            path = match.groupValues[11],
+                            path = decodeGitPath(match.groupValues[11]),
                         )
                     }
-                line.startsWith("? ") -> UNTRACKED.find(line)?.let { notAdded += it.groupValues[1] }
-                line.startsWith("! ") -> IGNORED.find(line)?.let { ignored += it.groupValues[1] }
+                line.startsWith("? ") -> UNTRACKED.find(line)?.let { notAdded += decodeGitPath(it.groupValues[1]) }
+                line.startsWith("! ") -> IGNORED.find(line)?.let { ignored += decodeGitPath(it.groupValues[1]) }
             }
         }
 
@@ -188,7 +174,7 @@ object GitStatusParser {
                     isStaged = true,
                     linesAdded = stats.added,
                     linesRemoved = stats.removed,
-                    oldPath = file.from,
+                    oldPath = file.from.takeIf { file.index == "R" || file.index == "C" },
                 )
             }
 
@@ -202,7 +188,7 @@ object GitStatusParser {
                     isStaged = false,
                     linesAdded = stats.added,
                     linesRemoved = stats.removed,
-                    oldPath = file.from,
+                    oldPath = file.from.takeIf { file.workingDir == "R" || file.workingDir == "C" },
                 )
             }
         }
@@ -232,9 +218,9 @@ object GitStatusParser {
 
     private fun fileStatus(statusChar: String): GitFileChange = when (statusChar) {
         "M" -> GitFileChange.MODIFIED
-        "A" -> GitFileChange.ADDED
+        "A", "C" -> GitFileChange.ADDED
         "D" -> GitFileChange.DELETED
-        "R", "C" -> GitFileChange.RENAMED
+        "R" -> GitFileChange.RENAMED
         "?" -> GitFileChange.UNTRACKED
         "U" -> GitFileChange.CONFLICTED
         else -> GitFileChange.MODIFIED

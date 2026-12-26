@@ -1,9 +1,12 @@
 package app.hapi.protocol.catalog
 
 import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.SessionCapabilitiesResponse
 import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.stringOrNull
 import java.io.File
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -19,13 +22,15 @@ import kotlin.test.assertTrue
  */
 class CatalogTest {
 
-    private val modesFixture by lazy {
+    private fun readCatalog(name: String): JsonObject {
         val path = System.getProperty("hapi.fixtures.dir")
         assertNotNull(path, "hapi.fixtures.dir system property not set (see core/protocol/build.gradle.kts)")
-        val file = File(path, "catalogs/modes.json")
-        assertTrue(file.isFile, "modes catalog fixture does not exist: $file")
-        HapiJson.parseToJsonElement(file.readText()).jsonObject
+        val file = File(path, "catalogs/$name.json")
+        assertTrue(file.isFile, "catalog fixture does not exist: $file")
+        return HapiJson.parseToJsonElement(file.readText()).jsonObject
     }
+
+    private val modesFixture by lazy { readCatalog("modes") }
 
     @Test
     fun `permission mode ids follow PERMISSION_MODES declaration order`() {
@@ -62,6 +67,34 @@ class CatalogTest {
         assertTrue(PermissionModes.forFlavor(null).isEmpty())
         assertTrue(PermissionModes.forFlavor("mystery-agent").isEmpty())
         assertTrue(PermissionModes.forFlavor("claude").isEmpty())
+    }
+
+    @Test
+    fun `DSH history decodes auto and plan while the live catalog offers models and effort only`() {
+        val historical = modesFixture.getValue("permissionModesByFlavor").jsonObject.getValue("dsh").jsonArray
+        assertEquals(
+            listOf(PermissionMode.Default, PermissionMode.Auto, PermissionMode.Plan),
+            historical.map { PermissionMode.fromWireId(it.jsonObject.getValue("mode").stringOrNull) },
+        )
+
+        val wire = readCatalog("dsh-capabilities")
+        val fields = wire.getValue("capabilities").jsonObject
+        // Kotlin defaults can otherwise hide fields missing from the actual CLI response.
+        assertTrue(fields.getValue("permissionModes").jsonArray.isEmpty())
+        assertTrue(fields.getValue("executionModes").jsonArray.isEmpty())
+        assertEquals(JsonNull, fields.getValue("currentExecutionMode"))
+
+        val response = HapiJson.decodeFromJsonElement(SessionCapabilitiesResponse.serializer(), wire)
+        assertTrue(response.success)
+        val catalog = assertNotNull(response.capabilities)
+        assertEquals("dsh", catalog.flavor)
+        assertTrue(catalog.permissionModes.isEmpty())
+        assertTrue(catalog.executionModes.isEmpty())
+        assertNull(catalog.currentExecutionMode)
+        assertEquals(listOf("DeepSeek-V41-Flash", "DeepSeek-V4-Pro"), catalog.models.map { it.label })
+        assertEquals(catalog.models.single { it.isDefault }.id, catalog.currentModel)
+        assertEquals(listOf("2"), catalog.effortLevels)
+        assertEquals("2", catalog.currentEffort)
     }
 
     @Test

@@ -63,11 +63,9 @@ internal fun ChatComposerBar(
     val hasQueueDraft by viewModel.hasQueueDraft.collectAsState()
     val modelPillLabel = remember(configState) { buildModelPillLabel(configState) }
     val activePermissionMode = PermissionModeChipRule.currentMode(configState.permissionMode, configState.flavor)
-    val permissionSwitchWithheld = configState.flavor == "copilot" && configState.controlledByUser
-    val permissionPillLabel = remember(configState, activePermissionMode, permissionSwitchWithheld) {
-        if (configState.permissionModes.isEmpty() || permissionSwitchWithheld) null
-        else activePermissionMode?.approvalLabel ?: configState.permissionMode
-    }
+    val permissionPillLabel = if (configState.canChoosePermissionMode) {
+        activePermissionMode?.approvalLabel ?: configState.permissionMode
+    } else null
 
     app.hapi.companion.ui.theme.ReadingColumn {
         Column(
@@ -78,8 +76,7 @@ internal fun ChatComposerBar(
         ) {
             state.managedIdentity?.let { identity ->
                 Text(
-                    (if (identity.role == "worker") "工作成员 · " else "主 Agent · ") +
-                        identity.memberId.take(8) + " · 任务 " + identity.taskId.take(8) + " · 审批仅针对当前请求",
+                    (if (identity.role == "worker") "协作成员" else "主成员") + " · 审批仅针对当前请求",
                     Modifier.padding(vertical = 4.dp),
                     style = MaterialTheme.typography.labelSmall,
                 )
@@ -300,16 +297,21 @@ private fun AgyBridgeOfflineBar(
         ) {
             Text(
                 text = if (state.processRunning) {
-                    "Antigravity 桌面调试端口（${state.port}）未开启"
+                    "Antigravity 尚未开启桌面直连"
                 } else {
-                    "Antigravity 桌面直连通道（${state.port}）离线"
+                    "Antigravity 桌面直连已断开"
                 },
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = state.statusHint ?: state.message,
+                text = when {
+                    state.relaunching -> "正在电脑上重启 Antigravity，请稍候。"
+                    state.machineId.isNullOrBlank() -> "暂时无法定位这台电脑，请在电脑上重新连接。"
+                    state.statusHint != null -> "连接尚未恢复，请确认电脑上的 Antigravity 已启动。"
+                    else -> "请先在电脑上保存工作，再尝试重启直连。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
             )
@@ -326,7 +328,7 @@ private fun AgyBridgeOfflineBar(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "重挂中…",
+                        text = "重启中…",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
@@ -336,7 +338,7 @@ private fun AgyBridgeOfflineBar(
                     }
                     TextButton(onClick = onRequestRelaunch) {
                         Text(
-                            "在电脑上重挂调试端口（${state.port}）",
+                            "重启桌面直连",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.tertiary,
@@ -366,13 +368,14 @@ private fun BridgeMismatchBar(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = if (mismatch.isConversationMismatch) "已阻止发送 · 桌面激活窗口不匹配" else "已阻止操作 · 桌面界面不匹配 (${mismatch.code})",
+                text = if (mismatch.isConversationMismatch) "已阻止发送 · 电脑正在显示其他对话" else "已阻止操作 · 无法识别电脑窗口",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = mismatch.message,
+                text = if (mismatch.isConversationMismatch) "请在电脑上切回目标对话，再核对发送内容。"
+                    else "请检查电脑上的窗口是否正常，或切到后台继续对话。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
@@ -386,7 +389,7 @@ private fun BridgeMismatchBar(
                 }
                 TextButton(onClick = onFallbackCli) {
                     Text(
-                        "转后台 CLI 继续聊",
+                        "转到后台继续聊",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onErrorContainer,

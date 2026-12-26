@@ -1,5 +1,5 @@
 import chalk from 'chalk'
-import { existsSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { startRunner } from '@/runner/run'
@@ -12,6 +12,7 @@ import {
 import { getLatestRunnerLog } from '@/ui/logger'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { runDoctorCommand } from '@/ui/doctor'
+import { readRunnerStatus } from '@/ui/runnerStatusQuery'
 import { initializeToken } from '@/ui/tokenInit'
 import type { CommandDefinition } from './types'
 
@@ -58,8 +59,14 @@ function extractWorkspaceRootArgs(args: string[]): string[] | undefined {
             expanded = resolve(homedir(), expanded.slice(2))
         }
         const absolute = isAbsolute(expanded) ? expanded : resolve(expanded)
-        if (!existsSync(absolute) || !statSync(absolute).isDirectory()) {
-            console.error(`--workspace-root path does not exist or is not a directory: ${absolute}`)
+        let isDirectory = false
+        try {
+            isDirectory = statSync(absolute).isDirectory()
+        } catch {
+            // The system error can include the resolved private workspace path.
+        }
+        if (!isDirectory) {
+            console.error(`--workspace-root #${workspaceRoots.length + 1} must be an accessible directory. Check the path and permissions.`)
             process.exit(1)
         }
         workspaceRoots.push(absolute)
@@ -86,8 +93,24 @@ export const runnerCommand: CommandDefinition = {
     requiresRuntimeAssets: true,
     run: async ({ commandArgs }) => {
         const mutableArgs = [...commandArgs]
-        const workspaceRoots = extractWorkspaceRootArgs(mutableArgs)
+        const workspaceRoots = mutableArgs[0] === 'status' ? undefined : extractWorkspaceRootArgs(mutableArgs)
         const runnerSubcommand = mutableArgs[0]
+
+        if (runnerSubcommand === 'status' || mutableArgs.some(arg => /^--(?:json|details)(?:=|$)/.test(arg))) {
+            const options = new Set(mutableArgs.slice(1))
+            if (runnerSubcommand !== 'status' || workspaceRoots || options.size !== mutableArgs.length - 1 ||
+                [...options].some(option => option !== '--json' && option !== '--details')) {
+                console.error('Usage: hapi runner status [--json] [--details]')
+                process.exit(1)
+            }
+            const details = options.has('--details')
+            if (options.has('--json')) {
+                console.log(JSON.stringify(await readRunnerStatus(details)))
+            } else {
+                await runDoctorCommand('runner', details)
+            }
+            process.exit(0)
+        }
 
         if (runnerSubcommand === 'list') {
             try {
@@ -180,11 +203,6 @@ export const runnerCommand: CommandDefinition = {
             process.exit(0)
         }
 
-        if (runnerSubcommand === 'status') {
-            await runDoctorCommand('runner')
-            process.exit(0)
-        }
-
         if (runnerSubcommand === 'logs') {
             const latest = await getLatestRunnerLog()
             if (!latest) {
@@ -200,24 +218,25 @@ ${chalk.bold('hapi runner')} - Runner management
 
 ${chalk.bold('Usage:')}
   hapi runner start              Start the runner (replaces existing runner)
+  hapi runner start-sync         Run the runner in the foreground
   hapi runner stop               Stop the runner (sessions stay alive)
   hapi runner status             Show runner status
+  hapi runner status --details   Include version, port and process IDs
+  hapi runner status --json      Print one status object for scripts
+  hapi runner status --json --details
+                                 Include the verified runner PID, port and version when available
   hapi runner list               List active sessions
+  hapi runner logs               Show the latest runner log path
+  hapi runner stop-session <id>  Stop one session from the list
 
 ${chalk.bold('Options:')}
   --workspace-root <path>        Restrict the runner to this directory.
                                  Repeat to allow multiple directories/drives.
                                  Browse & spawn reject paths outside them.
                                  Supports \`~\` / \`~/foo\` expansion.
-                                 Omit to leave browsing off (legacy mode).
+                                 Without roots, standalone access defaults to unrestricted.
 
-  If you want to kill all hapi related processes run 
-  ${chalk.cyan('hapi doctor clean')}
-
-${chalk.bold('Note:')} The runner runs in the background and manages Claude sessions.
 Running ${chalk.cyan('hapi runner start')} stops any existing runner first so new flags and environment variables take effect.
-
-${chalk.bold('To clean up runaway processes:')} Use ${chalk.cyan('hapi doctor clean')}
 `)
     }
 }

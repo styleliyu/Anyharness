@@ -184,6 +184,10 @@ fun ChatComposer(
                     onSelect = onMentionSelected,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
+            } else if ('@' in field.text &&
+                Mentions.mentionQueryOf(field.text, field.selection.start, field.selection.end) != null
+            ) {
+                MentionScopeHint()
             }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -332,7 +336,12 @@ fun ChatComposer(
                                         }
                                         onInsertMention?.let { insertMention ->
                                             DropdownMenuItem(
-                                                text = { Text("引用项目文件 (@)", style = MaterialTheme.typography.bodyMedium) },
+                                                text = {
+                                                    Column {
+                                                        Text("引用项目文件 (@)", style = MaterialTheme.typography.bodyMedium)
+                                                        Text("引用其他窗口请在输入框键入 @", style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                },
                                                 leadingIcon = { Icon(MentionAtGlyph, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                                 onClick = {
                                                     plusMenuOpen = false
@@ -661,11 +670,16 @@ private fun SlashCommandDropdown(
 
 // -------------------------------------------------------- mention dropdown --
 
-/**
- * `@` mention rows above the input (B-M16a, web `Autocomplete.tsx` twin):
- * session chips (`@<title>` + `Session · <id8> [· active]`) ahead of file hits
- * (`@<fileName>` + path); tap swaps the active word for the insert text.
- */
+@Composable
+private fun MentionScopeHint() {
+    Text(
+        "手机筛选已加载的窗口。支持文件引用时，关键词也会发给当前窗口所在的电脑查找文件。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
 @Composable
 private fun MentionDropdown(
     suggestions: List<MentionSuggestion>,
@@ -682,6 +696,7 @@ private fun MentionDropdown(
             .semantics { contentDescription = mentionSuggestionsDescription },
     ) {
         LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
+            item { MentionScopeHint() }
             items(suggestions, key = { it.key }) { suggestion ->
                 Column(
                     modifier = Modifier
@@ -935,7 +950,7 @@ private fun MentionDropdownComposerPreview() {
                         title = "Refactor auth flow",
                         key = "session:3f9d2c1b8e7a4d60",
                         label = "@Refactor auth flow",
-                        description = "Session · 3f9d2c1b",
+                        description = "工作项目 · 已停止 · 10 分钟前",
                         insertText = "See session \"Refactor auth flow\" (/sessions/3f9d2c1b8e7a4d60) for context.",
                     ),
                     MentionSuggestion.FileMention(

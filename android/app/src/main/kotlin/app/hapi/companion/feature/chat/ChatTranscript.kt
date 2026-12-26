@@ -41,10 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.data.store.ChatHistoryPagingState
-import app.hapi.protocol.chat.AggregatedAssistantMeta
 import app.hapi.protocol.chat.VisibleChatBlock
-import app.hapi.protocol.chat.buildMessageMetadataLabels
-import app.hapi.protocol.chat.messageMetadataForBlock
 import app.hapi.protocol.wire.SessionReadState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -76,8 +73,6 @@ internal fun ChatTranscript(
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     readingState: TranscriptReadingState = rememberTranscriptReadingState(state.sessionId),
-    messageAggregates: Map<String, AggregatedAssistantMeta> = emptyMap(),
-    onShowMessageInfo: (VisibleChatBlock) -> Unit = {},
 ) {
     val rowState = rememberSaveableStateHolder()
     val stateKeys = remember(state.sessionId) { mutableSetOf<String>() }
@@ -285,21 +280,7 @@ internal fun ChatTranscript(
                     app.hapi.companion.ui.theme.ReadingColumn(modifier = rowModifier) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             ChatBlockCard(block = row.block, basePath = state.basePath, processSteps = state.processSteps[row.id])
-                            // Subtle formatted model caption directly under assistant reply (replaces redundant (i) popup, B21).
-                            val metadata = remember(row.block, messageAggregates) {
-                                messageMetadataForBlock(row.block, messageAggregates)
-                            }
-                            val modelCaption = remember(metadata, state.flavor) {
-                                ModelLabelFormatter.formatModelLabel(metadata?.model, state.flavor)
-                            }
-                            if (modelCaption != null) {
-                                Text(
-                                    text = modelCaption,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
-                                    modifier = Modifier.padding(top = 4.dp, start = 2.dp),
-                                )
-                            }
+                            MessageInfoEntry(state.sessionId, row.block, state.messageAggregates[row.id])
                         }
                     }
                 }

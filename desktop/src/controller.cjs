@@ -5,6 +5,7 @@ const { spawn } = require('node:child_process');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { readJson, loadConfig, validateConfig, writeJson, ensureToken, buildEnvironment } = require('./config.cjs');
 const { sleep, redactLogLine, spawnManagedProcess } = require('./runtime/process-runner.cjs');
+const { agentStartupSettings, applyAgentStartupEdit } = require('./services/agentStartup.cjs');
 const { LogRing } = require('./runtime/log-ring.cjs');
 const { PowerGuard } = require('./runtime/power-guard.cjs');
 const { HubClient } = require('./runtime/hub-client.cjs');
@@ -13,6 +14,7 @@ const { IngressManager } = require('./network/ingress-manager.cjs');
 const { HealthMonitor } = require('./health/health-monitor.cjs');
 const { discoverAgents, discoverAgentsAsync } = require('./services/discovery.cjs');
 const { WorkspaceService } = require('./services/workspace-service.cjs');
+const { loadActivityReview, cancelActivityReview } = require('./services/activity-review.cjs');
 const { normalizeWorkspacePath, workspaceKeyFor } = require('./services/projects.cjs');
 const {
     inspectAntigravityBridgeStatus,
@@ -72,6 +74,7 @@ class Controller {
         this.desktopControlServer = null;
         this.desktopControlUrl = '';
         this.spawnDetachedFn = defaultSpawnDetached;
+        this.discoverAgentsAsyncFn = discoverAgentsAsync;
         this.origin = '';
         this.publicUrl = '';
         this.token = ensureToken(home);
@@ -125,6 +128,8 @@ class Controller {
         this.workspaceService = new WorkspaceService({
             home: this.home,
             getConfig: () => this.config,
+            getSecrets: () => [this.token, this.jwt, this.managerToken, this.config?.cloudflaredToken],
+            getHubSource: () => [this.hostProcess, this.startedAt, this.origin, this.token, this.managerToken],
             isRunning: () => this.phase === 'running',
             hasAuth: () => Boolean(this.jwt),
             api: (route, body, method) => this.api(route, body, method),
@@ -187,6 +192,7 @@ class Controller {
     }
 
     triggerHostCrashRecovery(code) {
+        cancelActivityReview(this);
         const scheduled = this.hostSupervisor.scheduleAutoRestart(
             async attempt => {
                 if (this.phase === 'stopped' || this.phase === 'stopping' || this.busy) return;
@@ -271,8 +277,8 @@ class Controller {
         return proc;
     }
 
-    api(route, body, method) {
-        return this.hubClient.request(route, body, method);
+    api(route, body, method, options) {
+        return this.hubClient.request(route, body, method, options);
     }
 
     async waitFor(probe, timeout = 35_000) {
@@ -361,6 +367,7 @@ class Controller {
 
     async stopProcesses() {
         this.phase = 'stopping';
+        cancelActivityReview(this);
         this.publicUrl = '';
         this.powerGuard.releaseNow();
         this.health.reset();
@@ -542,7 +549,10 @@ class Controller {
                 targetExePath: this.backend,
                 stagedExePath,
                 expectedSha256: options.expectedSha256 || null,
-                stopHost: () => this.hostSupervisor.stop(),
+                stopHost: () => {
+                    cancelActivityReview(this);
+                    return this.hostSupervisor.stop();
+                },
                 startHost: () => this.hostSupervisor.start({
                     useRelay: this.ingress.shouldUseHubRelay(this.config),
                     workspaceRoots: this.workspaceService.runnerWorkspaceRoots(this.config)
@@ -577,7 +587,13 @@ class Controller {
 
     mergePreservedSecrets(input) {
         if (!input || typeof input !== 'object') return input;
+        if (Object.hasOwn(input, 'agentStartupEdit')) {
+            if (Object.keys(input).length !== 1) throw new Error('请单独保存工具设置');
+            return { ...this.config, agents: applyAgentStartupEdit(this.config.agents, input.agentStartupEdit) };
+        }
         const next = { ...input };
+        if (next.preserveAgentSettings === true && !Object.hasOwn(next, 'agents')) next.agents = this.config.agents;
+        delete next.preserveAgentSettings;
         if (
             (next.cloudflaredToken === '' || next.cloudflaredToken === undefined)
             && next.clearCloudflaredToken !== true
@@ -627,7 +643,7 @@ class Controller {
         if (!force && this._agentsPromise && this._agentsPromise.key === key) {
             return this._agentsPromise.promise;
         }
-        const promise = discoverAgentsAsync(this.config, { force })
+        const promise = this.discoverAgentsAsyncFn(this.config, { force })
             .then(data => {
                 this._agentsCache = { key, ts: Date.now(), data };
                 return data;
@@ -644,6 +660,7 @@ class Controller {
     syncLocalSessions() { return this.workspaceService.syncLocalSessions(); }
     listWorkspaces(opts = {}) { return this.workspaceService.listWorkspaces(opts); }
     activeSessions() { return this.workspaceService.activeSessions(); }
+    activityReview(range) { return loadActivityReview(this, range); }
     resolveAllowedDirectory(targetPath) { return this.workspaceService.resolveAllowedDirectory(targetPath); }
     previewProjects(paths) { return this.workspaceService.previewProjects(paths); }
     projects() { return this.workspaceService.fetchHubProjects(); }
@@ -889,9 +906,12 @@ class Controller {
                 linkState = this.config.relay || this.config.ingressMode === 'cloudflared' ? 'waiting' : 'not_configured';
             }
         }
-        const safeConfig = { ...this.config, cloudflaredToken: '' };
+        const { agents, ...safeConfig } = this.config;
+        safeConfig.cloudflaredToken = '';
+        safeConfig.preserveAgentSettings = true;
         return {
             config: safeConfig,
+            agentStartup: agentStartupSettings(agents),
             hasCloudflaredToken: Boolean(this.config.cloudflaredToken),
             phase: this.phase,
             error: this.error,

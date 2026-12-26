@@ -33,6 +33,7 @@ import { backoff } from '@/utils/time'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
+import { mapFileMetadata, withMetadataRequest, withMetadataSlot } from '../modules/common/fileMetadata'
 import { registerWorkspaceFileHandlers } from '../modules/common/workspaceFileHandlers'
 import { setAgyCatalogChangeListener } from '../modules/common/agyModels'
 import {
@@ -80,10 +81,6 @@ function workspaceRootsEqual(left?: string[], right?: string[]): boolean {
     }
 
     return normalizedLeft.every((value, index) => value === normalizedRight[index])
-}
-
-function formatWorkspaceRoots(paths?: string[]): string {
-    return paths?.length ? paths.join(', ') : '(none)'
 }
 
 export class ApiMachineClient {
@@ -179,54 +176,53 @@ export class ApiMachineClient {
 
             const includeHidden = params?.includeHidden === true
 
-            const targetPath = await this.pathPolicy.resolveForCheck(rawPath)
-            if (!this.pathPolicy.isWithinBrowseRoots(targetPath)) {
-                return { success: false, error: 'Path is outside workspace roots' }
-            }
-
             try {
-                const dirStat = await stat(targetPath)
-                if (!dirStat.isDirectory()) {
-                    return { success: false, error: 'Path is not a directory' }
-                }
-
-                const dirEntries = await readdir(targetPath, { withFileTypes: true })
-                const entries: MachineDirectoryEntry[] = []
-
-                await Promise.all(dirEntries.map(async (entry) => {
-                    if (!includeHidden && entry.name.startsWith('.')) return
-
-                    const fullPath = join(targetPath, entry.name)
-                    const resolvedEntryPath = entry.isSymbolicLink()
-                        ? await this.pathPolicy.resolveForCheck(fullPath)
-                        : fullPath
-                    if (!this.pathPolicy.isWithinBrowseRoots(resolvedEntryPath)) return
-                    const stats = await stat(resolvedEntryPath).catch(() => undefined)
-                    let type: 'file' | 'directory' | 'other' = 'other'
-                    let isGitRepo = false
-
-                    if (entry.isDirectory() || stats?.isDirectory()) {
-                        type = 'directory'
-                        try {
-                            const gitStat = await stat(join(resolvedEntryPath, '.git'))
-                            isGitRepo = gitStat.isDirectory() || gitStat.isFile()
-                        } catch {
-                            // not a git repo
-                        }
-                    } else if (entry.isFile() || stats?.isFile()) {
-                        type = 'file'
+                return await withMetadataRequest(this.rpcHandlerManager.fileSearchSignal, async ({ signal }) => {
+                    const targetPath = await withMetadataSlot(() => this.pathPolicy.resolveForCheck(rawPath), signal)
+                    if (!this.pathPolicy.isWithinBrowseRoots(targetPath)) {
+                        return { success: false, error: 'Path is outside workspace roots' }
                     }
+                    const dirStat = await withMetadataSlot(() => stat(targetPath), signal)
+                    if (!dirStat.isDirectory()) {
+                        return { success: false, error: 'Path is not a directory' }
+                    }
+                    const dirEntries = await withMetadataSlot(() => readdir(targetPath, { withFileTypes: true }), signal)
+                    const results = await mapFileMetadata(dirEntries, async (entry): Promise<MachineDirectoryEntry | undefined> => {
+                        if (!includeHidden && entry.name.startsWith('.')) return
 
-                    entries.push({ name: entry.name, type, size: stats?.size, modified: stats?.mtime.getTime(), isGitRepo })
-                }))
+                        const fullPath = join(targetPath, entry.name)
+                        const resolvedEntryPath = entry.isSymbolicLink()
+                            ? await this.pathPolicy.resolveForCheck(fullPath)
+                            : fullPath
+                        signal.throwIfAborted()
+                        if (!this.pathPolicy.isWithinBrowseRoots(resolvedEntryPath)) return
+                        const stats = await stat(resolvedEntryPath).catch(() => undefined)
+                        signal.throwIfAborted()
+                        let type: 'file' | 'directory' | 'other' = 'other'
+                        let isGitRepo = false
 
-                entries.sort((a, b) => {
-                    if (a.type === 'directory' && b.type !== 'directory') return -1
-                    if (a.type !== 'directory' && b.type === 'directory') return 1
-                    return a.name.localeCompare(b.name)
+                        if (entry.isDirectory() || stats?.isDirectory()) {
+                            type = 'directory'
+                            try {
+                                const gitStat = await stat(join(resolvedEntryPath, '.git'))
+                                isGitRepo = gitStat.isDirectory() || gitStat.isFile()
+                            } catch {
+                                // not a git repo
+                            }
+                        } else if (entry.isFile() || stats?.isFile()) {
+                            type = 'file'
+                        }
+                        return { name: entry.name, type, size: stats?.size, modified: stats?.mtime.getTime(), isGitRepo }
+                    }, signal)
+
+                    const entries = results.filter(entry => entry !== undefined)
+                    entries.sort((a, b) => {
+                        if (a.type === 'directory' && b.type !== 'directory') return -1
+                        if (a.type !== 'directory' && b.type === 'directory') return 1
+                        return a.name.localeCompare(b.name)
+                    })
+                    return { success: true, entries }
                 })
-
-                return { success: true, entries }
             } catch (error) {
                 return { success: false, error: error instanceof Error ? error.message : 'Failed to list directory' }
             }
@@ -457,11 +453,16 @@ export class ApiMachineClient {
      */
     async updateWorkspaceRoots(nextRoots?: string[]): Promise<void> {
         const normalized = nextRoots && nextRoots.length > 0 ? [...nextRoots] : undefined
+        const previous = this.pathPolicy.workspaceRoots
         this.workspaceRoots = normalized
         this.pathPolicy = new MachinePathPolicy({
             workspaceRoots: normalized,
         })
-        logger.debug(`[API MACHINE] Hot-reloaded workspace roots: ${formatWorkspaceRoots(normalized)}`)
+        const current = this.pathPolicy.workspaceRoots
+        if (previous.length !== current.length || previous.some(root => !current.includes(root))) {
+            this.rpcHandlerManager.cancelFileSearches()
+        }
+        logger.debug(`[API MACHINE] Hot-reloaded workspace roots: ${normalized?.length ?? 0}`)
         await this.updateMachineMetadata((metadata) => {
             if (!metadata) {
                 throw new Error('Cannot update workspaceRoots before machine metadata is initialized')
@@ -572,11 +573,7 @@ export class ApiMachineClient {
             const hubWorkspaceRoots = this.machine.metadata?.workspaceRoots
             const desiredWorkspaceRoots = this.workspaceRoots
             if (!workspaceRootsEqual(desiredWorkspaceRoots, hubWorkspaceRoots)) {
-                if (desiredWorkspaceRoots?.length) {
-                    console.log(`[HAPI] Syncing workspace roots to hub: ${formatWorkspaceRoots(desiredWorkspaceRoots)} (current hub value: ${formatWorkspaceRoots(hubWorkspaceRoots)})`)
-                } else {
-                    console.log(`[HAPI] Clearing workspace roots on hub (was: ${formatWorkspaceRoots(hubWorkspaceRoots)})`)
-                }
+                logger.debug(`[API MACHINE] Updating workspace roots on hub: ${desiredWorkspaceRoots?.length ?? 0}`)
                 this.updateMachineMetadata((current) => {
                     const base = current ?? this.machine.metadata
                     if (!base) {
@@ -588,12 +585,10 @@ export class ApiMachineClient {
                     const { workspaceRoots: _workspaceRoots, ...rest } = base
                     return rest as MachineMetadata
                 }).then(() => {
-                    console.log(`[HAPI] Workspace roots synced: ${formatWorkspaceRoots(this.machine.metadata?.workspaceRoots)}`)
-                }).catch((error) => {
-                    console.error('[HAPI] Failed to sync workspace roots:', error instanceof Error ? error.message : error)
+                    logger.debug('[API MACHINE] Workspace roots synced')
+                }).catch(() => {
+                    console.error('[HAPI] Failed to sync workspace roots. Check the hub connection and workspace settings.')
                 })
-            } else if (desiredWorkspaceRoots?.length) {
-                console.log(`[HAPI] Workspace roots already up to date on hub: ${formatWorkspaceRoots(desiredWorkspaceRoots)}`)
             }
 
             this.startKeepAlive()
@@ -698,6 +693,7 @@ export class ApiMachineClient {
 
     shutdown(): void {
         this.stopKeepAlive()
+        this.rpcHandlerManager.onSocketDisconnect()
         // The listener holds this client, and the socket is about to close.
         setAgyCatalogChangeListener(null)
         if (this.socket) {

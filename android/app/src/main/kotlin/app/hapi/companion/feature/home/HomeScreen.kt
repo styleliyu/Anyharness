@@ -95,15 +95,22 @@ fun HomeScreen(
     connectionChrome: ConnectionChrome? = null,
     hubGraph: HubGraph? = null,
 ) {
-    var searchExpanded by rememberSaveable(activeHubUrl) { mutableStateOf(false) }
-    var showSignOutConfirm by rememberSaveable(activeHubUrl) { mutableStateOf(false) }
-    var currentTab by rememberSaveable(activeHubUrl) { mutableStateOf(HomeTab.Workbench) }
-    var selectedDirectoryKey by rememberSaveable(activeHubUrl) { mutableStateOf<String?>(null) }
-    var homeSearchQuery by rememberSaveable(activeHubUrl) { mutableStateOf("") }
-    var watchSessionId by remember(activeHubUrl) { mutableStateOf<String?>(null) }
-    var newWindowRequest by remember(activeHubUrl) { mutableStateOf<DirectoryCandidate?>(null) }
-    var showQuickNewWindow by remember(activeHubUrl) { mutableStateOf(false) }
-    var deviceId by remember(activeHubUrl) { mutableStateOf<String?>(null) }
+    val namespace = hubGraph?.namespace?.collectAsState()?.value
+    val accountKey = remember(hubGraph, namespace) {
+        hubGraph?.let { app.hapi.companion.feature.newsession.launchAccount(it)?.key }
+    }
+    val identity = remember(activeHubUrl, hubGraph, namespace, accountKey) {
+        listOf(activeHubUrl, hubGraph?.pairingRevision, namespace, accountKey)
+    }
+    var searchExpanded by rememberSaveable(identity) { mutableStateOf(false) }
+    var showSignOutConfirm by rememberSaveable(identity) { mutableStateOf(false) }
+    var currentTab by rememberSaveable(identity) { mutableStateOf(HomeTab.Workbench) }
+    var selectedDirectoryKey by rememberSaveable(identity) { mutableStateOf<String?>(null) }
+    var homeSearchQuery by rememberSaveable(identity) { mutableStateOf("") }
+    var watchSessionId by remember(hubGraph, identity) { mutableStateOf<String?>(null) }
+    var newWindowRequest by remember(hubGraph, identity) { mutableStateOf<DirectoryCandidate?>(null) }
+    var showQuickNewWindow by remember(hubGraph, identity) { mutableStateOf(false) }
+    var deviceId by remember(hubGraph, identity) { mutableStateOf<String?>(null) }
 
     fun selectTab(tab: HomeTab) {
         currentTab = tab
@@ -120,7 +127,7 @@ fun HomeScreen(
         HomeEntryRefresh(hubGraph.sessionStore, hubGraph.machineStore)
     }
 
-    LaunchedEffect(hubGraph?.hubUrl) {
+    LaunchedEffect(hubGraph, identity) {
         deviceId = hubGraph?.session?.ensureFreshToken()?.let { JwtPeek.peek(it)?.deviceId }
     }
 
@@ -133,9 +140,7 @@ fun HomeScreen(
     }
     val primaryMachine = remember(machines) { machines.firstOrNull { it.active } ?: machines.firstOrNull() }
     val hostLabel = remember(primaryMachine, machines) {
-        primaryMachine?.metadata?.displayName?.takeIf { it.isNotBlank() }
-            ?: primaryMachine?.metadata?.host?.takeIf { it.isNotBlank() }
-            ?: "工作电脑"
+        primaryMachine?.let { machineLabel(it, machines) } ?: "工作电脑"
     }
     val globalSseState = hubGraph?.sseEngine?.connectionState(app.hapi.data.sse.SseSubscriptionKey.Global)?.collectAsState()?.value
     val sseConnected = globalSseState?.phase == app.hapi.data.sse.ConnectionState.Phase.Connected
@@ -319,7 +324,7 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "安全模式：检测到连续崩溃，已暂停保活与灵动岛",
+                            text = "应用多次意外退出，已进入安全模式并暂停后台运行和灵动岛。",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
@@ -394,7 +399,10 @@ fun HomeScreen(
                         )
                     },
                     activity = {
-                        SessionNavigator(hubGraph, if (currentTab == HomeTab.Activity) homeSearchQuery else "", null, onOpenSession)
+                        SessionNavigator(
+                            hubGraph, if (currentTab == HomeTab.Activity) homeSearchQuery else "", null, onOpenSession,
+                            visible = currentTab == HomeTab.Activity,
+                        )
                     },
                     settings = {
                         UnifiedSettingsTab(

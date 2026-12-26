@@ -1,5 +1,4 @@
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -30,6 +29,7 @@ function runCmd(
         env: options.env ?? process.env,
         encoding: 'utf8',
         timeout: options.timeoutMs,
+        maxBuffer: 12 * 1024 * 1024,
         windowsHide: true
     })
     const timedOut = Boolean(result.error && (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT')
@@ -61,14 +61,21 @@ function resolveTscPath(): string {
     throw new Error('Unable to resolve typescript/bin/tsc from workspace packages')
 }
 
-function runCheck(name: string, fn: () => string): CheckResult {
+function runCheck(name: string, fn: () => string): CheckResult
+function runCheck(name: string, fn: () => Promise<string>): Promise<CheckResult>
+function runCheck(name: string, fn: () => string | Promise<string>): CheckResult | Promise<CheckResult> {
     const start = Date.now()
+    const finish = (ok: boolean, detail: string) => {
+        const durationMs = Date.now() - start
+        console.log(`[${ok ? 'PASS' : 'FAIL'}] ${name} (${durationMs}ms) - ${detail}`)
+        return { name, ok, detail, durationMs }
+    }
+    const failed = (error: unknown) => finish(false, error instanceof Error ? error.message : String(error))
     try {
-        const detail = fn()
-        return { name, ok: true, detail, durationMs: Date.now() - start }
+        const result = fn()
+        return typeof result === 'string' ? finish(true, result) : result.then(detail => finish(true, detail), failed)
     } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error)
-        return { name, ok: false, detail, durationMs: Date.now() - start }
+        return failed(error)
     }
 }
 
@@ -217,14 +224,45 @@ function checkAgentsMdLinks(): string {
     return `${checked} local links verified`
 }
 
-function checkPackageTypecheck(tscPath: string, pkg: string): string {
-    const tsconfig = path.join(REPO_ROOT, pkg, 'tsconfig.json')
-    const res = runCmd(process.execPath, [tscPath, '--noEmit', '-p', tsconfig])
+export function typecheckTargets(full: boolean) {
+    const targets = ['shared', 'cli', 'hub'].map(name => ({ name, config: `${name}/tsconfig.json` }))
+    if (full) targets.push({ name: 'scripts', config: 'scripts/tsconfig.verify.json' })
+    return targets
+}
+
+function checkProjectTypes(tscPath: string, config: string): string {
+    const res = runCmd(process.execPath, [tscPath, '--noEmit', '-p', path.join(REPO_ROOT, config)])
     if (res.status !== 0) {
         const output = (res.stdout + '\n' + res.stderr).trim()
-        throw new Error(`${pkg} tsc failed (${res.status}):\n${output.slice(0, 2000)}`)
+        throw new Error(`${config} tsc failed (${res.status}):\n${output.slice(0, 2000)}`)
     }
-    return `${pkg}/tsconfig.json 0 errors`
+    return `${config} 0 errors`
+}
+
+// Keep counts from different runners separate. Only report complete, internally
+// consistent summaries, never per-file progress lines or arbitrary test output.
+export function testSummaries(output: string): string[] {
+    const lines = output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map(line => line.trim())
+    const summaries: string[] = []
+    for (let i = 0; i < lines.length; i++) {
+        const bun = /^Ran (\d+) tests? across \d+ files?\./.exec(lines[i])
+        const vitest = /^Tests\s+([\d\s|a-z]+)\s+\((\d+)\)$/.exec(lines[i])
+        if (!bun && !vitest) continue
+        const counts: Record<string, number> = {}
+        const fields = bun ? lines.slice(Math.max(0, i - 8), i) : vitest![1].split('|')
+        for (const field of fields) {
+            const match = /^(\d+) (pass(?:ed)?|skip(?:ped)?|fail(?:ed)?|todo)$/.exec(field.trim())
+            if (match) counts[match[2].replace(/ped$|ed$/, '')] = Number(match[1])
+        }
+        const total = Number(bun ? bun[1] : vitest![2])
+        if (!Number.isSafeInteger(total) || total <= 0 || counts.fail ||
+            Object.values(counts).reduce((a, b) => a + b, 0) !== total) continue
+        const summary = [`${bun ? 'Bun' : 'Vitest'} ${counts.pass ?? 0} passed`]
+        if (counts.skip) summary.push(`${counts.skip} skipped`)
+        if (counts.todo) summary.push(`${counts.todo} todo`)
+        summaries.push(summary.join(', '))
+    }
+    return summaries
 }
 
 function checkSubprocessCommand(label: string, cmd: string, cmdArgs: string[], cwd = REPO_ROOT): string {
@@ -233,36 +271,88 @@ function checkSubprocessCommand(label: string, cmd: string, cmdArgs: string[], c
         const output = (res.stdout + '\n' + res.stderr).trim()
         throw new Error(`${label} failed (${res.status}):\n${output.slice(-2000)}`)
     }
-    return `${label} passed`
+    const summaries = testSummaries(res.stdout + '\n' + res.stderr)
+    return summaries.length ? summaries.join(' + ') : `${label} passed`
 }
 
-function checkDesktopHiddenSmoke(): string {
-    const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'anyharness-verify-desktop-'))
-    try {
-        const res = runCmd('node', ['desktop/scripts/dev.cjs', '--hidden-test'], {
-            env: {
-                ...process.env,
-                ANYHARNESS_DESKTOP_HOME: tempHome
-            },
-            timeoutMs: 20_000
-        })
-        if (res.timedOut) {
-            throw new Error('Electron --hidden-test timed out after 20s')
-        }
-        if (res.status !== 0) {
-            const output = (res.stdout + '\n' + res.stderr).trim()
-            throw new Error(`Electron --hidden-test exited ${res.status}:\n${output.slice(-1500)}`)
-        }
-        return 'isolated Electron --hidden-test exited 0'
-    } finally {
-        fs.rmSync(tempHome, { recursive: true, force: true })
-        if (fs.existsSync(tempHome)) {
-            throw new Error(`Failed to clean temp ANYHARNESS_DESKTOP_HOME: ${tempHome}`)
-        }
+function desktopElectron(desktop: string): string {
+    const local = createRequire(path.join(desktop, 'package.json'))
+    const dir = path.dirname(local.resolve('electron/package.json'))
+    const dist = path.join(dir, 'dist')
+    // The package entry can use an external override or download a runtime.
+    // Verify the workspace installation directly instead.
+    const name = fs.readFileSync(path.join(dir, 'path.txt'), 'utf8').trim()
+    const executable = path.resolve(dist, name)
+    if (!executable.startsWith(dist + path.sep) || !fs.statSync(executable, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error('Missing workspace Electron binary')
     }
+    return executable
 }
 
-function main(): void {
+type SmokeOptions = {
+    executable?: string
+    launch?: typeof import('./verify-anyharness').launchElectron
+    env?: NodeJS.ProcessEnv
+    timeoutMs?: number
+}
+
+export function desktopSmokeTimeoutMs(platform: NodeJS.Platform): number {
+    // Under load on Windows, navigation and a clean Chromium shutdown can each take minutes.
+    return platform === 'win32' ? 300_000 : 60_000
+}
+
+export async function checkDesktopHiddenSmoke(options: SmokeOptions = {}): Promise<string> {
+    const desktop = path.join(REPO_ROOT, 'desktop')
+    const executable = options.executable ?? desktopElectron(desktop)
+    const { launchElectron, withVerificationRuntime } = await import('./verify-anyharness')
+    const launch = options.launch ?? launchElectron
+    const inherited = { ...(options.env ?? process.env) }
+    for (const key of Object.keys(inherited)) {
+        if (/^(?:ANYHARNESS_|ELECTRON_|NODE_OPTIONS$)/i.test(key)) delete inherited[key]
+    }
+    let failure: unknown
+    try {
+        await withVerificationRuntime(async runtime => {
+            const database = path.join(runtime.scratch, 'database')
+            let timer: ReturnType<typeof setTimeout> | undefined
+            try {
+                fs.mkdirSync(database)
+                runtime.env.DB_PATH = path.join(database, 'hapi.db')
+                const app = launch(executable, [desktop, '--hidden-test'], runtime)
+                const timeout = options.timeoutMs ?? desktopSmokeTimeoutMs(process.platform)
+                const status = await Promise.race([app.closed, new Promise<'timeout'>(done => {
+                    timer = setTimeout(() => done('timeout'), timeout)
+                })])
+                if (status === 'timeout') {
+                    const message = `Electron --hidden-test timed out after ${timeout}ms`
+                    try {
+                        await app.stop()
+                    } catch (error) {
+                        throw new Error(`${message}, process cleanup unconfirmed`, { cause: error })
+                    }
+                    throw new Error(message)
+                }
+                if (status !== 0) throw new Error(`Electron --hidden-test exited ${status}`)
+                if (!fs.existsSync(path.join(runtime.scratch, 'desktop/hub/settings.json'))) {
+                    throw new Error('Electron exited without initializing the isolated desktop')
+                }
+            } catch (error) {
+                failure = error
+                throw error
+            } finally {
+                clearTimeout(timer)
+            }
+        }, inherited)
+    } catch (error) {
+        if (failure && failure !== error) {
+            throw new AggregateError([failure, error], 'Desktop smoke and directory cleanup both failed')
+        }
+        throw error
+    }
+    return 'isolated Electron --hidden-test exited 0'
+}
+
+async function main(): Promise<void> {
     const results: CheckResult[] = []
 
     results.push(runCheck('no-git-remote', checkNoGitRemote))
@@ -281,18 +371,23 @@ function main(): void {
 
     if (tscPath) {
         const resolvedTsc = tscPath
-        for (const pkg of ['shared', 'cli', 'hub']) {
-            results.push(runCheck(`tsc:${pkg}`, () => checkPackageTypecheck(resolvedTsc, pkg)))
+        for (const { name, config } of typecheckTargets(isFull)) {
+            results.push(runCheck(`tsc:${name}`, () => checkProjectTypes(resolvedTsc, config)))
         }
     }
 
     if (isFull) {
         results.push(runCheck('test:deliver-local', () => checkSubprocessCommand('test:deliver-local', 'bun', ['test', './scripts/deliver-local.test.ts'])))
+        results.push(runCheck('test:verification', () => checkSubprocessCommand('test:verification', 'bun', [
+            'test', './scripts/verify-anyharness.test.ts', './scripts/verify-emulator.test.ts',
+            './scripts/verify-android-backup.test.ts', './scripts/android-test-results.test.ts',
+            './scripts/verify-delivery.test.ts', './scripts/verify-repo.test.ts'
+        ])))
         results.push(runCheck('test:shared', () => checkSubprocessCommand('test:shared', 'bun', ['run', 'test:shared'])))
         results.push(runCheck('test:hub', () => checkSubprocessCommand('test:hub', 'bun', ['run', 'test:hub'])))
         results.push(runCheck('desktop:test', () => checkSubprocessCommand('desktop:test', 'bun', ['run', 'desktop:test'])))
         results.push(runCheck('cli:test:win', () => checkSubprocessCommand('cli:test:win', 'bun', ['run', '--cwd', 'cli', 'test:win'])))
-        results.push(runCheck('desktop:hidden-smoke', checkDesktopHiddenSmoke))
+        results.push(await runCheck('desktop:hidden-smoke', checkDesktopHiddenSmoke))
     }
 
     if (runAndroid) {
@@ -313,15 +408,10 @@ function main(): void {
         )
     }
 
-    let failed = 0
-    for (const r of results) {
-        const badge = r.ok ? 'PASS' : 'FAIL'
-        console.log(`[${badge}] ${r.name} (${r.durationMs}ms) - ${r.detail}`)
-        if (!r.ok) failed += 1
-    }
+    const failed = results.filter(result => !result.ok).length
 
     console.log(`\nSummary: ${results.length - failed}/${results.length} checks passed (mode=${isFull ? 'full' : 'fast'}${runAndroid ? '+android' : ''})`)
-    process.exit(failed === 0 ? 0 : 1)
+    process.exitCode = failed === 0 ? 0 : 1
 }
 
-main()
+if (import.meta.main) await main()

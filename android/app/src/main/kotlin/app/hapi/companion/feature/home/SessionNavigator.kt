@@ -42,10 +42,11 @@ internal enum class NavigatorMode(val title: String, val shortTitle: String = ti
     WINDOWS("窗口"),
     ACTIVITY("最近动态", "最近"),
     UNREAD("未读"),
-    HISTORY("本机记录", "记录");
+    HISTORY("本机记录", "本机"),
+    COMPUTER("电脑记录", "电脑");
 
     companion object {
-        val activityTabs = listOf(ACTIVITY, UNREAD, HISTORY)
+        val activityTabs = listOf(ACTIVITY, UNREAD, HISTORY, COMPUTER)
         val windowTabs = listOf(WINDOWS, ACTIVITY, UNREAD)
     }
 }
@@ -68,6 +69,7 @@ internal fun navigatorRows(
     mode: NavigatorMode,
     query: String = "",
     directory: SessionSummary? = null,
+    configurationMatches: Set<String> = emptySet(),
 ): List<SessionSummary> {
     val target = directory?.directoryIdentity()
     if (directory != null && target == null) return emptyList()
@@ -75,8 +77,8 @@ internal fun navigatorRows(
     val rows = sessions.filter { row ->
         isSubstantiveSession(row) && (target == null || row.directoryIdentity() == target) &&
             (mode != NavigatorMode.UNREAD || LastSeenStore.isUnread(row, seen)) &&
-            (search.isBlank() || sessionShortTitle(row).contains(search, true) ||
-                row.metadata?.path?.contains(search, true) == true || agentDisplayName(row.metadata?.flavor).contains(search, true))
+            (search.isBlank() || row.id in configurationMatches || matchesSessionTitle(row, search) ||
+                row.metadata?.path?.contains(search, true) == true || matchesAgentName(row.metadata?.flavor, search))
     }
     if (mode != NavigatorMode.WINDOWS) return rows.sortedByDescending { it.updatedAt }
     return rows.sortedWith(
@@ -100,7 +102,9 @@ internal fun WindowSwitcher(
     onResults: () -> Unit,
     onNew: (SessionSummary) -> Unit,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
+    val namespace by hub.namespace.collectAsState()
+    var query by remember(hub, namespace, currentId) { mutableStateOf("") }
+    var showConfigurations by remember(hub, namespace, currentId) { mutableStateOf(false) }
     val sessions by hub.sessionStore.sessions.collectAsState()
     val current = sessions.firstOrNull { it.id == currentId }
     HapiModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -110,7 +114,15 @@ internal fun WindowSwitcher(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("切换窗口", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 350
+                Text(
+                    "切换窗口", Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+                    style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                )
+                FilterChip(
+                    selected = showConfigurations, onClick = { showConfigurations = !showConfigurations },
+                    label = { Text("会话设置") }, colors = hapiFilterChipColors(),
+                )
                 TextButton(onClick = onDismiss) { Text("关闭") }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
@@ -123,11 +135,11 @@ internal fun WindowSwitcher(
             }
             OutlinedTextField(
                 value = query, onValueChange = { query = it }, singleLine = true,
-                placeholder = { Text("搜索标题、目录或 Agent") },
+                placeholder = { Text("搜索标题、目录、Agent 或会话设置") },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             )
-            SessionNavigator(hub, query, currentId, onSelect)
+            SessionNavigator(hub, query, currentId, onSelect, showConfigurations = showConfigurations)
         }
     }
 }
@@ -138,22 +150,24 @@ internal fun SessionNavigator(
     query: String,
     currentId: String?,
     onSelect: (String) -> Unit,
+    visible: Boolean = true,
+    showConfigurations: Boolean = false,
 ) {
     val tabs = if (currentId == null) NavigatorMode.activityTabs else NavigatorMode.windowTabs
     var selection by rememberSaveable(hub.hubUrl, currentId) { mutableStateOf(tabs.first()) }
     val mode = selection.takeIf { it in tabs } ?: tabs.first()
     Column(Modifier.fillMaxSize()) {
         if (currentId == null) ActivityTabs(mode) { selection = it }
-        if (mode == NavigatorMode.HISTORY) {
-            ActivityHistoryPane(hub, query, onSelect)
-        } else {
-            NavigatorWindowList(hub, query, currentId, onSelect, mode) { selection = it }
+        when (mode) {
+            NavigatorMode.HISTORY -> ActivityHistoryPane(hub, query, onSelect)
+            NavigatorMode.COMPUTER -> ComputerActivityPane(hub, query, visible, onSelect)
+            else -> NavigatorWindowList(hub, query, currentId, onSelect, mode, showConfigurations) { selection = it }
         }
     }
 }
 
 @Composable
-private fun ActivityTabs(mode: NavigatorMode, onSelect: (NavigatorMode) -> Unit) {
+internal fun ActivityTabs(mode: NavigatorMode, onSelect: (NavigatorMode) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val compact = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.2f
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup()) {
@@ -186,6 +200,7 @@ private fun NavigatorWindowList(
     currentId: String?,
     onSelect: (String) -> Unit,
     mode: NavigatorMode,
+    showConfigurations: Boolean,
     onModeChange: (NavigatorMode) -> Unit,
 ) {
     val sessions by hub.sessionStore.sessions.collectAsState()
@@ -195,8 +210,19 @@ private fun NavigatorWindowList(
     val current = sessions.firstOrNull { it.id == currentId }
     var sameDirectory by rememberSaveable(hub.hubUrl, currentId) { mutableStateOf(false) }
     val limit = sameDirectory && current?.directoryIdentity() != null
-    val rows = remember(sessions, seen, query, mode, limit, current) {
-        navigatorRows(sessions, seen, mode, query, current.takeIf { limit })
+    val inspect = currentId != null && (showConfigurations || query.isNotBlank())
+    val configurations = if (inspect) {
+        val index = remember(hub, currentId) { SessionConfigurationIndex() }
+        remember(index, sessions) { index.update(sessions.filter(::isSubstantiveSession)) }
+    } else emptyMap()
+    val configurationMatches = remember(configurations, query) {
+        if (configurations.isEmpty() || query.isBlank()) emptySet() else {
+            val search = SessionConfigurationSearch(query)
+            configurations.filterValues(search::matches).keys
+        }
+    }
+    val rows = remember(sessions, seen, query, mode, limit, current, configurationMatches) {
+        navigatorRows(sessions, seen, mode, query, current.takeIf { limit }, configurationMatches)
     }
     val unread = remember(rows, seen) { rows.filter { LastSeenStore.isUnread(it, seen) } }
     val scope = rememberCoroutineScope()
@@ -303,6 +329,15 @@ private fun NavigatorWindowList(
                                     },
                                 )
                                 SessionActivity(row)
+                                if (showConfigurations || row.id in configurationMatches) {
+                                    configurations[row.id]?.let { configuration ->
+                                        Text(
+                                            "会话设置 · ${configuration.description}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             }
                             if (mode != NavigatorMode.WINDOWS && (isUnread || !active)) {
                                 val ready = isUnread || (connection.phase == ConnectionState.Phase.Connected && row.id !in seen.pending)

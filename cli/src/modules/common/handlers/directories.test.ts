@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdir, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -18,13 +18,6 @@ describe('directory RPC handlers', () => {
     let rpc: RpcHandlerManager
 
     beforeEach(async () => {
-        if (rootDir) {
-            await rm(rootDir, { recursive: true, force: true })
-        }
-        if (outsideDir) {
-            await rm(outsideDir, { recursive: true, force: true })
-        }
-
         rootDir = await createTempDir('hapi-dir-handler')
         await mkdir(join(rootDir, 'src'), { recursive: true })
         await writeFile(join(rootDir, 'src', 'index.ts'), 'console.log("ok")')
@@ -32,6 +25,14 @@ describe('directory RPC handlers', () => {
 
         rpc = new RpcHandlerManager({ scopePrefix: 'session-test' })
         registerDirectoryHandlers(rpc, rootDir)
+    })
+
+    afterEach(async () => {
+        await rm(rootDir, { recursive: true, force: true })
+        if (outsideDir) {
+            await rm(outsideDir, { recursive: true, force: true })
+            outsideDir = undefined
+        }
     })
 
     it('lists root directory via empty path', async () => {
@@ -68,6 +69,19 @@ describe('directory RPC handlers', () => {
         expect(link?.size).toBeUndefined()
     })
 
+    it('keeps directory-first order and metadata across multiple batches', async () => {
+        const names = Array.from({ length: 40 }, (_, i) => `文档-${i}.txt`)
+        await Promise.all(names.map(name => writeFile(join(rootDir, name), 'demo')))
+        const result = JSON.parse(await rpc.handleRequest({
+            method: 'session-test:listDirectory',
+            params: JSON.stringify({ path: '' }),
+        })) as { entries: Array<{ name: string; type: string; size?: number }> }
+        const sorted = ['README.md', ...names].sort((a, b) => a.localeCompare(b))
+        expect(result.entries.map(row => row.name)).toEqual(['src', ...sorted])
+        expect(result.entries[0].type).toBe('directory')
+        expect(result.entries.filter(row => row.size === 4 && row.type === 'file')).toHaveLength(40)
+    })
+
     it('returns metadata for a batch of searched files', async () => {
         const response = await rpc.handleRequest({
             method: 'session-test:statFiles',
@@ -85,6 +99,14 @@ describe('directory RPC handlers', () => {
         expect(parsed.entries?.[1]).toMatchObject({ path: 'src/index.ts', type: 'file' })
         expect(parsed.entries?.[2]).toMatchObject({ path: 'src', type: 'directory' })
         expect(parsed.entries?.[3]).toEqual({ path: 'missing.txt' })
+    })
+
+    it('rejects malformed paths before checking any files', async () => {
+        const response = await rpc.handleRequest({
+            method: 'session-test:statFiles',
+            params: JSON.stringify({ paths: ['README.md', null] }),
+        })
+        expect(JSON.parse(response)).toEqual({ success: false, error: 'Invalid file paths' })
     })
 
     it('rejects stat paths outside the session working directory', async () => {

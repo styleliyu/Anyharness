@@ -2,13 +2,13 @@ import { compareSessionSummaries } from '@hapi/protocol'
 import { QueueControlRequestSchema } from '@hapi/protocol'
 import { QueueControlError } from '../../sync/queueControlService'
 import {
+    CleanupSessionRequestSchema,
     SessionReadStateRequestSchema,
     DeleteUploadRequestSchema,
     ForkConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
-    getPermissionModesForFlavor,
+    getConfigurablePermissionModesForFlavor,
     isLiveLifecycleState,
-    isPermissionModeAllowedForFlavor,
     RenameSessionRequestSchema,
     SetSessionPinnedRequestSchema,
     ResumeSessionRequestSchema,
@@ -595,7 +595,7 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const { permissionMode } = parsed.data
         if (permissionMode !== undefined) {
             const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
-            if (!isPermissionModeAllowedForFlavor(permissionMode, flavor)) {
+            if (!getConfigurablePermissionModesForFlavor(flavor).includes(permissionMode)) {
                 return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
             }
         }
@@ -1029,12 +1029,12 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const flavor = sessionResult.session.metadata?.flavor ?? 'codex'
         const mode = parsed.data.mode
 
-        const allowedModes = getPermissionModesForFlavor(flavor)
+        const allowedModes = getConfigurablePermissionModesForFlavor(flavor)
         if (allowedModes.length === 0) {
             return c.json({ error: 'Permission mode not supported for session flavor' }, 400)
         }
 
-        if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
+        if (!allowedModes.includes(mode)) {
             return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
 
@@ -1263,6 +1263,22 @@ export function createSessionsRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
 
         engine.setSessionPinMode(sessionResult.sessionId, parsed.data.mode)
+        return c.json({ ok: true })
+    })
+
+    app.post('/sessions/:id/cleanup', bodyLimit({ maxSize: 2048 }), async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+
+        const parsed = CleanupSessionRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success || c.req.query('force') !== undefined) return c.json({ error: 'invalid_cleanup_request' }, 400)
+
+        const access = requireSessionFromParam(c, engine)
+        if (access instanceof Response) return access
+        // A merge alias can resolve to another session. Only the row in the confirmation list is eligible.
+        if (access.sessionId !== c.req.param('id') || !engine.cleanupSession(access.sessionId, c.get('namespace'), parsed.data)) {
+            return c.json({ error: 'session_changed' }, 409)
+        }
         return c.json({ ok: true })
     })
 

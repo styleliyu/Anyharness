@@ -26,6 +26,11 @@ function directHttpFetch(url, options = {}) {
     return new Promise((resolve, reject) => {
         const parsed = new URL(url);
         const signal = options.signal;
+        const limit = options.maxResponseBytes;
+        if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {
+            throw new RangeError('Invalid response size limit');
+        }
+        let settled = false;
         if (signal?.aborted) {
             const abortErr = new Error('The operation was aborted.');
             abortErr.name = 'AbortError';
@@ -51,10 +56,50 @@ function directHttpFetch(url, options = {}) {
             agent: sharedDirectAgent
         }, res => {
             const chunks = [];
-            res.on('data', chunk => chunks.push(chunk));
+            const declared = Number(res.headers['content-length']);
+            let bytes = 0;
+            let buffer;
+            const tooLarge = () => {
+                buffer = undefined;
+                interrupt(Object.assign(new Error('Response too large'), { code: 'ERR_RESPONSE_TOO_LARGE' }));
+            };
+            res.on('error', fail);
+            if (limit !== undefined) {
+                res.once('close', () => {
+                    if (!settled) fail(new Error('Incomplete HTTP response'));
+                });
+                if (declared > limit) {
+                    tooLarge();
+                    return;
+                }
+            }
+            res.on('data', chunk => {
+                if (settled) return;
+                if (limit === undefined) {
+                    chunks.push(chunk);
+                    return;
+                }
+                const size = bytes + chunk.byteLength;
+                if (size > limit) return tooLarge();
+                // Pack fragments so a stream of tiny chunks cannot retain a
+                // separate Buffer object per byte up to the review limit.
+                if (!buffer || buffer.length < size) {
+                    const capacity = Math.max(size, buffer ? buffer.length * 2 : declared || 64 * 1024);
+                    const next = Buffer.allocUnsafe(Math.min(limit, capacity));
+                    buffer?.copy(next, 0, 0, bytes);
+                    buffer = next;
+                }
+                chunk.copy(buffer, bytes);
+                bytes = size;
+            });
             res.on('end', () => {
+                if (settled) return;
+                if (limit !== undefined && (res.complete === false || (Number.isFinite(declared) && bytes !== declared))) {
+                    fail(new Error('Incomplete HTTP response'));
+                    return;
+                }
                 cleanup();
-                const raw = Buffer.concat(chunks).toString('utf8');
+                const raw = buffer ? buffer.toString('utf8', 0, bytes) : Buffer.concat(chunks).toString('utf8');
                 const status = res.statusCode || 0;
                 resolve({
                     ok: status >= 200 && status < 300,
@@ -70,27 +115,26 @@ function directHttpFetch(url, options = {}) {
                     json: async () => JSON.parse(raw)
                 });
             });
-            res.on('error', err => {
-                cleanup();
-                reject(err);
-            });
         });
 
-        const onAbort = () => {
-            const reason = signal?.reason;
-            const err = reason instanceof Error ? reason : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
-            req.destroy(err);
-            cleanup();
-            reject(err);
-        };
         const cleanup = () => {
+            settled = true;
             if (signal) signal.removeEventListener('abort', onAbort);
         };
-        if (signal) signal.addEventListener('abort', onAbort, { once: true });
-        req.on('error', err => {
+        const fail = err => {
             cleanup();
             reject(err);
-        });
+        };
+        const interrupt = err => {
+            fail(err);
+            req.destroy(err);
+        };
+        const onAbort = () => {
+            const reason = signal?.reason;
+            interrupt(reason instanceof Error ? reason : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+        };
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        req.on('error', fail);
         if (bodyBuf) req.write(bodyBuf);
         req.end();
     });

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -22,25 +21,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
 import app.hapi.companion.R
 
 @Composable
 internal fun TaskWatchDialog(hubUrl: String, sessionId: String, taskId: String? = null, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val target by TaskWatchRuntime.target.collectAsState()
-    val watching = target?.let { it.hubUrl == hubUrl && (if (taskId != null) it.taskId == taskId else it.sessionId == sessionId) } == true
-    var overlay by remember { mutableStateOf(if (watching) target?.overlay == true else Settings.canDrawOverlays(context)) }
-    var error by remember { mutableStateOf<Int?>(null) }
+    val watching = target?.let {
+        it.hubUrl == hubUrl && (it.sessionId == sessionId || (taskId != null && it.taskId == taskId))
+    } == true
+    var overlay by remember(hubUrl, sessionId, taskId) { mutableStateOf(if (watching) target?.overlay == true else Settings.canDrawOverlays(context)) }
+    var error by remember(hubUrl, sessionId, taskId) { mutableStateOf(TaskWatchService.startProblem(context)) }
     fun start() {
         try {
             TaskWatchService.start(context, hubUrl, sessionId, overlay, taskId)
-            if (overlay) {
-                Toast.makeText(context, "灵动岛已开启，切到后台自动浮现", Toast.LENGTH_SHORT).show()
-            }
             onDismiss()
-        } catch (_: IllegalStateException) { error = R.string.watch_start_failed }
-        catch (_: SecurityException) { error = R.string.watch_start_failed }
+        } catch (_: IllegalStateException) {
+            error = TaskWatchService.startProblem(context) ?: R.string.notif_tracking_failed
+        }
     }
     val overlayRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         // Permission return only updates the choice; starting still needs the explicit button.
@@ -58,7 +56,7 @@ internal fun TaskWatchDialog(hubUrl: String, sessionId: String, taskId: String? 
         text = {
             Column {
                 Text(stringResource(R.string.watch_explanation))
-                if (taskId != null) Text("结束应用进程后，提醒取决于电脑和手机的推送配置。")
+                if (taskId != null) Text("系统停止后台运行后，提醒可能中断。")
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = overlay, onCheckedChange = { enabled ->
                         error = null
@@ -82,9 +80,11 @@ internal fun TaskWatchDialog(hubUrl: String, sessionId: String, taskId: String? 
                 if (overlay && !Settings.canDrawOverlays(context)) {
                     overlay = false
                     error = R.string.watch_overlay_unavailable
-                } else if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-                    if (Build.VERSION.SDK_INT >= 33) notificationRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    else error = R.string.watch_notification_required
+                } else if (TaskWatchService.startProblem(context) == R.string.watch_notification_required) {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        runCatching { notificationRequest.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                            .onFailure { error = R.string.watch_notification_required }
+                    } else error = R.string.watch_notification_required
                 } else start()
             }) { Text(stringResource(if (watching) R.string.watch_update else R.string.watch_start)) }
         },

@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { type SessionReadStateRequest, isSteeringSupportedForSession, type LocalAgentSessionFlavor, type Metadata, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { type SessionReadStateRequest, isSteeringSupportedForSession, type LocalAgentSessionFlavor, type Metadata, type ResumableSession, type SessionAlivePayload, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -15,7 +15,7 @@ import {
 } from '@hapi/protocol/runnerCapabilities'
 import type { MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse } from '@hapi/protocol/apiTypes'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
-import type { ImplementCodexPlanResult } from '@hapi/protocol/apiTypes'
+import type { CleanupSessionRequest, GitDiffFileRequest, ImplementCodexPlanResult } from '@hapi/protocol/apiTypes'
 import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, DecryptedMessage, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
 import { hasConversationMessageContent } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
@@ -654,18 +654,7 @@ export class SyncEngine {
         }
     }
 
-    handleSessionAlive(payload: {
-        sid: string
-        time: number
-        thinking?: boolean
-        mode?: 'local' | 'remote'
-        permissionMode?: PermissionMode
-        model?: string | null
-        modelReasoningEffort?: string | null
-        effort?: string | null
-        serviceTier?: string | null
-        collaborationMode?: CodexCollaborationMode
-    }): void {
+    handleSessionAlive(payload: SessionAlivePayload): void {
         const wasThinking = this.sessionCache.getSession(payload.sid)?.thinking === true
         if (!wasThinking && payload.thinking === true) {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
@@ -1174,12 +1163,25 @@ export class SyncEngine {
         await this.sessionCache.updateSessionSummary(sessionId, text, titleLocked)
     }
 
+    cleanupSession(sessionId: string, namespace: string, expected: CleanupSessionRequest): boolean {
+        if (this.sessionCache.getSession(sessionId)?.metadata?.codexResumePending ||
+            this.conversationHistoryService.isActionInFlight(sessionId) ||
+            this.conversationHistoryService.archivedForkPending(sessionId)) return false
+        if (!this.sessionCache.cleanupSession(sessionId, namespace, expected)) return false
+        this.releaseDeletedSession(sessionId)
+        return true
+    }
+
     async deleteSession(sessionId: string): Promise<void> {
         if (this.sessionCache.getSession(sessionId)?.metadata?.codexResumePending) throw new Error('Codex resume startup is unconfirmed; archive to confirm termination before deleting')
         if (this.conversationHistoryService.isActionInFlight(sessionId) || this.conversationHistoryService.archivedForkPending(sessionId)) {
             throw new Error('Archived fork is pending; reconcile it before deleting the source')
         }
         await this.sessionCache.deleteSession(sessionId)
+        this.releaseDeletedSession(sessionId)
+    }
+
+    private releaseDeletedSession(sessionId: string): void {
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
@@ -1199,6 +1201,10 @@ export class SyncEngine {
         }
     ): Promise<void> {
         const session = this.sessionCache.getSession(sessionId)
+        if (session?.metadata?.flavor === 'dsh' &&
+            (config.permissionMode !== undefined || config.executionMode !== undefined || config.collaborationMode !== undefined)) {
+            throw new Error('DeepSeek Harness uses individual approvals and does not support mode changes')
+        }
         // Validate explicit string models against the machine catalog for BOTH active and inactive
         // sessions so bogus IDs (e.g. fake-model-999) always return 400 invalid_model (#38).
         if (typeof config.model === 'string' && config.model.trim()) {
@@ -1551,7 +1557,7 @@ export class SyncEngine {
         }
     }
 
-    async getGitDiffFile(sessionId: string, options: { cwd?: string; filePath: string; staged?: boolean }): Promise<RpcCommandResponse> {
+    async getGitDiffFile(sessionId: string, options: GitDiffFileRequest): Promise<RpcCommandResponse> {
         try {
             return await this.rpcGateway.getGitDiffFile(sessionId, options)
         } catch (error) {
@@ -1680,7 +1686,7 @@ export class SyncEngine {
                     ...res.capabilities,
                     currentModel: res.capabilities.currentModel ?? session.model ?? null,
                     currentEffort: res.capabilities.currentEffort ?? (flavor === 'codex' ? session.modelReasoningEffort : session.effort) ?? null,
-                    currentExecutionMode: res.capabilities.currentExecutionMode
+                    currentExecutionMode: flavor === 'dsh' ? null : res.capabilities.currentExecutionMode
                         ?? (flavor === 'agy' ? session.metadata?.agyExecutionMode : session.collaborationMode)
                         ?? null,
                     sandboxEnabled: res.capabilities.sandboxEnabled ?? session.metadata?.agySandbox ?? false
@@ -1764,13 +1770,14 @@ export class SyncEngine {
                 models: [],
                 effortLevels: [],
                 executionModes: [],
-                permissionModes: getPermissionModeOptionsForFlavor(flavor),
+                permissionModes: flavor === 'dsh' ? [] : getPermissionModeOptionsForFlavor(flavor),
                 sandboxSupported: flavor === 'agy',
                 supportsSteer: isSteeringSupportedForSession(session?.metadata ?? { flavor }),
                 supportsFileMentions: true,
                 currentModel: session?.model ?? null,
                 currentEffort: (flavor === 'codex' ? session?.modelReasoningEffort : session?.effort) ?? null,
-                currentExecutionMode: (flavor === 'agy' ? session?.metadata?.agyExecutionMode : session?.collaborationMode) ?? null,
+                currentExecutionMode: flavor === 'dsh' ? null :
+                    (flavor === 'agy' ? session?.metadata?.agyExecutionMode : session?.collaborationMode) ?? null,
                 sandboxEnabled: session?.metadata?.agySandbox ?? false,
                 fetchedAt: Date.now()
             }

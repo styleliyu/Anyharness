@@ -128,7 +128,7 @@ class FilePreviewCacheTest {
         override suspend fun gitDiffNumstat(sessionId: String, staged: Boolean): GitCommandResponse =
             GitCommandResponse(success = true, stdout = "")
 
-        override suspend fun gitDiffFile(sessionId: String, path: String, staged: Boolean?): GitCommandResponse =
+        override suspend fun gitDiffFile(sessionId: String, path: String, staged: Boolean?, originalPath: String?): GitCommandResponse =
             GitCommandResponse(success = true, stdout = "")
 
         override suspend fun listDirectory(sessionId: String, path: String?): ListDirectoryResponse =

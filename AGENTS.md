@@ -10,7 +10,7 @@ Start at the [docs index](docs/anyharness/README.md) and [roadmap](docs/anyharne
 
 Pass the active Stage's Exit Gate and record commands, exit codes, known limits, and the Handoff Snapshot in `EXECUTION.md`. On sign-off, archive the PRD, DESIGN, and EXECUTION files read-only. Use concise Chinese for live step lists and focus labels.
 
-Latest local release handoff: [v0.19.0 EXECUTION](docs/anyharness/versions/v0.19.0/EXECUTION.md).
+Latest local release handoff: [v0.20.0 EXECUTION](docs/anyharness/versions/v0.20.0/EXECUTION.md#stage-2-双端交付).
 
 ## Task boundaries
 
@@ -28,6 +28,7 @@ Run `bun run deliver` for a complete Windows and Android delivery or `bun run de
 | Area | Entry |
 | --- | --- |
 | Product and release stages | [Product](docs/anyharness/PRODUCT.md), [version index](docs/anyharness/README.md) |
+| Feature, source and test map | [Development](docs/anyharness/DEVELOPMENT.md), [checks and delivery](scripts/README.md) |
 | CLI wrappers and lifecycle | [CLI](cli/README.md), [session lifecycle invariants](cli/README.md#session-lifecycle-invariants) |
 | Hub auth, REST and sync | [Hub](hub/README.md) |
 | Desktop host | [Desktop](desktop/README.md) |

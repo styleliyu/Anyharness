@@ -9,6 +9,19 @@ const { TunnelIngress } = require('./network/tunnel-ingress.cjs');
 const { IngressManager } = require('./network/ingress-manager.cjs');
 const { classifyLatency, probeEndpoint, resolveFetchForUrl, directHttpFetch } = require('./health/endpoint-probe.cjs');
 const { Controller } = require('./controller.cjs');
+const { discoverAgentsAsync } = require('./services/discovery.cjs');
+
+function networkController(home) {
+    const controller = new Controller(home, 'hapi.exe');
+    controller.port = 62546;
+    controller.phase = 'running';
+    controller.publicUrl = 'https://relay.example.com';
+    // Diagnostics also checks tools. Keep those probes in the temporary profile.
+    controller.discoverAgentsAsyncFn = (config, options) => discoverAgentsAsync(config, {
+        ...options, platform: 'win32', home, env: {}, locations: []
+    });
+    return controller;
+}
 
 describe('Stage 1 · multi-user zero-config network ingress & health monitor', () => {
     test('LanIngress selects physical Wi-Fi/Ethernet private IPv4 and excludes virtual NICs', () => {
@@ -185,10 +198,7 @@ describe('Stage 1 · multi-user zero-config network ingress & health monitor', (
 
         const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-health-'));
         try {
-            const controller = new Controller(home, 'hapi.exe');
-            controller.port = 62546;
-            controller.phase = 'running';
-            controller.publicUrl = 'https://relay.example.com';
+            const controller = networkController(home);
             controller.ingress.lan.url = 'http://192.168.1.25:62546';
             controller.ingress.lan.ip = '192.168.1.25';
             controller.ingress.lan.enabled = true;
@@ -251,10 +261,7 @@ describe('Stage 1 · multi-user zero-config network ingress & health monitor', (
         const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-slow-remote-'));
         const originalNow = Date.now;
         try {
-            const controller = new Controller(home, 'hapi.exe');
-            controller.port = 62546;
-            controller.phase = 'running';
-            controller.publicUrl = 'https://relay.example.com';
+            const controller = networkController(home);
 
             let fakeNow = 10_000;
             Date.now = () => fakeNow;

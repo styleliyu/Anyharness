@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { applyAllowedHostEnvOverrides, parseHostArgs } from './commands/host'
@@ -239,11 +239,15 @@ describe('Stage 2B CLI stability regressions', () => {
         expect(events).not.toContain('reconnected')
     })
 
-    it('FR-2B.3: AcpStdioTransport.onClose replays closeError asynchronously to late subscribers', async () => {
+    it('FR-2B.3: AcpStdioTransport.onClose replays closeError asynchronously to late subscribers', {
+        timeout: process.platform === 'win32' ? 15_000 : 5_000
+    }, async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'acp-close-'))
+        tempDirs.push(cwd)
         const transport = await AcpStdioTransport.create({
             command: process.execPath,
             args: ['-e', 'process.exit(1)'],
-            cwd: mkdtempSync(join(tmpdir(), 'acp-close-')),
+            cwd,
         })
         await new Promise<void>((resolve) => {
             const unsub = transport.onClose(() => {
@@ -263,16 +267,23 @@ describe('Stage 2B CLI stability regressions', () => {
         expect(lateError).toBeInstanceOf(Error)
     })
 
-    it('FR-2B.3: AcpSdkBackend.initialize clears dead transport on failure so next initialize retries cleanly', async () => {
+    // Each failed launch verifies its own process tree. On Windows a snapshot
+    // plus fallback probe may take 20s, in addition to retry backoff.
+    it('FR-2B.3: AcpSdkBackend.initialize clears dead transport on failure so next initialize retries cleanly', {
+        timeout: process.platform === 'win32' ? 75_000 : 15_000
+    }, async () => {
+        const cwd = mkdtempSync(join(tmpdir(), 'acp-retry-'))
+        tempDirs.push(cwd)
+        const attempts = join(cwd, 'attempts.log')
         const backend = new AcpSdkBackend({
             command: process.execPath,
-            args: ['-e', 'process.exit(1)'],
-            spawnCwd: process.cwd(),
+            args: ['-e', "require('node:fs').appendFileSync(process.argv[1], 'started\\n'); process.exit(1)", attempts],
+            spawnCwd: cwd,
         })
         await expect(backend.initialize()).rejects.toThrow()
-        // Transport must be cleared on failure, not left wedged as a non-null dead transport.
+        expect(readFileSync(attempts, 'utf8')).toBe('started\n'.repeat(3))
         expect((backend as unknown as { transport: unknown }).transport).toBeNull()
-    }, 15_000)
+    })
 
     it('FR-2B.3: CodexAppServerClient uses bounded control-plane RPC timeout (not 14 days)', () => {
         expect(CodexAppServerClient.CONTROL_RPC_TIMEOUT_MS).toBeGreaterThan(0)

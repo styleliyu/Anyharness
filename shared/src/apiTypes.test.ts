@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'bun:test'
+import cleanup from '../fixtures/sessions/cleanup.json'
 import {
+    CleanupSessionRequestSchema,
     ListCodexSessionsRpcResponseSchema,
     MessagesQuerySchema,
     SendMessageRequestSchema
 } from './apiTypes'
+
+describe('CleanupSessionRequestSchema', () => {
+    it('accepts the same reviewed generation as Android, including zero revisions', () => {
+        expect(CleanupSessionRequestSchema.parse(cleanup.request)).toEqual(cleanup.request)
+        expect(CleanupSessionRequestSchema.parse({ ...cleanup.request, contentRevision: 0 }).contentRevision).toBe(0)
+    })
+
+    it('rejects missing, ambiguous or unsafe watermarks and force flags', () => {
+        const invalid = [null, undefined, '1', 1.5, -1, Number.MAX_SAFE_INTEGER + 1, true]
+        for (const field of Object.keys(cleanup.request)) {
+            for (const value of invalid) {
+                expect(CleanupSessionRequestSchema.safeParse({ ...cleanup.request, [field]: value }).success).toBe(false)
+            }
+        }
+        expect(CleanupSessionRequestSchema.safeParse({ ...cleanup.request, force: true }).success).toBe(false)
+    })
+})
 
 describe('ListCodexSessionsRpcResponseSchema', () => {
     it('preserves Codex session messages when parsing runner RPC responses', () => {

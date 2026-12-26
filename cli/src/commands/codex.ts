@@ -57,7 +57,9 @@ export const codexCommand: CommandDefinition = {
                 if (i === 0 && arg === 'resume') {
                     const candidate = commandArgs[i + 1]
                     if (!candidate || candidate.startsWith('-')) {
-                        if (!commandArgs.includes('--last')) throw new Error('Use hapi resume to choose a HAPI session, or hapi codex resume <native-id> / --last')
+                        if (!commandArgs.includes('--last')) {
+                            throw new Error('Use hapi codex resume <native-id> or hapi codex resume --last. To reopen an AnyHarness window, select it on the workbench.')
+                        }
                         options.resumeLast = true
                         continue
                     }

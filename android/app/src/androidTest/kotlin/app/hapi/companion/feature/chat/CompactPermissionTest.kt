@@ -96,6 +96,16 @@ class CompactPermissionTest {
         compose.runOnIdle { assertEquals(listOf("approval-id" to PermissionAction.Deny), decisions) }
     }
 
+    @Test fun dshOnlyOffersOneTimeApprovalAndKeepsTheRejectionNote() {
+        show(flavor = "dsh")
+        compose.onNodeWithText("拒绝").assertIsDisplayed()
+        compose.onNodeWithText("允许一次").performClick()
+        compose.onNodeWithContentDescription("更多审批选项").performClick()
+        compose.onNodeWithText("附言打回", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("本会话允许").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf("approval-id" to PermissionAction.Allow), decisions) }
+    }
+
     @Test fun resolutionKeepsInspectionAndDisablesFurtherDecisions() {
         show(override = PermissionRowOverride.Resolving)
         compose.onNodeWithText("允许").assertIsNotEnabled()

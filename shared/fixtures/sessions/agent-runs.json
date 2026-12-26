@@ -1,0 +1,214 @@
+{
+    "fixtureVersion": 1,
+    "cases": [
+        {
+            "name": "v1-completed-cleanup",
+            "agentId": "a1",
+            "spawnCallId": "s1",
+            "events": [
+                {
+                    "type": "tool-call", "name": "spawn_agent", "callId": "s1", "input": { "agent_type": "explorer" }, "turn_id": "t",
+                    "id": "codex:root:t:s1:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "s1",
+                    "output": { "agent_id": "a1", "agentId": "a1", "status": "completed", "agentsStates": { "a1": { "status": "running" } } },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:s1:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a1", "cardId": "codex-agent:a1", "status": "running", "activityKind": "spawn_agent",
+                    "input": {
+                        "id": "s1", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed", "receiverThreadIds": ["a1"],
+                        "agentsStates": { "a1": { "status": "running" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a1", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a1",
+                    "turn_id": "t", "id": "codex:root:agent:a1:s1:item/completed:{\"status\":\"running\"}"
+                },
+                {
+                    "type": "tool-call", "name": "wait_agent", "callId": "w1-old", "input": { "targets": ["a1"] }, "turn_id": "t",
+                    "id": "codex:root:t:w1-old:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call", "name": "wait_agent", "callId": "w1", "input": { "targets": ["a1"] }, "turn_id": "t",
+                    "id": "codex:root:t:w1:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "w1", "output": { "status": { "a1": { "completed": "核对完成" } }, "timed_out": false },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:w1:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a1", "cardId": "codex-agent:a1", "status": "completed", "activityKind": "wait_agent",
+                    "summary": "核对完成",
+                    "input": {
+                        "id": "w1", "type": "collabAgentToolCall", "tool": "waitAgent", "status": "completed", "receiverThreadIds": ["a1"],
+                        "agentsStates": { "a1": { "status": "completed", "message": "核对完成" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a1", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a1",
+                    "turn_id": "t", "id": "codex:root:agent:a1:w1:item/completed:{\"status\":\"completed\",\"message\":\"核对完成\"}"
+                },
+                {
+                    "type": "tool-call-result", "callId": "w1-old", "output": { "status": { "a1": { "status": "running" } }, "timed_out": true },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:w1-old:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a1", "cardId": "codex-agent:a1", "status": "running", "activityKind": "wait_agent",
+                    "input": {
+                        "id": "w1-old", "type": "collabAgentToolCall", "tool": "waitAgent", "status": "timedOut", "receiverThreadIds": ["a1"],
+                        "agentsStates": { "a1": { "status": "running" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a1", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a1",
+                    "turn_id": "t", "id": "codex:root:agent:a1:w1-old:item/completed:{\"status\":\"running\"}"
+                },
+                {
+                    "type": "tool-call", "name": "close_agent", "callId": "c1", "input": { "targets": ["a1"], "target": "a1" }, "turn_id": "t",
+                    "id": "codex:root:t:c1:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "c1", "output": { "previous_status": { "status": "shutdown" }, "agent_id": "a1" },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:c1:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a1", "cardId": "codex-agent:a1", "status": "canceled", "activityKind": "close_agent",
+                    "input": {
+                        "id": "c1", "type": "collabAgentToolCall", "tool": "closeAgent", "status": "completed", "receiverThreadIds": ["a1"],
+                        "agentsStates": { "a1": { "status": "shutdown" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a1", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a1",
+                    "turn_id": "t", "id": "codex:root:agent:a1:c1:item/completed:{\"status\":\"shutdown\"}"
+                }
+            ]
+        },
+        {
+            "name": "v1-pending-running",
+            "agentId": "a2",
+            "spawnCallId": "s2",
+            "events": [
+                {
+                    "type": "tool-call", "name": "spawn_agent", "callId": "s2", "input": { "agent_type": "explorer" }, "turn_id": "t",
+                    "id": "codex:root:t:s2:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "s2",
+                    "output": { "agent_id": "a2", "agentId": "a2", "status": "completed", "agentsStates": { "a2": { "status": "pendingInit" } } },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:s2:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a2", "cardId": "codex-agent:a2", "status": "pending", "activityKind": "spawn_agent",
+                    "input": {
+                        "id": "s2", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed", "receiverThreadIds": ["a2"],
+                        "agentsStates": { "a2": { "status": "pendingInit" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a2", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a2",
+                    "turn_id": "t", "id": "codex:root:agent:a2:s2:item/completed:{\"status\":\"pendingInit\"}"
+                },
+                {
+                    "type": "tool-call", "name": "wait_agent", "callId": "w2", "input": { "targets": ["a2"] }, "turn_id": "t",
+                    "id": "codex:root:t:w2:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "w2", "output": { "status": { "a2": { "status": "running" } }, "timed_out": true },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:w2:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a2", "cardId": "codex-agent:a2", "status": "running", "activityKind": "wait_agent",
+                    "input": {
+                        "id": "w2", "type": "collabAgentToolCall", "tool": "waitAgent", "status": "timedOut", "receiverThreadIds": ["a2"],
+                        "agentsStates": { "a2": { "status": "running" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a2", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a2",
+                    "turn_id": "t", "id": "codex:root:agent:a2:w2:item/completed:{\"status\":\"running\"}"
+                }
+            ]
+        },
+        {
+            "name": "v1-canceled",
+            "agentId": "a3",
+            "spawnCallId": "s3",
+            "events": [
+                {
+                    "type": "tool-call", "name": "spawn_agent", "callId": "s3", "input": { "agent_type": "explorer" }, "turn_id": "t",
+                    "id": "codex:root:t:s3:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "s3",
+                    "output": { "agent_id": "a3", "agentId": "a3", "status": "completed", "agentsStates": { "a3": { "status": "running" } } },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:s3:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a3", "cardId": "codex-agent:a3", "status": "running", "activityKind": "spawn_agent",
+                    "input": {
+                        "id": "s3", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed", "receiverThreadIds": ["a3"],
+                        "agentsStates": { "a3": { "status": "running" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a3", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a3",
+                    "turn_id": "t", "id": "codex:root:agent:a3:s3:item/completed:{\"status\":\"running\"}"
+                },
+                {
+                    "type": "tool-call", "name": "wait_agent", "callId": "w3", "input": { "targets": ["a3"] }, "turn_id": "t",
+                    "id": "codex:root:t:w3:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "w3", "output": { "status": { "a3": { "canceled": "已取消" } }, "timed_out": false },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:w3:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a3", "cardId": "codex-agent:a3", "status": "canceled", "activityKind": "wait_agent",
+                    "summary": "已取消",
+                    "input": {
+                        "id": "w3", "type": "collabAgentToolCall", "tool": "waitAgent", "status": "completed", "receiverThreadIds": ["a3"],
+                        "agentsStates": { "a3": { "status": "cancelled", "message": "已取消" } }
+                    },
+                    "scope": { "role": "child", "threadId": "a3", "parentThreadId": "root" }, "scope_role": "child", "thread_id": "a3",
+                    "turn_id": "t", "id": "codex:root:agent:a3:w3:item/completed:{\"status\":\"cancelled\",\"message\":\"已取消\"}"
+                }
+            ]
+        },
+        {
+            "name": "v1-unknown",
+            "agentId": "a4",
+            "spawnCallId": "s4",
+            "events": [
+                {
+                    "type": "tool-call", "name": "spawn_agent", "callId": "s4", "input": { "agent_type": "explorer" }, "turn_id": "t",
+                    "id": "codex:root:t:s4:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "s4",
+                    "output": { "agent_id": "a4", "agentId": "a4", "status": "completed", "agentsStates": { "a4": { "status": "futureState" } } },
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:s4:codex_tool_call_end"
+                }
+            ]
+        },
+        {
+            "name": "v2-child-completed",
+            "agentId": "a5",
+            "spawnCallId": "s5",
+            "events": [
+                {
+                    "type": "tool-call", "name": "spawn_agent", "callId": "s5", "input": { "task_name": "check" }, "turn_id": "t",
+                    "id": "codex:root:t:s5:codex_tool_call_begin"
+                },
+                {
+                    "type": "tool-call-result", "callId": "s5", "output": "{\"agent_id\":\"a5\"}", "is_error": false, "turn_id": "t",
+                    "id": "codex:root:t:s5:codex_tool_call_end"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a5", "cardId": "codex-agent:a5", "status": "running", "turn_id": "ct",
+                    "id": "codex:a5:lifecycle:ct:turn/started"
+                },
+                {
+                    "type": "tool-call", "name": "wait_agent", "callId": "w5", "input": { "timeout_ms": 10000 }, "turn_id": "t",
+                    "id": "codex:root:t:w5:codex_tool_call_begin"
+                },
+                {
+                    "type": "agent-run-update", "agentId": "a5", "cardId": "codex-agent:a5", "status": "completed", "turn_id": "ct",
+                    "id": "codex:a5:lifecycle:ct:turn/completed"
+                },
+                {
+                    "type": "tool-call-result", "callId": "w5", "output": "{\"status\":{\"a5\":{\"completed\":\"核对完成\"}},\"timed_out\":false}",
+                    "is_error": false, "turn_id": "t", "id": "codex:root:t:w5:codex_tool_call_end"
+                }
+            ]
+        }
+    ]
+}

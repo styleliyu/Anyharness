@@ -4,17 +4,17 @@ import app.hapi.protocol.git.GitStatusFiles
 import app.hapi.protocol.git.GitStatusParser
 import app.hapi.protocol.wire.DirectoryEntry
 import app.hapi.protocol.wire.FileSearchItem
-import app.hapi.protocol.wire.GitCommandResponse
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // ------------------------------------------------------------- UI models --
@@ -51,6 +51,8 @@ sealed interface BrowseRow {
     /** Placeholder while a directory listing is in flight. */
     data class Loading(val parentPath: String, override val depth: Int) : BrowseRow
 
+    data class Empty(val parentPath: String, override val depth: Int, val hasHidden: Boolean) : BrowseRow
+
     /** Inline listing failure for one directory (web `DirectoryErrorRow`). */
     data class Error(val parentPath: String, override val depth: Int, val message: String) : BrowseRow
 }
@@ -68,21 +70,20 @@ data class SearchUiState(
     val error: String? = null,
     /** True once a search for the current query completed (drives the empty state). */
     val searched: Boolean = false,
+    /** The server caps responses and does not report the total number of matches. */
+    val limitReached: Boolean = false,
 )
 
 /**
- * Fallback strings the files ViewModel needs (B-M5a Strings seam): defaults
- * are the pre-i18n English (JVM tests construct without arguments); production
- * passes resource-resolved values from the Navigation holder. The two diff
- * banners are `%1$s`-formatted with the failure detail.
+ * Production passes resource-resolved labels from the Navigation holder.
  */
 class FilesStrings(
-    val gitStatusUnavailable: String = "Git status unavailable",
-    val unstagedDiffUnavailable: String = "Unstaged diff unavailable: %1\$s",
-    val stagedDiffUnavailable: String = "Staged diff unavailable: %1\$s",
-    val unknownError: String = "unknown error",
-    val listDirectoryFailed: String = "Failed to list directory",
-    val searchFailed: String = "Failed to search files",
+    val gitStatusUnavailable: String = "Git 状态不可用",
+    val unstagedDiffUnavailable: String = "未暂存 Diff 不可用：%1\$s",
+    val stagedDiffUnavailable: String = "已暂存 Diff 不可用：%1\$s",
+    val unknownError: String = "未知错误",
+    val listDirectoryFailed: String = "加载目录失败",
+    val searchFailed: String = "搜索文件失败",
 )
 
 /**
@@ -110,13 +111,14 @@ class FilesViewModel(
     val search: StateFlow<SearchUiState> = searchState.asStateFlow()
 
     /** null = never requested; entries null while loading. */
-    private data class DirNode(val entries: List<DirectoryEntry>? = null, val error: String? = null) {
+    private class DirNode(val entries: List<DirectoryEntry>? = null, val error: String? = null) {
         val loading: Boolean get() = entries == null && error == null
     }
 
     private val nodes = MutableStateFlow<Map<String, DirNode>>(emptyMap())
     private val expanded = MutableStateFlow<Set<String>>(emptySet())
-    private val queryInput = MutableStateFlow("")
+    private var searchJob: Job? = null
+    private var changesJob: Job? = null
     private var started = false
 
     fun start() {
@@ -124,46 +126,41 @@ class FilesViewModel(
         started = true
         refreshChanges()
         loadDirectory(ROOT)
-        scope.launch {
-            queryInput.collectLatest { query ->
-                if (query.isBlank()) {
-                    searchState.value = SearchUiState(query = query)
-                    return@collectLatest
-                }
-                delay(searchDebounceMs)
-                runSearch(query)
-            }
-        }
+        if (searchState.value.query.isNotBlank()) refreshSearch()
     }
 
     // ------------------------------------------------------------- changes --
 
+    @Synchronized
     fun refreshChanges() {
-        scope.launch { loadChanges() }
+        changesJob?.cancel()
+        changesState.update { it.copy(loading = true, error = null) }
+        changesJob = scope.launch {
+            val result = loadChanges()
+            synchronized(this@FilesViewModel) {
+                if (isActive) changesState.value = result
+            }
+        }
     }
 
-    private suspend fun loadChanges() {
-        changesState.update { it.copy(loading = true, error = null) }
-
+    private suspend fun loadChanges(): ChangesUiState {
         val statusResult = try {
             gateway.gitStatus(sessionId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            changesState.value = ChangesUiState(
+            return ChangesUiState(
                 loading = false,
                 status = null,
-                error = e.message ?: strings.gitStatusUnavailable,
+                error = fileFailureMessage(strings.gitStatusUnavailable, cause = e),
             )
-            return
         }
         if (!statusResult.success) {
-            changesState.value = ChangesUiState(
+            return ChangesUiState(
                 loading = false,
                 status = null,
-                error = statusResult.error ?: statusResult.stderr ?: strings.gitStatusUnavailable,
+                error = fileFailureMessage(strings.gitStatusUnavailable, statusResult.error ?: statusResult.stderr),
             )
-            return
         }
 
         // Both numstat sides in parallel; a failed side degrades to zero
@@ -184,24 +181,19 @@ class FilesViewModel(
 
         val errors = buildList {
             if (unstaged?.success != true) {
-                add(strings.unstagedDiffUnavailable.format(describeNumstatFailure(unstaged, unstagedResult.exceptionOrNull())))
+                add(strings.unstagedDiffUnavailable.format("行数统计暂缺，请刷新后重试。"))
             }
             if (staged?.success != true) {
-                add(strings.stagedDiffUnavailable.format(describeNumstatFailure(staged, stagedResult.exceptionOrNull())))
+                add(strings.stagedDiffUnavailable.format("行数统计暂缺，请刷新后重试。"))
             }
         }
 
-        changesState.value = ChangesUiState(
+        return ChangesUiState(
             loading = false,
             status = status,
             error = errors.joinToString(" ").ifEmpty { null },
         )
     }
-
-    private fun describeNumstatFailure(
-        result: GitCommandResponse?,
-        exception: Throwable?,
-    ): String = result?.error ?: result?.stderr ?: exception?.message ?: strings.unknownError
 
     // -------------------------------------------------------------- browse --
 
@@ -226,27 +218,36 @@ class FilesViewModel(
         for (path in expanded.value) loadDirectory(path)
     }
 
+    fun retryDirectory(path: String) {
+        if (browseState.value.rows.any { it is BrowseRow.Error && it.parentPath == path }) {
+            loadDirectory(path)
+        }
+    }
+
     private fun loadDirectory(path: String) {
-        nodes.update { it + (path to DirNode()) }
+        val pending = DirNode()
+        nodes.update { it + (path to pending) }
         rebuildBrowse()
         scope.launch {
             val node = try {
                 val response = gateway.listDirectory(sessionId, path.ifEmpty { null })
-                if (response.success) {
-                    DirNode(entries = response.entries.orEmpty())
+                val entries = response.entries
+                if (response.success && entries != null) {
+                    DirNode(entries = entries)
                 } else {
-                    DirNode(error = response.error ?: strings.listDirectoryFailed)
+                    DirNode(error = fileFailureMessage(strings.listDirectoryFailed, response.error))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                DirNode(error = e.message ?: strings.listDirectoryFailed)
+                DirNode(error = fileFailureMessage(strings.listDirectoryFailed, cause = e))
             }
-            nodes.update { it + (path to node) }
+            nodes.update { if (it[path] === pending) it + (path to node) else it }
             rebuildBrowse()
         }
     }
 
+    @Synchronized
     private fun rebuildBrowse() {
         val rows = mutableListOf<BrowseRow>()
         appendChildren(ROOT, 0, rows)
@@ -260,9 +261,12 @@ class FilesViewModel(
             node.error != null -> out += BrowseRow.Error(path, depth, node.error)
             else -> {
                 val showHidden = browseState.value.showHidden
-                val visible = node.entries.orEmpty()
-                    .filter { showHidden || !it.name.startsWith(".") }
+                val browsable = node.entries.orEmpty().filter { it.type == "directory" || it.type == "file" }
+                val visible = (if (showHidden) browsable else browsable.filterNot { it.name.startsWith(".") })
                     .sortedWith(DIRS_FIRST_BY_NAME)
+                if (visible.isEmpty()) {
+                    out += BrowseRow.Empty(path, depth, hasHidden = browsable.isNotEmpty())
+                }
                 for (entry in visible) {
                     val childPath = if (path.isEmpty()) entry.name else "$path/${entry.name}"
                     when (entry.type) {
@@ -272,7 +276,6 @@ class FilesViewModel(
                             if (isExpanded) appendChildren(childPath, depth + 1, out)
                         }
                         "file" -> out += BrowseRow.File(childPath, entry.name, depth, entry.size, entry.modified)
-                        // 'other' entries (sockets, links, …) are dropped, like the web tree.
                     }
                 }
             }
@@ -281,43 +284,44 @@ class FilesViewModel(
 
     // -------------------------------------------------------------- search --
 
+    @Synchronized
     fun setSearchQuery(query: String) {
-        searchState.update { it.copy(query = query) }
-        queryInput.value = query
+        if (query == searchState.value.query) return
+        searchState.value = SearchUiState(query = query, loading = query.isNotBlank())
+        if (started) requestSearch(query, searchDebounceMs)
     }
 
+    @Synchronized
     fun refreshSearch() {
-        val query = queryInput.value
-        if (query.isBlank()) return
-        scope.launch { runSearch(query) }
+        requestSearch(searchState.value.query, 0L)
     }
 
-    private suspend fun runSearch(query: String) {
+    private fun requestSearch(query: String, debounce: Long) {
+        searchJob?.cancel()
+        if (query.isBlank()) return
         searchState.update { it.copy(loading = true, error = null) }
-        try {
-            val response = gateway.searchFiles(sessionId, query, SEARCH_LIMIT)
-            searchState.update {
-                if (response.success) {
-                    it.copy(loading = false, results = response.files.orEmpty(), error = null, searched = true)
-                } else {
-                    it.copy(
-                        loading = false,
-                        results = emptyList(),
-                        error = response.error ?: strings.searchFailed,
+        searchJob = scope.launch {
+            delay(debounce)
+            val result = try {
+                val response = gateway.searchFiles(sessionId, query, SEARCH_LIMIT)
+                val files = response.files
+                if (response.success && files != null) {
+                    SearchUiState(
+                        query = query,
+                        results = files.take(SEARCH_LIMIT).distinctBy { it.fullPath },
                         searched = true,
+                        limitReached = files.size >= SEARCH_LIMIT,
                     )
+                } else {
+                    SearchUiState(query, error = fileFailureMessage(strings.searchFailed, response.error), searched = true)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SearchUiState(query, error = fileFailureMessage(strings.searchFailed, cause = e), searched = true)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            searchState.update {
-                it.copy(
-                    loading = false,
-                    results = emptyList(),
-                    error = e.message ?: strings.searchFailed,
-                    searched = true,
-                )
+            synchronized(this@FilesViewModel) {
+                if (isActive) searchState.value = result
             }
         }
     }

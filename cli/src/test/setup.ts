@@ -1,26 +1,19 @@
-import { readFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { inject } from 'vitest'
+import { createWorkerTempEnv } from './integrationEnv'
 
-// This file runs at the top level of each vitest worker, before any test file
-// is imported. It reads the hub config written by globalSetup.ts and injects
-// the env vars so the CLI configuration singleton sees the temp hub.
-const CONFIG_FILE = join(tmpdir(), 'hapi-test-config.json')
-
-if (!existsSync(CONFIG_FILE)) {
-    throw new Error(
-        `[test setup] Missing isolated hub config: ${CONFIG_FILE}\n` +
-        'Run the full test suite via "pnpm test" so globalSetup can spin up a temp hub first.'
-    )
+declare module 'vitest' {
+    interface ProvidedContext {
+        hapiTestHub: { port: number; token: string; tmpHome: string; bunExec: string }
+    }
 }
 
-let config: { port: number; token: string; tmpHome: string; bunExec: string }
-try {
-    config = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'))
-} catch (err) {
-    throw new Error(`[test setup] Failed to parse hub config at ${CONFIG_FILE}: ${err}`)
-}
+// Set these before the CLI configuration singleton is imported. The Vitest
+// project scopes the credentials even when another run shares the temp root.
+const config = inject('hapiTestHub')
 
+// Registering upload RPCs sweeps stale hapi-blobs under os.tmpdir().
+// Isolate it before application imports, even when two workers share the same Hub.
+Object.assign(process.env, createWorkerTempEnv(config.tmpHome))
 process.env.HAPI_API_URL = `http://127.0.0.1:${config.port}`
 process.env.CLI_API_TOKEN = config.token
 process.env.HAPI_HOME = config.tmpHome

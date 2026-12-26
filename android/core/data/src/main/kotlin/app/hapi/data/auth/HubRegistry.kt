@@ -158,14 +158,22 @@ class HubRegistry(private val storage: HubRegistryStorage) {
         }
 
         suspend fun commit(persist: suspend () -> Unit) {
-            val previous = store.get(url)
+            var previous: HubCredentials? = null
+            var attempted = false
             try {
-                write(replacement)
+                // Token renewal uses the same lock only for its final compare-and-set.
+                synchronized(store) {
+                    previous = store.get(url)
+                    attempted = true
+                    write(replacement)
+                }
                 persist()
             } catch (failure: Exception) {
                 // A failed preference commit can still change memory. Never undo a concurrent renewal.
                 try {
-                    if (previous != replacement && store.get(url) == replacement) write(previous)
+                    synchronized(store) {
+                        if (attempted && previous != replacement && store.get(url) == replacement) write(previous)
+                    }
                 } catch (rollback: Exception) {
                     if (failure !== rollback) failure.addSuppressed(rollback)
                 }

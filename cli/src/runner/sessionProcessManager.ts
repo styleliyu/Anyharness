@@ -18,7 +18,6 @@ import {
   killProcessTreeByPid,
 } from '@/utils/process';
 import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
-import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
 import { findRuntime, readRuntimes, runtimeAuthHash, runtimeMayBeAlive } from '@/codex/shared/registry';
@@ -449,9 +448,7 @@ export class SessionProcessManager {
 
     if (sessionType === 'worktree') {
       if (agent === 'cursor') {
-        logger.debug(isLinkedGitWorktree(directory)
-          ? `[RUNNER RUN] Directory is already a linked git worktree; skipping Cursor --worktree (cwd=${directory})`
-          : `[RUNNER RUN] Cursor-native worktree requested (nameHint=${options.worktreeName ?? '(auto)'})`);
+        logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${options.worktreeName ?? '(auto)'})`);
       } else {
         const worktreeResult = await createWorktree({ basePath: directory, nameHint: options.worktreeName });
         if (!worktreeResult.ok) {

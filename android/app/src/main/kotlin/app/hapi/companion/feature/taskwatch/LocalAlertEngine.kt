@@ -1,10 +1,13 @@
 package app.hapi.companion.feature.taskwatch
 
+import app.hapi.companion.fcm.notificationTitle
 import app.hapi.companion.feature.settings.AlertCategory
 import app.hapi.companion.feature.settings.AlertStyle
 import app.hapi.companion.feature.settings.NotificationSettings
 import app.hapi.protocol.wire.SessionSummary
+import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SyncEvent
+import java.util.UUID
 
 data class LocalAlertEvent(
     val eventKey: String,
@@ -18,12 +21,12 @@ data class LocalAlertEvent(
     val isInputRequest: Boolean = false,
     val includeQuickApprovalActions: Boolean = false,
 ) {
-    val notificationTag: String
-        get() = when (category) {
-            AlertCategory.APPROVAL -> "local-approval-$sessionId-${requestId ?: "req"}"
-            AlertCategory.COMPLETED -> "local-completed-$sessionId"
-            AlertCategory.ERROR -> "local-error-$sessionId"
-        }
+    // PendingIntent ignores extras for identity. Never reuse a slot across paired computers.
+    val notificationTag: String by lazy {
+        val request = requestId.takeIf { category == AlertCategory.APPROVAL }
+        val key = "${hubUrl.length}:$hubUrl${sessionId.length}:$sessionId${request.orEmpty()}"
+        "local-${category.name.lowercase()}-${UUID.nameUUIDFromBytes(key.toByteArray())}"
+    }
 }
 
 /**
@@ -36,9 +39,8 @@ class LocalAlertEngine(
 ) {
     private data class SessionBaseline(
         val thinking: Boolean,
-        val active: Boolean,
         val requestIds: Set<String>,
-        val title: String,
+        val metadata: SessionSummaryMetadata?,
     )
 
     private val seenEventKeys = object : LinkedHashMap<String, Unit>(maxSeenKeys, 0.75f, true) {
@@ -83,7 +85,6 @@ class LocalAlertEngine(
         val nextBaselines = mutableMapOf<String, SessionBaseline>()
 
         for (session in visibleSessions) {
-            val title = displayTitle(session)
             val prev = baselines[session.id]
             val currentReqIds = session.pendingRequests.mapTo(mutableSetOf()) { it.id }
 
@@ -93,20 +94,22 @@ class LocalAlertEngine(
                     val eventKey = "approval:${session.id}:${req.id}"
                     if (prev == null || req.id !in prev.requestIds) {
                         val isInput = req.kind == "input"
-                        val body = if (isInput) {
-                            "需要你的回复 · ${req.tool}"
-                        } else {
-                            "请求执行 ${req.tool}，点击直接审批"
+                        val permissionTool = req.tool.takeIf { req.kind == "permission" && TOOL_NAME.matches(it) }
+                        val body = when {
+                            isInput -> "需要你的回复，请打开窗口查看问题。"
+                            permissionTool != null -> "请求使用 $permissionTool，请核对操作后再决定。"
+                            else -> "有新的请求，请打开窗口核对。"
                         }
                         maybeBuildAlert(
                             eventKey = eventKey,
                             category = AlertCategory.APPROVAL,
                             hubUrl = hubUrl,
                             sessionId = session.id,
-                            title = title,
+                            title = displayTitle(session.id, session.metadata),
                             body = body,
                             requestId = req.id,
                             isInputRequest = isInput,
+                            allowQuickApproval = permissionTool != null && req.id.isNotBlank(),
                             settings = settings,
                             isAppForeground = isAppForeground,
                             openChatSessionId = openChatSessionId,
@@ -123,8 +126,8 @@ class LocalAlertEngine(
                         category = AlertCategory.COMPLETED,
                         hubUrl = hubUrl,
                         sessionId = session.id,
-                        title = title,
-                        body = "任务已完成，等待你的下一步指令",
+                        title = displayTitle(session.id, session.metadata),
+                        body = "本轮已结束，请打开窗口查看结果。",
                         settings = settings,
                         isAppForeground = isAppForeground,
                         openChatSessionId = openChatSessionId,
@@ -134,9 +137,8 @@ class LocalAlertEngine(
 
             nextBaselines[session.id] = SessionBaseline(
                 thinking = session.thinking,
-                active = session.active,
                 requestIds = currentReqIds,
-                title = title,
+                metadata = session.metadata,
             )
         }
 
@@ -156,7 +158,7 @@ class LocalAlertEngine(
         return when (event) {
             is SyncEvent.SessionEnded -> {
                 if (event.reason != "error") return null
-                val title = baselines[event.sessionId]?.title ?: "AnyHarness 会话"
+                val title = displayTitle(event.sessionId, baselines[event.sessionId]?.metadata)
                 maybeBuildAlert(
                     eventKey = "error:ended:${event.sessionId}:${event.reason}",
                     category = AlertCategory.ERROR,
@@ -172,10 +174,14 @@ class LocalAlertEngine(
             is SyncEvent.Toast -> {
                 val combined = "${event.data.title} ${event.data.body}"
                 if (!looksLikeErrorOrCooldown(combined)) return null
-                val title = event.data.title.ifBlank { baselines[event.data.sessionId]?.title ?: "AnyHarness 提醒" }
-                val body = event.data.body.ifBlank { "触发异常或限流冷却" }
+                val title = displayTitle(event.data.sessionId, baselines[event.data.sessionId]?.metadata)
+                val body = if (LIMIT_KEYWORDS.any { combined.contains(it, ignoreCase = true) }) {
+                    "请求暂时受限，请打开窗口查看恢复时间或用量。"
+                } else {
+                    "任务遇到问题，请打开窗口查看详情。"
+                }
                 maybeBuildAlert(
-                    eventKey = "error:toast:${event.data.sessionId}:${body.hashCode()}",
+                    eventKey = "error:toast:${event.data.sessionId}:${event.data.body.hashCode()}",
                     category = AlertCategory.ERROR,
                     hubUrl = hubUrl,
                     sessionId = event.data.sessionId,
@@ -199,6 +205,7 @@ class LocalAlertEngine(
         body: String,
         requestId: String? = null,
         isInputRequest: Boolean = false,
+        allowQuickApproval: Boolean = false,
         settings: NotificationSettings,
         isAppForeground: Boolean,
         openChatSessionId: String?,
@@ -218,7 +225,7 @@ class LocalAlertEngine(
             requestId = requestId,
             isInputRequest = isInputRequest,
             includeQuickApprovalActions = category == AlertCategory.APPROVAL &&
-                !isInputRequest &&
+                allowQuickApproval && !isInputRequest &&
                 requestId != null &&
                 settings.quickApprovalActionsEnabled,
         )
@@ -232,22 +239,17 @@ class LocalAlertEngine(
 
     private fun baselineOf(session: SessionSummary): SessionBaseline = SessionBaseline(
         thinking = session.thinking,
-        active = session.active,
         requestIds = session.pendingRequests.mapTo(mutableSetOf()) { it.id },
-        title = displayTitle(session),
+        metadata = session.metadata,
     )
 
-    private fun displayTitle(session: SessionSummary): String {
-        val dirName = (session.metadata?.worktree?.basePath ?: session.metadata?.path)
-            ?.trimEnd('/', '\\')
-            ?.substringAfterLast('/')
-            ?.substringAfterLast('\\')
-            ?.takeIf { it.isNotBlank() }
-        return session.metadata?.name?.takeIf { it.isNotBlank() }
-            ?: session.metadata?.summary?.text?.takeIf { it.isNotBlank() }
-            ?: dirName
-            ?: "AnyHarness"
-    }
+    private fun displayTitle(sessionId: String, metadata: SessionSummaryMetadata?) = notificationTitle(
+        sessionId,
+        metadata?.name,
+        metadata?.summary?.text,
+        metadata?.worktree?.basePath,
+        metadata?.path,
+    )
 
     private fun looksLikeErrorOrCooldown(text: String): Boolean {
         val lower = text.lowercase()
@@ -255,9 +257,8 @@ class LocalAlertEngine(
     }
 
     companion object {
-        private val ERROR_KEYWORDS = listOf(
-            "error", "failed", "failure", "rate limit", "cooldown", "429", "quota",
-            "异常", "失败", "限流", "冷却", "中断",
-        )
+        private val TOOL_NAME = Regex("[A-Za-z][A-Za-z0-9_.:-]{0,47}")
+        private val LIMIT_KEYWORDS = listOf("rate limit", "cooldown", "429", "quota", "限流", "冷却")
+        private val ERROR_KEYWORDS = LIMIT_KEYWORDS + listOf("error", "failed", "failure", "异常", "失败", "中断")
     }
 }

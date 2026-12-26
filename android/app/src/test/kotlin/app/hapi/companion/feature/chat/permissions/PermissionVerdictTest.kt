@@ -55,6 +55,20 @@ class PermissionVerdictTest {
         assertEquals(PermissionVerdictLabel.APPROVED, classify(permission("approved"), flavor = "codex").label)
     }
 
+    @Test fun dshDoesNotClaimPersistentApprovalFromLegacyFields() {
+        assertFalse(PermissionVerdicts.isCodexSession("dsh", "CodexBash"))
+        assertEquals(PermissionVerdictLabel.APPROVED, classify(permission("approved"), flavor = "dsh").label)
+        for (grant in listOf(
+            permission("approved", decision = "approved_for_session"),
+            permission("approved", mode = "acceptEdits"),
+            permission("approved", allowedTools = listOf("Bash")),
+        )) {
+            assertEquals(PermissionVerdictLabel.RESOLVED, classify(grant, flavor = "dsh").label)
+        }
+        val canceled = permission("canceled", decision = "approved_for_session")
+        assertEquals(PermissionVerdictLabel.CANCELED, classify(canceled, flavor = "dsh").label)
+    }
+
     @Test fun codexDeniedAbortBecomesAborted() {
         assertEquals(
             PermissionVerdict(PermissionVerdictLabel.ABORTED, "too risky"),

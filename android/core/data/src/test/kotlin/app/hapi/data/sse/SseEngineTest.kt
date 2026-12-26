@@ -5,6 +5,7 @@ package app.hapi.data.sse
 
 import app.cash.turbine.test
 import app.hapi.protocol.wire.SyncEvent
+import java.io.IOException
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -15,11 +16,15 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 
 private const val SESSION_REMOVED = """{"type":"session-removed","sessionId":"s-1"}"""
 
@@ -61,6 +66,139 @@ private fun TestScope.harness(
 ): Harness = Harness(this, supplyToken, random)
 
 class SseEngineTest {
+
+    @Test
+    fun `a cold start without a route shows the outage and opens only once when online`() = runTest {
+        val h = harness()
+        val key = SseSubscriptionKey.Global
+        h.engine.networkChanged(NetworkRoute(null))
+        h.engine.connectionOutageNotice(key).test {
+            assertNull(awaitItem())
+            h.engine.subscribe(key)
+            advanceTimeBy(4_000)
+            runCurrent()
+            assertEquals(ConnectionState.Phase.Backoff, h.engine.connectionState(key).value.phase)
+            assertEquals(OutageNotice(null), awaitItem())
+            assertTrue(h.tokenCalls.isEmpty())
+            h.assertNoOpen()
+            h.engine.networkChanged(NetworkRoute(7))
+            runCurrent()
+            h.awaitOpen().handshake()
+            runCurrent()
+            assertNull(awaitItem())
+            assertEquals(listOf(false), h.tokenCalls)
+            h.assertNoOpen()
+        }
+    }
+
+    @Test
+    fun `a late initial offline callback invalidates the live endpoint until the route returns`() = runTest {
+        val h = harness()
+        val key = SseSubscriptionKey.Global
+        h.engine.subscribe(key)
+        val first = h.awaitOpen()
+        first.handshake()
+        runCurrent()
+        h.engine.networkChanged(NetworkRoute(null))
+        assertNull(h.engine.connectionState(key).value.connectedEpoch)
+        runCurrent()
+        assertTrue(first.closed)
+        h.assertNoOpen()
+        h.engine.networkChanged(NetworkRoute(1))
+        runCurrent()
+        h.awaitOpen()
+        h.assertNoOpen()
+    }
+
+    @Test
+    fun `endpoint switch synchronously invalidates reviews and rejects frames queued on the old route`() = runTest {
+        val h = harness()
+        val key = SseSubscriptionKey.Session("s-1")
+        val state = h.engine.connectionState(key)
+        h.engine.events(key).test {
+            h.engine.subscribe(key)
+            val first = h.awaitOpen()
+            first.handshake()
+            awaitItem()
+            val firstEpoch = requireNotNull(state.value.connectedEpoch)
+            first.event("accepted", SESSION_REMOVED)
+            awaitItem()
+            runCurrent()
+            first.event("obsolete", SESSION_REMOVED)
+            h.engine.switchEndpoint()
+            assertNull(state.value.connectedEpoch)
+            runCurrent()
+            expectNoEvents()
+            val replacement = h.awaitOpen()
+            assertTrue(first.closed)
+            assertEquals("accepted", replacement.lastEventId)
+            replacement.handshake()
+            awaitItem()
+            assertEquals(firstEpoch + 1, state.value.connectedEpoch)
+        }
+    }
+
+    @Test
+    fun `repeated owner replacement waits for the original transport cleanup only on that key`() = runTest {
+        val closing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val opened = mutableListOf<String>()
+        val transport = object : SseTransport {
+            override fun open(url: String, lastEventId: String?) = flow<TransportEvent> {
+                val first = opened.isEmpty()
+                opened += if ("sessionId=" in url) "chat" else "global"
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (first) withContext(NonCancellable) {
+                        closing.complete(Unit)
+                        release.await()
+                    }
+                }
+            }
+        }
+        val engine = SseEngine("https://hub.test", transport, { "jwt" }, backgroundScope, { testScheduler.currentTime })
+        val key = SseSubscriptionKey.Session("s-1")
+        engine.subscribe(key)
+        runCurrent()
+        engine.unsubscribe(key)
+        try {
+            runCurrent()
+            assertTrue(closing.isCompleted)
+            repeat(2) {
+                engine.subscribe(key)
+                runCurrent()
+                engine.unsubscribe(key)
+            }
+            engine.subscribe(key)
+            engine.subscribe(SseSubscriptionKey.Global)
+            runCurrent()
+            assertEquals(listOf("chat", "global"), opened)
+        } finally {
+            release.complete(Unit)
+        }
+        runCurrent()
+        assertEquals(listOf("chat", "global", "chat"), opened)
+    }
+
+    @Test
+    fun `transient token response read failure does not end the retry loop`() = runTest {
+        var failures = 2
+        val h = harness(supplyToken = {
+            if (failures-- > 0) throw IOException("response closed")
+            "jwt"
+        })
+        val key = SseSubscriptionKey.Global
+        h.engine.subscribe(key)
+        runCurrent()
+        h.assertNoOpen()
+        assertEquals(ConnectionState.Phase.Backoff, h.engine.connectionState(key).value.phase)
+        advanceTimeBy(1_000)
+        runCurrent()
+        h.awaitOpen().handshake()
+        runCurrent()
+        assertEquals(ConnectionState.Phase.Connected, h.engine.connectionState(key).value.phase)
+    }
 
     @Test
     fun `route changes reconnect once preserve cursor and defer while backgrounded`() = runTest {
@@ -389,8 +527,12 @@ class SseEngineTest {
         h.assertNoOpen() // stale checks are skipped while backgrounded
 
         h.engine.setLifecycleForeground(true)
+        val state = h.engine.connectionState(SseSubscriptionKey.Global)
+        assertNull(state.value.connectedEpoch, "a stale socket must not become live during foreground recovery")
         runCurrent()
-        h.awaitOpen()
+        h.awaitOpen().handshake()
+        runCurrent()
+        assertEquals(2L, state.value.connectedEpoch, "only a real handshake may resume a stale connection")
         assertEquals(45_000L, testScheduler.currentTime)
         assertTrue(conn1.closed)
     }
@@ -446,6 +588,10 @@ class SseEngineTest {
             conn1.event("k-1", SESSION_REMOVED)
             assertIs<EngineEvent.Sync>(awaitItem())
             conn1.event("bad-1", """{not json at all""")
+            // OkHttp repeats the previous id on heartbeat frames without an id of their own.
+            conn1.event("bad-1", """{"type":"heartbeat","data":{"timestamp":123}}""")
+            conn1.event("bad-1", """{"type":"toast","data":{"title":"hello","body":"test","sessionId":"s-1","url":"/s-1"}}""")
+            assertIs<SyncEvent.Toast>(assertIs<EngineEvent.Sync>(awaitItem()).event)
             runCurrent()
             expectNoEvents()
             conn1.fail(null)

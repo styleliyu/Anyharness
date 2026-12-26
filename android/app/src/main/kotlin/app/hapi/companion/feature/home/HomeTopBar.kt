@@ -339,7 +339,7 @@ private fun HubMenu(
         if (hostLabel == null) {
             IconButton(
                 onClick = { menuOpen = true },
-                modifier = Modifier.size(48.dp).semantics { stateDescription = activeHubUrl },
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(painterResource(R.drawable.ic_hubs), stringResource(R.string.home_hub_menu))
             }
@@ -375,9 +375,10 @@ private fun HubMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            pairedHubs.forEach { hub ->
+            pairedHubs.forEachIndexed { index, hub ->
+                val address = Uri.parse(hub).encodedAuthority?.substringAfterLast('@')?.takeIf(String::isNotBlank)
                 DropdownMenuItem(
-                    text = { Text(Uri.parse(hub).authority ?: hub, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    text = { Text(address ?: "电脑 ${index + 1}", maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     trailingIcon = { if (hub == activeHubUrl) Icon(Icons.Default.Check, contentDescription = null) },
                     modifier = Modifier.semantics { selected = hub == activeHubUrl },
                     onClick = {

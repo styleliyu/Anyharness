@@ -253,6 +253,36 @@ describe('AcpStdioTransport plain-text stdout', () => {
         );
     });
 
+    test('shares a protocol-error shutdown with concurrent close calls and retains confirmed termination', async () => {
+        let finishStop!: (confirmed: boolean) => void;
+        vi.mocked(killProcessByChildProcess).mockImplementationOnce(() => new Promise<boolean>(resolve => {
+            finishStop = resolve;
+        }));
+        const transport = await AcpStdioTransport.create({ command: 'dsh', ignorePreInitBanners: false });
+        emitStdout('corrupt-frame\n');
+        const first = transport.close();
+        const second = transport.close();
+        expect(spawnState.stdinEnd).toHaveBeenCalledTimes(1);
+        expect(killProcessByChildProcess).toHaveBeenCalledTimes(1);
+        finishStop(true);
+        await Promise.all([first, second]);
+        await transport.close();
+        expect(killProcessByChildProcess).toHaveBeenCalledTimes(1);
+    });
+
+    test('retries child shutdown after an unconfirmed or failed tree check', async () => {
+        vi.mocked(killProcessByChildProcess)
+            .mockResolvedValueOnce(false)
+            .mockRejectedValueOnce(new Error('tree check failed'))
+            .mockResolvedValueOnce(true);
+        const transport = await AcpStdioTransport.create({ command: 'dsh' });
+        await transport.close();
+        await expect(transport.close()).rejects.toThrow('tree check failed');
+        await transport.close();
+        await transport.close();
+        expect(killProcessByChildProcess).toHaveBeenCalledTimes(3);
+    });
+
     test('ignores non-JSON startup banners before initialize for DSH, then stays strict post-init', async () => {
         const transport = await AcpStdioTransport.create({ command: 'dsh', args: ['--profile', 'acp'] });
         const initReq = transport.sendRequest('initialize');

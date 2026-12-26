@@ -26,10 +26,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
         val hubUrl = intent.getStringExtra(EXTRA_HUB_URL) ?: return
+        if (intent.action != ACTION_DISMISS && context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            android.widget.Toast.makeText(context, R.string.notif_unlock_required, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         if (intent.action == ACTION_QUEUE) {
             val request = intent.getStringExtra(EXTRA_QUEUE_REQUEST) ?: return
             val parsed = runCatching { app.hapi.protocol.wire.HapiJson.decodeFromString(app.hapi.protocol.wire.QueueControlRequest.serializer(), request) }.getOrNull() ?: return
-            enqueueExpedited(context, "queue-${parsed.operationId}", OneTimeWorkRequestBuilder<QueueControlWorker>()
+            enqueueExpedited(context, "queue-$hubUrl-$sessionId-${parsed.operationId}", OneTimeWorkRequestBuilder<QueueControlWorker>()
                 .setInputData(workDataOf(EXTRA_HUB_URL to hubUrl, EXTRA_SESSION_ID to sessionId, EXTRA_QUEUE_REQUEST to request)))
             return
         }
@@ -39,8 +43,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             ACTION_APPROVE, ACTION_DENY -> {
-                if (intent.action == ACTION_APPROVE && context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
-                val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
+                val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() } ?: return
                 val approve = intent.action == ACTION_APPROVE
                 PushNotifications.showActionProgress(
                     context, tag, sessionId, channelId, title,

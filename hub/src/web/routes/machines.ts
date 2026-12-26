@@ -12,7 +12,7 @@ import {
     type PeerSpawnDefaults,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
-import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
+import { getConfigurablePermissionModesForFlavor } from '@hapi/protocol/modes'
 import { Hono } from 'hono'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
@@ -175,12 +175,11 @@ export function createMachinesRoutes(
         ) {
             return c.json({ error: `${effectiveAgent.toUpperCase()} only supports remote mode` }, 400)
         }
-        if (
-            parsed.data.permissionMode !== undefined
-            && !getPermissionModesForFlavor(effectiveAgent).includes(parsed.data.permissionMode)
-        ) {
+        const allowedModes = getConfigurablePermissionModesForFlavor(effectiveAgent)
+        if ((parsed.data.permissionMode !== undefined && !allowedModes.includes(parsed.data.permissionMode))
+            || (!allowedModes.length && parsed.data.yolo === true)) {
             return c.json({
-                error: `permission mode ${parsed.data.permissionMode} is not supported by ${effectiveAgent}`,
+                error: `permission mode ${parsed.data.permissionMode ?? 'yolo'} is not supported by ${effectiveAgent}`,
                 code: 'invalid_permission_mode' as const
             }, 400)
         }
@@ -199,7 +198,7 @@ export function createMachinesRoutes(
         const permissionModeForSpawn =
             parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
                 ? undefined
-                : getPermissionModesForFlavor(resolved.agent).length === 0
+                : allowedModes.length === 0
                     ? undefined
                     : resolved.permissionMode
 
@@ -223,7 +222,7 @@ export function createMachinesRoutes(
             resolved.agent,
             modelForSpawn,
             parsed.data.modelReasoningEffort,
-            parsed.data.yolo,
+            allowedModes.length === 0 ? undefined : parsed.data.yolo,
             parsed.data.sessionType,
             parsed.data.worktreeName,
             undefined, // resumeSessionId

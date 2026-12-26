@@ -1,3 +1,6 @@
+import { connectionInfo } from './connectionInfo.js';
+import { builtInAgentNames } from './logic.js';
+
 export const api = window.workbench;
 
 export const state = {
@@ -14,12 +17,19 @@ export const state = {
     workspaces: [],
     sessions: [],
     sessionStatus: 'loading',
+    sessionSource: null,
     windowPhase: 'all',
+    windowFocus: 'all',
+    taskDetailId: null,
+    taskTechnicalId: null,
+    taskSettingFilters: [],
     workspaceView: 'directories',
+    activityReview: null,
     collapsedMatches: new Set(),
     expandedWorkspaces: new Set(),
     devices: [],
     pairing: null,
+    pairingRequest: 0,
     healthExpanded: null, // null = auto (collapsed when all ok, expanded on warn/error)
     compatExpanded: false,
     proxyGuideExpanded: false,
@@ -45,6 +55,108 @@ export const state = {
 
 export const $ = id => document.getElementById(id);
 const htmlCache = new WeakMap();
+
+let latestSessionRequest = 0;
+let latestHostRequest = 0;
+const sessionListeners = new Set();
+
+export function watchSessions(listener) {
+    sessionListeners.add(listener);
+    return () => sessionListeners.delete(listener);
+}
+
+function clearTaskContext() {
+    state.taskDetailId = null;
+    state.taskTechnicalId = null;
+    state.taskSettingFilters = [];
+    state.collapsedMatches.clear();
+    state.expandedSessionGroups?.clear();
+    // A different page can be open for the entire stop/restart cycle.
+    if (typeof document === 'undefined') return;
+    const search = $('ws-search');
+    if (search) search.value = '';
+    for (const id of ['workspace-tree', 'ws-focus', 'ws-archive-list']) setHtmlIfChanged($(id), '');
+}
+
+export function sessionSourceKey() {
+    const host = state.snapshot;
+    return host && JSON.stringify([host.startedAt, host.hostPid ?? host.hubPid, host.port, host.phase, host.origin, host.home]);
+}
+
+export function syncSessionSource() {
+    const source = sessionSourceKey();
+    if (state.sessionSource !== source) {
+        state.pairingRequest++;
+        state.pairing = null;
+        if (state.sessionSource !== null || state.sessions.length) clearTaskContext();
+        state.sessionSource = source;
+        state.sessions = [];
+        state.sessionStatus = 'loading';
+        for (const listener of sessionListeners) listener();
+    }
+    return source;
+}
+
+export function sameTask(previous, current) {
+    return !!current && previous.id === current.id && normalizeKey(previous.path || previous.basePath) === normalizeKey(current.path || current.basePath)
+        && normalizeKey(previous.basePath || previous.path) === normalizeKey(current.basePath || current.path)
+        && String(previous.flavor || '').toLowerCase() === String(current.flavor || '').toLowerCase()
+        && (!previous.agentSessionId || !current.agentSessionId || previous.agentSessionId === current.agentSessionId);
+}
+
+function installSessionList(result) {
+    const status = result?.offline ? 'offline' : Array.isArray(result?.items) ? 'ready' : 'error';
+    const items = status === 'ready' ? result.items : [];
+    if (state.sessions.length) {
+        const next = new Map(items.map(item => [item.id, item]));
+        const retained = row => sameTask(row, next.get(row.id));
+        const selected = new Set(state.taskSettingFilters.map(field => field.sourceId));
+        if (state.taskDetailId) selected.add(state.taskDetailId);
+        if (state.taskTechnicalId) selected.add(state.taskTechnicalId);
+        const replaced = selected.size && state.sessions.some(row => selected.has(row.id) && next.has(row.id) && !retained(row));
+        if (replaced || !state.sessions.some(retained)) clearTaskContext();
+        else {
+            if (state.taskDetailId && !next.has(state.taskDetailId)) state.taskDetailId = null;
+            if (state.taskTechnicalId && !next.has(state.taskTechnicalId)) state.taskTechnicalId = null;
+        }
+    }
+    state.sessionStatus = status;
+    state.sessions = items;
+    for (const listener of sessionListeners) listener();
+}
+
+export async function refreshHostSessions(readHost = api.state, readSessions = api['active-sessions']) {
+    const sequence = ++latestHostRequest;
+    // Invalidate older responses as soon as the host check starts, leaving the last complete list visible.
+    ++latestSessionRequest;
+    const snapshot = await readHost().catch(() => null);
+    if (sequence !== latestHostRequest) return;
+    if (!snapshot) {
+        ++latestSessionRequest;
+        state.snapshot = { phase: 'unavailable', error: true, appVersion: state.snapshot?.appVersion };
+        syncSessionSource();
+        state.showPairingQr = false;
+        installSessionList(null);
+        return;
+    }
+    const previousLinks = connectionInfo(state.snapshot);
+    const nextLinks = connectionInfo(snapshot);
+    if (previousLinks.lan !== nextLinks.lan || previousLinks.remote !== nextLinks.remote) {
+        state.pairingRequest++;
+        state.pairing = null;
+    }
+    state.snapshot = snapshot;
+    await refreshSessions(readSessions());
+}
+
+// The directory scan and diagnostics can finish after a newer list refresh.
+export async function refreshSessions(request = api['active-sessions']()) {
+    const sequence = ++latestSessionRequest;
+    const source = syncSessionSource();
+    const result = await request.catch(() => null);
+    if (sequence !== latestSessionRequest || source !== syncSessionSource()) return;
+    installSessionList(result);
+}
 
 export function setHtmlIfChanged(el, html) {
     if (!el) return;
@@ -131,21 +243,13 @@ export function isWithinDir(targetPath, rootPath) {
     return target === root || target.startsWith(`${root}\\`);
 }
 
-export function agentShortLabel(flavor) {
-    const key = String(flavor || '').toLowerCase();
-    switch (key) {
-        case 'agy': return 'AGY';
-        case 'codex': return 'Codex';
-        case 'dsh': return 'DSH';
-        case 'claude': return 'Claude';
-        case 'cursor': return 'Cursor';
-        case 'opencode': return 'OpenCode';
-        default: {
-            const custom = (state.customAcpAgents ?? []).find(a => a.id === key);
-            if (custom) return custom.shortLabel || custom.displayName || key.toUpperCase();
-            return String(flavor || 'Agent').toUpperCase();
-        }
-    }
+export function agentLabel(flavor) {
+    const known = builtInAgentNames(flavor);
+    if (known) return known[0];
+    if (typeof flavor !== 'string' || !flavor || flavor === 'unknown') return '未指定助手';
+    const key = flavor.toLowerCase();
+    const custom = state.customAcpAgents?.find(a => a.id?.toLowerCase() === key);
+    return custom?.displayName || custom?.shortLabel || '其他助手';
 }
 
 export function originLabel(origin) {

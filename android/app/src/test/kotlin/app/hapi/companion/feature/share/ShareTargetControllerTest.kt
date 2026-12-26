@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.share
 
+import app.hapi.data.api.ApiError
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -16,6 +17,7 @@ private class TestShareGateway : ShareSessionGateway {
     var active = true
     var fail = false
     var reopens = 0
+    var reopenFailure: Exception? = null
     var gate: CompletableDeferred<Unit>? = null
     override suspend fun isActive(sessionId: String): Boolean {
         gate?.await()
@@ -24,6 +26,7 @@ private class TestShareGateway : ShareSessionGateway {
     }
     override suspend fun reopen(sessionId: String): String {
         reopens++
+        reopenFailure?.let { throw it }
         return "replacement-id"
     }
 }
@@ -58,12 +61,31 @@ class ShareTargetControllerTest {
         controller.select("id")
         testScheduler.runCurrent()
         assertEquals("id", controller.state.value.failedSessionId)
+        assertFalse(controller.state.value.error.orEmpty().contains("machine offline"))
         assertFalse(controller.state.value.busy)
         assertNull(controller.state.value.resolvedSessionId)
         gateway.fail = false
         controller.select("id")
         testScheduler.runCurrent()
         assertEquals("id", controller.state.value.resolvedSessionId)
+    }
+
+    @Test fun `failed reopen hides protocol fields and still asks before retrying a stopped target`() = runTest {
+        val gateway = TestShareGateway().apply {
+            active = false
+            reopenFailure = ApiError(422, body = """{"error":"internal","missing":["cursorSessionId"]}""")
+        }
+        val controller = ShareTargetController(gateway, backgroundScope)
+        controller.select("private-id", confirmReopen = true)
+        testScheduler.runCurrent()
+        assertEquals("private-id", controller.state.value.failedSessionId)
+        assertEquals("会话信息不完整，请在电脑上检查原窗口。", controller.state.value.error)
+        gateway.reopenFailure = null
+        controller.select("private-id")
+        testScheduler.runCurrent()
+        assertEquals("private-id", controller.state.value.confirmSessionId)
+        assertEquals(1, gateway.reopens)
+        assertNull(controller.state.value.resolvedSessionId)
     }
 
     @Test fun `duplicate taps coalesce and canceled hub operations never resolve a target`() = runTest {

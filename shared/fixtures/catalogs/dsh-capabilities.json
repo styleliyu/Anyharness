@@ -1,0 +1,31 @@
+{
+    "capabilities": {
+        "currentEffort": "2",
+        "currentExecutionMode": null,
+        "currentModel": "[\"deepseek-official\",\"deepseek-flash\"]",
+        "effortLevels": [
+            "2"
+        ],
+        "executionModes": [],
+        "fetchedAt": 1755000000000,
+        "flavor": "dsh",
+        "models": [
+            {
+                "id": "[\"deepseek-official\",\"deepseek-flash\"]",
+                "isDefault": true,
+                "label": "DeepSeek-V41-Flash"
+            },
+            {
+                "id": "[\"deepseek-official\",\"deepseek-v4-pro\"]",
+                "isDefault": false,
+                "label": "DeepSeek-V4-Pro"
+            }
+        ],
+        "permissionModes": [],
+        "sandboxEnabled": false,
+        "sandboxSupported": false,
+        "supportsFileMentions": true,
+        "supportsSteer": false
+    },
+    "success": true
+}

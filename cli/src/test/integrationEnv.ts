@@ -19,10 +19,16 @@
  * well-known secrets are neutralized.
  */
 
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 
-const TEST_CONFIG_FILE = join(tmpdir(), 'hapi-test-config.json')
+export function testTempEnv(directory: string) {
+    return { TMP: directory, TEMP: directory, TMPDIR: directory }
+}
+
+export function createWorkerTempEnv(projectHome: string) {
+    return testTempEnv(mkdtempSync(join(projectHome, 'w-')))
+}
 
 /** Marker env key injected into every test child. Value is the run's tmpHome. */
 export const TEST_OWNED_MARKER_KEY = 'HAPI_TEST_MARKER'

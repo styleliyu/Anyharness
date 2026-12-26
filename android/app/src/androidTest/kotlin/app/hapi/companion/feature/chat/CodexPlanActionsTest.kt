@@ -76,15 +76,18 @@ class CodexPlanActionsTest {
             state.value = state.value.copy(proposalId = null)
         }
         compose.onNodeWithTag("plan-implement-proposal").assertIsNotEnabled()
-        compose.runOnIdle { state.value = CodexPlanActions(errors = mapOf("proposal" to CodexPlanFailure("Not confirmed"))) }
+        val failure = "Plan implementation was not confirmed: requestId=internal"
+        val hint = "尚未确认计划是否开始执行。请先核对模式、队列和对话，避免重复提交。"
+        compose.runOnIdle { state.value = CodexPlanActions(errors = mapOf("proposal" to CodexPlanFailure(failure))) }
         compose.onNodeWithTag("plan-implement-proposal").assertDoesNotExist()
-        compose.onNodeWithText("Not confirmed").assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.tool_plan_proposal)).performClick()
+        compose.onNodeWithText(failure).assertDoesNotExist()
+        compose.onNodeWithText(hint).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.tool_plan_proposal)).performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Plan document").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Plan document").assertIsDisplayed()
         compose.runOnIdle { state.value = CodexPlanActions(proposalId = "child-plan") }
         compose.onNodeWithTag("plan-continue-proposal").assertDoesNotExist()
-        compose.onNodeWithText("Not confirmed").assertDoesNotExist()
+        compose.onNodeWithText(hint).assertDoesNotExist()
         compose.onNodeWithText("Plan document").assertIsDisplayed()
     }
 

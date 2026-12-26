@@ -272,11 +272,13 @@ export function resolveCodexSlashCommand(
             };
         }
         if (arg === 'status') {
-            const on = state.serviceTier === 'fast';
-            return {
-                kind: 'handled',
-                message: `Codex Fast mode: ${on ? 'on' : 'off'}`
-            };
+            // SharedCodexRoot maps native null to standard and unknown tiers to null.
+            switch (state.serviceTier) {
+                case 'fast': return { kind: 'handled', message: '当前会话设置为 Fast 档。' };
+                case 'standard': return { kind: 'handled', message: '当前会话设置为标准档。' };
+                case undefined: return { kind: 'handled', message: '当前会话尚未上报服务档位。' };
+                default: return { kind: 'handled', message: '暂时无法识别当前会话上报的服务档位。' };
+            }
         }
         return {
             kind: 'handled',

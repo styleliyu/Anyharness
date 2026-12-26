@@ -26,6 +26,8 @@ data class HubCredentials(
     val jwtObtainedAtMs: Long? = null,
     /** Optional RFC1918 private LAN origin for automatic Wi-Fi direct connect. */
     val lanUrl: String? = null,
+    /** Local only. A fresh explicit pairing gets a new id, silent renewal retains it. */
+    val localPairingId: String? = null,
 )
 
 /**

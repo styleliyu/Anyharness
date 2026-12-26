@@ -1,10 +1,13 @@
 package app.hapi.companion.feature.taskwatch
 
+import app.hapi.companion.fcm.notificationPreview
+import app.hapi.companion.fcm.notificationTitle
 import app.hapi.companion.feature.settings.AlertCategory
 import app.hapi.companion.feature.settings.AlertStyle
 import app.hapi.companion.feature.settings.KeepAliveMode
 import app.hapi.companion.feature.settings.NotificationSettings
 import app.hapi.protocol.wire.PendingRequest
+import app.hapi.protocol.wire.QueueControl
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SyncEvent
@@ -226,5 +229,108 @@ class KeepAliveAndLocalAlertTest {
             openChatSessionId = null,
         )
         assertTrue(completedAlerts.isEmpty())
+    }
+
+    @Test
+    fun `unlocked titles keep meaningful names while dropping identifiers paths and connections`() {
+        val id = "a41638d0-64d5-4fb2"
+        assertEquals("文档校对", notificationTitle(id, " 文档校对\n第二行"))
+        assertEquals("设计图", notificationTitle(id, id, "D:\\Users\\private\\设计图\\"))
+        assertEquals("项目", notificationTitle(id, "Session ${id.take(8)}", "/home/private/项目"))
+        assertEquals("AnyHarness", notificationTitle(id, "https://private.example/?token=secret", "HTTP 503"))
+        assertEquals("AnyHarness", notificationTitle(id, "检查 D:\\Users\\private\\repo"))
+        assertEquals("AnyHarness", notificationTitle(id, "/private/$id"))
+        assertEquals("AnyHarness", notificationTitle(id, "token=internal"))
+        val longTitle = "名".repeat(71) + "😀" + "尾"
+        assertEquals("名".repeat(71) + "…", notificationTitle(id, longTitle))
+        assertEquals("已处理两处问题", notificationPreview("已处理两处问题", id))
+        assertNull(notificationPreview("HTTP 500 at http://127.0.0.1:3000/$id", id))
+    }
+
+    @Test
+    fun `sync errors preserve category routing and dedup but never echo server messages`() {
+        val engine = LocalAlertEngine()
+        val settings = NotificationSettings()
+        val hub = "https://paired.example"
+        val id = "private-session"
+        val window = summary(id).copy(metadata = SessionSummaryMetadata(name = "修复预览", path = "/private/app"))
+        engine.onSessionsSnapshot(hub, listOf(window), settings, false, null)
+        fun alert(body: String) = engine.onSyncErrorEvent(
+            hub,
+            SyncEvent.Toast(data = SyncEvent.Toast.Data("Error $hub", body, id, "$hub/$id")),
+            settings,
+            false,
+            null,
+        )
+        val limit = checkNotNull(alert("429 quota token=secret"))
+        assertEquals("修复预览", limit.title)
+        assertEquals(AlertCategory.ERROR, limit.category)
+        assertEquals(hub, limit.hubUrl)
+        assertEquals(id, limit.sessionId)
+        assertTrue(limit.body.contains("暂时受限"))
+        assertNull(alert("429 quota token=secret"))
+        val failure = checkNotNull(alert("IOException: $hub/$id"))
+        assertTrue(failure.body.contains("遇到问题"))
+        for (event in listOf(limit, failure)) {
+            val visible = event.title + event.body
+            assertFalse(visible.contains(hub))
+            assertFalse(visible.contains(id))
+            assertFalse(visible.contains("secret"))
+            assertFalse(visible.contains("Exception"))
+        }
+    }
+
+    @Test
+    fun `only known permission tools offer actions and each paired computer owns its own slot`() {
+        val hub = "https://one.example"
+        val settings = NotificationSettings()
+        val engine = LocalAlertEngine()
+        engine.onSessionsSnapshot(hub, emptyList(), settings, false, null)
+        val requests = listOf(
+            PendingRequest("read", "permission", "Read", 1L),
+            PendingRequest("question", "input", "request_user_input", 2L),
+            PendingRequest("unknown", "future", "Write", 3L),
+            PendingRequest("invalid", "permission", "Bash --token secret", 4L),
+        )
+        val alerts = engine.onSessionsSnapshot(
+            hub,
+            listOf(summary("same", requests = requests)),
+            settings,
+            false,
+            null,
+        )
+        assertEquals(4, alerts.size)
+        val read = alerts.single { it.includeQuickApprovalActions }
+        assertEquals("read", read.requestId)
+        assertTrue(read.body.contains("Read"))
+        assertTrue(alerts.single { it.isInputRequest }.body.contains("回复"))
+        assertTrue(alerts.none { it.body.contains("secret") || it.body.contains("直接审批") })
+        assertEquals(read.notificationTag, read.copy(title = "重命名").notificationTag)
+        assertFalse(read.notificationTag.contains(hub))
+        assertFalse(read.notificationTag == read.copy(hubUrl = "https://two.example").notificationTag)
+        assertFalse(read.notificationTag == read.copy(requestId = "another").notificationTag)
+    }
+
+    @Test
+    fun `following a different window clears the old task and stale requests have no approval actions`() {
+        val original = WatchTarget("https://one.example", "s1", overlay = true, taskId = "task-1")
+        assertEquals(original, original.followSession("s1"))
+        val next = original.followSession("s2")
+        assertEquals("s2", next.sessionId)
+        assertNull(next.taskId)
+        assertEquals(original.hubUrl, next.hubUrl)
+        val pending = TaskWatchState(stage = WatchStage.Approval, requestId = "req")
+        assertTrue(pending.canShowNotificationActions(true))
+        assertFalse(pending.canShowNotificationActions(false))
+        assertFalse(pending.copy(question = true).canShowNotificationActions(true))
+        assertFalse(pending.copy(requestId = " ").canShowNotificationActions(true))
+        for (stage in WatchStage.entries.filterNot { it == WatchStage.Approval }) {
+            assertFalse(pending.copy(stage = stage).canShowNotificationActions(true))
+        }
+        val queue = QueueControl(1L, "held", "pending", "runtime", operationId = "op", action = "stop")
+        val checking = TaskWatchState(stage = WatchStage.Syncing, queueControl = queue)
+        assertTrue(checking.canShowNotificationActions(false))
+        assertFalse(checking.copy(stage = WatchStage.Disconnected).canShowNotificationActions(true))
+        assertFalse(checking.copy(queueControl = queue.copy(phase = "synced")).canShowNotificationActions(true))
     }
 }

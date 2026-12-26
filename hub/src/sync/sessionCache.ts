@@ -1,5 +1,12 @@
-import { mergeReadState, sanitizeSessionTitle } from '@hapi/protocol'
-import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
+import {
+    CleanupSessionRequestSchema,
+    mergeReadState,
+    sanitizeSessionTitle,
+    SESSION_LIFECYCLE_IDLE,
+    SESSION_LIFECYCLE_RUNNING,
+    type CleanupSessionRequest,
+    type SessionAlivePayload
+} from '@hapi/protocol'
 import { AgentStateSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
 import type { BackgroundTask, CodexCollaborationMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store } from '../store'
@@ -413,9 +420,7 @@ export class SessionCache {
         if (patch.model !== undefined) session.model = patch.model
         if (patch.modelReasoningEffort !== undefined) session.modelReasoningEffort = patch.modelReasoningEffort
         if (patch.effort !== undefined) session.effort = patch.effort
-        if (Object.prototype.hasOwnProperty.call(patch, 'serviceTier')) {
-            session.serviceTier = patch.serviceTier ?? null
-        }
+        if (patch.serviceTier !== undefined) session.serviceTier = patch.serviceTier
         if (patch.permissionMode !== undefined) session.permissionMode = patch.permissionMode
         if (patch.collaborationMode !== undefined) session.collaborationMode = patch.collaborationMode
         if (patch.backgroundTaskCount !== undefined) session.backgroundTaskCount = patch.backgroundTaskCount
@@ -443,18 +448,7 @@ export class SessionCache {
         return true
     }
 
-    handleSessionAlive(payload: {
-        sid: string
-        time: number
-        thinking?: boolean
-        mode?: 'local' | 'remote'
-        permissionMode?: PermissionMode
-        model?: string | null
-        modelReasoningEffort?: string | null
-        effort?: string | null
-        serviceTier?: string | null
-        collaborationMode?: CodexCollaborationMode
-    }): void {
+    handleSessionAlive(payload: SessionAlivePayload): void {
         const t = clampAliveTime(payload.time)
         if (!t) return
 
@@ -931,8 +925,11 @@ export class SessionCache {
 
         const appliedAt = Date.now()
         if (config.permissionMode !== undefined) {
+            if (!this.persistPreferredPermissionMode(session, config.permissionMode)) {
+                if (!session.active) session.permissionMode = session.metadata?.preferredPermissionMode
+                throw new Error('Failed to update session permission mode')
+            }
             session.permissionMode = config.permissionMode
-            this.persistPreferredPermissionMode(session, config.permissionMode)
             this.markRuntimeConfigUpdated(sessionId, 'permissionMode', appliedAt)
         }
         if (config.model !== undefined) {
@@ -1478,6 +1475,23 @@ export class SessionCache {
         throw new Error('Session was modified concurrently during reopen rollback')
     }
 
+    cleanupSession(sessionId: string, namespace: string, expected: CleanupSessionRequest): boolean {
+        const session = this.getSessionByNamespace(sessionId, namespace)
+        if (!session || !CleanupSessionRequestSchema.safeParse(expected).success) return false
+        if (session.createdAt !== expected.createdAt || session.updatedAt !== expected.updatedAt
+            || session.metadataVersion !== expected.metadataVersion || session.agentStateVersion !== expected.agentStateVersion
+            || session.contentRevision !== expected.contentRevision) return false
+        if (session.pinned || session.globalPinned || session.active || session.thinking
+            || session.metadata?.lifecycleState === 'archived' || session.metadata?.lifecycleState === SESSION_LIFECYCLE_RUNNING
+            || session.metadata?.codexResumePending
+            || Object.keys(session.agentState?.requests ?? {}).length > 0
+            || (session.backgroundTaskCount ?? 0) !== 0 || session.backgroundTasks?.length) return false
+
+        if (!this.store.sessions.cleanupSession(sessionId, namespace, expected)) return false
+        this.removeDeletedSession(session)
+        return true
+    }
+
     async deleteSession(sessionId: string): Promise<void> {
         const session = this.sessions.get(sessionId)
         if (!session) {
@@ -1493,6 +1507,11 @@ export class SessionCache {
             throw new Error('Failed to delete session')
         }
 
+        this.removeDeletedSession(session)
+    }
+
+    private removeDeletedSession(session: Session): void {
+        const sessionId = session.id
         this.sessions.delete(sessionId)
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
@@ -1770,32 +1789,31 @@ export class SessionCache {
         return changed ? merged : newMetadata
     }
 
-    private persistPreferredPermissionMode(session: Session, permissionMode: PermissionMode): void {
-        const currentMetadata = session.metadata
-        if (!currentMetadata || currentMetadata.preferredPermissionMode === permissionMode) {
-            return
+    private persistPreferredPermissionMode(session: Session, permissionMode: PermissionMode): boolean {
+        if (!session.metadata) return false
+        const prior = session.metadata.preferredPermissionMode
+        if (prior === permissionMode) return true
+
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt++) {
+            const result = this.store.sessions.updateSessionMetadata(
+                session.id,
+                { ...session.metadata, preferredPermissionMode: permissionMode },
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+            if (result.result === 'error' || result.version < session.metadataVersion) return false
+            const parsed = MetadataSchema.safeParse(result.value)
+            if (!parsed.success) return false
+            session.metadata = parsed.data
+            session.metadataVersion = result.version
+            const saved = session.metadata.preferredPermissionMode
+            if (saved === permissionMode) return true
+            // Rebase unrelated updates only. A competing permission change
+            // requires a new user decision before we replace it.
+            if (result.result !== 'version-mismatch' || saved !== prior) return false
         }
-
-        const nextMetadata = { ...currentMetadata, preferredPermissionMode: permissionMode }
-        const result = this.store.sessions.updateSessionMetadata(
-            session.id,
-            nextMetadata,
-            session.metadataVersion,
-            session.namespace,
-            { touchUpdatedAt: false }
-        )
-
-        if (result.result === 'error') {
-            return
-        }
-
-        const parsed = MetadataSchema.safeParse(result.value)
-        if (!parsed.success) {
-            return
-        }
-
-        session.metadata = parsed.data
-        session.metadataVersion = result.version
+        return false
     }
 
     private mergeAgentState(oldState: unknown | null, newState: unknown | null): unknown | null {

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import app.hapi.companion.di.LocalAppGraph
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -51,7 +52,9 @@ internal fun ChatHost(
     onOpenProjectTask: (app.hapi.protocol.wire.HarnessTask) -> Unit = {},
     onOpenRequestSession: (String) -> Unit = {},
     onSwitchSession: ((String) -> Unit)? = null,
-) {
+) = key(hub?.hubUrl, hub?.localPairingId ?: hub?.pairingRevision, viewModel.sessionId) {
+    val graph = LocalAppGraph.current
+    fun currentTarget() = hub == null || graph.isCurrentHub(hub)
     val navigation = rememberNavController()
     val entry by navigation.currentBackStackEntryAsState()
     val reading = rememberTranscriptReadingState(viewModel.sessionId)
@@ -73,6 +76,7 @@ internal fun ChatHost(
     // Keep session events alive while any inspector is covering the conversation.
     LaunchedEffect(viewModel, context) {
         viewModel.events.collect { event ->
+            if (!currentTarget()) return@collect
             when (event) {
                 is ChatEvent.SessionSuperseded -> latestNavigate(event.sessionId)
                 ChatEvent.SessionDeleted -> latestBack()
@@ -87,13 +91,14 @@ internal fun ChatHost(
         latestKeyboard?.hide()
     }
     fun switchAfterSaving(navigate: () -> Unit) {
-        if (switching) return
+        if (switching || !currentTarget()) return
         switching = true
         latestKeyboard?.hide()
         scope.launch {
             try {
-                if (viewModel.persistComposerDraft()) navigate()
-                else snackbar.showSnackbar("新输入尚未保存，请重试后再切换。")
+                val saved = viewModel.persistComposerDraft()
+                if (!currentTarget()) return@launch
+                if (saved) navigate() else snackbar.showSnackbar("新输入尚未保存，请重试后再切换。")
             } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -128,6 +133,12 @@ internal fun ChatHost(
     DisposableEffect(viewModel) {
         viewModel.start()
         onDispose { viewModel.setTranscriptVisible(false) }
+    }
+    val pendingReference by viewModel.fileReferencePending.collectAsState()
+    LaunchedEffect(pendingReference, entry) {
+        if (pendingReference && entry != null && entry?.destination?.route != "thread") {
+            navigation.popBackStack("thread", false)
+        }
     }
     LaunchedEffect(entry?.destination?.route) {
         if (entry?.destination?.route == "thread") {
@@ -366,6 +377,7 @@ internal fun ToolReader(
                     Column {
                         Text(tool.name, style = MaterialTheme.typography.titleMedium)
                         ToolStatusIndicator(tool.state)
+                        remember(tool.name, tool.input) { agentLaunchRequest(tool) }?.let { AgentLaunchSettings(it) }
                         if (path != null && name in setOf("Edit", "MultiEdit", "Write", "NotebookEdit")) {
                             TextButton(onClick = { openFile(path, null) }) { Text(stringResource(R.string.chat_view_current_file)) }
                         }

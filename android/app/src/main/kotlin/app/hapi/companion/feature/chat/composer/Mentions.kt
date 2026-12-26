@@ -1,5 +1,9 @@
 package app.hapi.companion.feature.chat.composer
 
+import app.hapi.companion.feature.home.formatRelativeTime
+import app.hapi.companion.feature.home.sessionDirectoryName
+import app.hapi.companion.feature.home.sessionDisplayStatus
+import app.hapi.companion.feature.home.sessionShortTitle
 import app.hapi.protocol.wire.FileSearchItem
 import app.hapi.protocol.wire.SessionSummary
 import java.text.BreakIterator
@@ -23,7 +27,7 @@ sealed interface MentionSuggestion {
     /** A mentionable conversation; [insertText] is Copy-reference prose. */
     data class SessionMention(
         val id: String,
-        /** Display title (`title || idPrefix8`, web `sessionMention.title`). */
+        /** Human-readable dropdown title. The reference uses its own wire title. */
         val title: String,
         override val key: String,
         override val label: String,
@@ -426,7 +430,9 @@ object Mentions {
     /** Searchable fields — web diverges by also matching worktree/machine labels. */
     private fun sessionSearchFields(session: SessionSummary): List<String> {
         val values = ArrayList<String>()
-        sessionTitle(session).takeIf { it.isNotEmpty() }?.let(values::add)
+        val referenceTitle = sessionTitle(session)
+        values += referenceTitle
+        sessionShortTitle(session).takeIf { it != referenceTitle }?.let(values::add)
         val meta = session.metadata
         if (meta != null) {
             meta.summary?.text?.takeIf { it.isNotEmpty() }?.let(values::add)
@@ -510,18 +516,35 @@ object Mentions {
 
     // ------------------------------------------------------ suggestions --
 
-    /** Dropdown row for a session hit (web: label `@<title|idPrefix8>`, `Session · …`). */
+    /** Dropdown labels are local. Keep the original title, path and peer id in the inserted reference. */
     fun sessionSuggestion(session: SessionSummary): MentionSuggestion.SessionMention {
-        val title = sessionTitle(session)
-        val idPrefix = session.id.take(8)
-        val displayTitle = title.ifEmpty { idPrefix }
+        val ids = listOfNotNull(session.id, session.metadata?.agentSessionId, session.metadata?.machineId)
+        fun displayText(raw: String?): String? {
+            val text = raw?.let(::sanitizeSessionReferenceTitle)?.takeIf { it.isNotEmpty() } ?: return null
+            if (text == "/" || (text.length == 3 && text.endsWith(":/"))) return null
+            return text.takeUnless { ids.any { id -> text.equals(id, true) || text.equals(id.take(8), true) } }
+        }
+
+        val project = displayText(sessionDirectoryName(session))
+        val displayTitle = displayText(sessionShortTitle(session))
+            ?: displayText(session.metadata?.summary?.text)
+            ?: project
+            ?: "未命名窗口"
+        val timestamp = session.updatedAt.takeIf { it > 0 }
+            ?: session.lastUserMessageAt?.takeIf { it > 0 }
+            ?: session.createdAt
+        val description = buildList {
+            add(project?.takeUnless { it.equals(displayTitle, true) } ?: "对话窗口")
+            add(sessionDisplayStatus(session).label)
+            formatRelativeTime(timestamp).takeIf { it.isNotEmpty() }?.let { add(it) }
+        }
         return MentionSuggestion.SessionMention(
             id = session.id,
             title = displayTitle,
             key = "session:${session.id}",
             label = "@$displayTitle",
-            description = if (session.active) "Session · $idPrefix · active" else "Session · $idPrefix",
-            insertText = buildSessionReferenceText(title, session.id),
+            description = description.joinToString(" · "),
+            insertText = buildSessionReferenceText(sessionTitle(session), session.id),
         )
     }
 

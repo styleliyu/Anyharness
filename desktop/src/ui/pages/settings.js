@@ -7,14 +7,91 @@ import {
     escapeHtml,
     showToast
 } from '../store.js';
+import { channelCheckFeedback, connectionInfo, connectionReadings, probeSummary } from '../connectionInfo.js';
+import { closeDisclosureOnEscape } from './connect.js';
 
 function syncIngressModeUi(mode) {
     const active = mode === 'cloudflared' || mode === 'custom' ? mode : 'auto';
     for (const btn of document.querySelectorAll('[data-ingress-mode]')) {
         btn.classList.toggle('active', btn.dataset.ingressMode === active);
+        btn.setAttribute('aria-pressed', String(btn.dataset.ingressMode === active));
     }
     $('ingress-cloudflared-box')?.classList.toggle('hidden', active !== 'cloudflared');
     $('ingress-custom-box')?.classList.toggle('hidden', active !== 'custom');
+}
+
+function clearNetworkEdit() {
+    delete $('advanced-network').dataset.editing;
+    state.urlInputDirty = false;
+    state.cloudflaredDirty = false;
+    $('cloudflared-token-input').value = '';
+    state.proxyGuideExpanded = false;
+    $('proxy-guide-toggle').setAttribute('aria-expanded', 'false');
+    $('proxy-guide-body').classList.add('hidden');
+}
+
+function renderNetworkEditor() {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const cfg = snap.config ?? {};
+    const mode = cfg.ingressMode || (cfg.publicUrl ? 'custom' : 'auto');
+    const panel = $('advanced-network');
+    const title = mode === 'custom' ? '自定义域名' : mode === 'cloudflared' ? 'Cloudflare 隧道' : '自动连接';
+    const draft = panel.dataset.editing;
+    const changed = state.urlInputDirty || state.cloudflaredDirty;
+    setTextIfChanged($('settings-ingress-title'), !snap.config ? '更多连接设置 · 等待服务状态'
+        : '更多连接设置 · ' + title + (changed ? ' · 有未保存的更改' : ''));
+    $('discard-ingress-btn').classList.toggle('hidden', !changed && (!draft || draft === mode));
+    syncIngressModeUi(draft || mode);
+}
+
+function hiddenDirectory(item, index) {
+    const path = escapeHtml(item.path);
+    const leaf = String(item.name || item.path || '').split(/[\\/]/).filter(Boolean).at(-1);
+    const name = escapeHtml(leaf || '工作目录');
+    return `
+        <div class="hidden-row">
+            <details class="technical-panel" data-technical>
+                <summary aria-keyshortcuts="Escape">${name} · 核对位置</summary>
+                <div class="ws-path" id="hidden-path-${index}">${path}</div>
+                <button type="button" class="btn btn-secondary btn-xs" data-ws-toggle="${path}"
+                    data-next-visible="true" aria-describedby="hidden-path-${index}">恢复手机访问</button>
+            </details>
+        </div>
+    `;
+}
+
+let displayedHome;
+let diagnosticSource;
+let logRequest = 0;
+
+function setLogsExpanded(open) {
+    logRequest++;
+    state.logsExpanded = open;
+    $('logs-toggle').setAttribute('aria-expanded', String(open));
+    $('logs-body').classList.toggle('hidden', !open);
+    if (!open) renderLogOutput();
+}
+
+function resetDiagnostics() {
+    setLogsExpanded(false);
+    $('desktop-technical').open = false;
+    state.logEntries = [];
+    state.logFilterKeyword = '';
+    $('log-filter-keyword').value = '';
+}
+
+function settingsEscape(event) {
+    if (event.key !== 'Escape') return;
+    if (state.logsExpanded && event.target.closest('#logs-toggle, #logs-body')) {
+        return closeDisclosureOnEscape(event, 'settings', $('logs-toggle'), () => setLogsExpanded(false));
+    }
+    const panel = event.target.closest('#desktop-technical[open], #ota-qr-wrap[open], #settings-hidden-list details[open]');
+    if (!panel) return;
+    closeDisclosureOnEscape(event, 'settings', panel.querySelector('summary'), () => {
+        panel.open = false;
+        if (panel === $('ota-qr-wrap')) renderOtaCard();
+    });
 }
 
 export function renderSettingsPage() {
@@ -23,7 +100,18 @@ export function renderSettingsPage() {
     const cfg = snap.config ?? {};
     const mode = cfg.ingressMode || (cfg.publicUrl ? 'custom' : 'auto');
 
-    syncIngressModeUi(mode);
+    const homeChanged = snap.home && displayedHome && displayedHome !== snap.home;
+    if (homeChanged || (diagnosticSource !== undefined && diagnosticSource !== state.sessionSource)) resetDiagnostics();
+    diagnosticSource = state.sessionSource;
+    if (homeChanged) {
+        $('advanced-network').open = false;
+        clearNetworkEdit();
+    }
+    if (snap.home) displayedHome = snap.home;
+    renderNetworkEditor();
+    for (const control of document.querySelectorAll('#page-settings [role="switch"], #advanced-network :is(button, input)')) {
+        control.disabled = !snap.config;
+    }
 
     if (!state.urlInputDirty) {
         $('public-url-input').value = cfg.publicUrl || '';
@@ -33,8 +121,8 @@ export function renderSettingsPage() {
         const tokenInput = $('cloudflared-token-input');
         tokenInput.value = '';
         tokenInput.placeholder = snap.hasCloudflaredToken
-            ? '已保存 Tunnel Token（留空保持不变）'
-            : '可选：粘贴 Cloudflare Zero Trust Tunnel Token';
+            ? '已保存令牌，留空保持不变'
+            : '未保存令牌时可留空使用临时隧道';
         const cfUrlInput = $('cloudflared-public-url-input');
         if (cfUrlInput) cfUrlInput.value = cfg.publicUrl || '';
     }
@@ -42,39 +130,46 @@ export function renderSettingsPage() {
     $('sw-lan').setAttribute('aria-checked', String(cfg.lanEnabled !== false));
     $('sw-overlay-vpn')?.setAttribute('aria-checked', String(cfg.allowOverlayVpn === true));
     const lanInfo = snap.ingress?.lan;
-    const lanSub = lanInfo?.ready
-        ? `当前局域网入口：${lanInfo.url}（${lanInfo.interfaceName || '物理网卡'}）`
+    const lanSub = !snap.config ? '暂时无法读取连接方式，请刷新状态后重试。' : lanInfo?.ready
+        ? '同一网络下的手机可以直接连接这台电脑'
         : cfg.lanEnabled !== false
-            ? '启动服务后自动识别本机私有局域网 IPv4（跳过虚拟网卡）'
-            : '已关闭局域网监听，仅通过公网通道访问';
+            ? '启动服务后自动连接可用的局域网'
+            : '已关闭局域网直连，手机需要使用远程连接';
     setTextIfChanged($('settings-lan-sub'), lanSub);
+    const running = snap.phase === 'running';
+    setTextIfChanged($('local-service-address'), snap.phase === 'unavailable' ? '状态未知'
+        : running && snap.port ? `127.0.0.1:${snap.port}` : '未启动');
+    setTextIfChanged($('local-service-pid'), running ? String(snap.hostPid ?? snap.hubPid ?? '—') : '—');
+    setTextIfChanged($('local-service-lan'), connectionInfo(snap).lan || '未连接');
 
-    const net = snap.networkHealth;
-    const probe = snap.endpointProbe;
-    const lanProbe = snap.lanProbe;
+    const { net, probe, lanProbe } = connectionReadings(snap);
     const pill = $('settings-probe-pill');
     const feedback = $('probe-feedback');
-    if (net?.bestLatencyMs != null) {
+    const tunnelFailed = Boolean(running && snap.ingress?.tunnel?.error && mode === 'cloudflared');
+    if (!running) {
+        pill.textContent = snap.phase === 'unavailable' ? '状态未知' : snap.phase === 'starting' ? '启动中' : '未连接';
+        pill.className = 'pill pill-muted';
+    } else if (tunnelFailed) {
+        pill.textContent = lanProbe?.ok ? '仅局域网' : '远程未连通';
+        pill.className = lanProbe?.ok ? 'pill pill-warn' : 'pill pill-terra';
+    } else if (net?.bestLatencyMs != null) {
         pill.textContent = `${net.gradeLabel} · ${net.bestLatencyMs}ms`;
         pill.className = `pill ${net.grade === 'degraded' ? 'pill-warn' : 'pill-sage'}`;
     } else if (probe) {
         pill.textContent = probe.ok ? `可达 · ${probe.latencyMs}ms` : '未连通';
         pill.className = `pill ${probe.ok ? 'pill-sage' : 'pill-terra'}`;
     } else {
-        pill.textContent = mode === 'cloudflared' ? 'cloudflared 模式' : mode === 'custom' ? '待检测' : '双通道自动';
+        pill.textContent = '等待检测';
         pill.className = 'pill pill-muted';
     }
 
-    const lines = [];
-    if (lanProbe) lines.push(`局域网：${lanProbe.message}`);
-    if (probe) lines.push(`公网：${probe.message}`);
-    if (snap.ingress?.tunnel?.error && mode === 'cloudflared') lines.push(`cloudflared：${snap.ingress.tunnel.error}`);
+    const lines = probeSummary(probe, lanProbe, tunnelFailed);
     if (lines.length) {
-        const ok = Boolean(lanProbe?.ok || probe?.ok);
+        const ok = !tunnelFailed && (!lanProbe || lanProbe.ok) && (!probe || probe.ok);
         feedback.className = `probe-feedback ${ok ? 'ok' : 'error'}`;
-        feedback.innerHTML = lines.map(l => `<div><strong>${escapeHtml(l)}</strong></div>`).join('')
-            + (probe?.hint ? `<div class="tiny-note" style="margin-top:3px">${escapeHtml(probe.hint)}</div>` : '');
+        feedback.textContent = lines.join(' · ');
     } else {
+        feedback.textContent = '';
         feedback.classList.add('hidden');
     }
 
@@ -103,63 +198,99 @@ export function renderSettingsPage() {
     const hiddenList = $('settings-hidden-list');
     const hiddenDirs = state.workspaces.filter(w => w.hidden || !w.visible);
     const hiddenHtml = !hiddenDirs.length
-        ? '<div class="empty-inline">当前所有自动发现目录均已对手机开放。</div>'
-        : hiddenDirs.map(item => `
-            <div class="hidden-row">
-                <div>
-                    <div class="pref-title">${escapeHtml(item.name)}</div>
-                    <div class="ws-path">${escapeHtml(item.path)}</div>
-                </div>
-                <button type="button" class="btn btn-secondary btn-xs" data-ws-toggle="${escapeHtml(item.path)}" data-next-visible="true">恢复开放</button>
-            </div>
-        `).join('');
+        ? '<div class="empty-inline">当前没有已隐藏的工作目录。</div>'
+        : hiddenDirs.map(hiddenDirectory).join('');
     setHtmlIfChanged(hiddenList, hiddenHtml);
 
     if (Array.isArray(snap.structuredLogs) && state.logEntries.length === 0 && snap.structuredLogs.length > 0) {
         state.logEntries = snap.structuredLogs.slice(-1000);
     }
     renderLogOutput();
+    if (state.page === 'settings' && !currentOtaCheck()) void refreshOta(true);
+    else renderOtaCard();
+}
+
+function updateBase() {
+    const { lan, remote } = connectionInfo(state.snapshot);
+    return lan || remote;
+}
+
+function currentOtaCheck() {
+    const check = state.otaCheck;
+    return check && check.source === state.sessionSource && check.base === updateBase() ? check : null;
+}
+
+function currentDownload() {
+    const check = currentOtaCheck();
+    if (!check?.base || !check.info?.available) return '';
+    const expected = check.base + '/anyharness/update';
+    try {
+        return new URL(check.info.updateUrl).href === expected ? expected : '';
+    } catch {
+        return '';
+    }
+}
+
+async function refreshOta(silent = false) {
+    const check = { source: state.sessionSource, base: updateBase(), pending: true, info: null };
+    state.otaCheck = check;
     renderOtaCard();
+    try {
+        check.info = await api['ota-info']();
+    } catch {
+        if (!silent && currentOtaCheck() === check) showToast('无法读取手机安装包，请刷新后重试。', true);
+    } finally {
+        check.pending = false;
+        if (state.otaCheck === check) renderOtaCard();
+    }
 }
 
 export function renderOtaCard() {
-    const info = state.otaInfo;
+    const check = currentOtaCheck();
+    const info = check?.info;
     const qrWrap = $('ota-qr-wrap');
     const qrImg = $('ota-qr-img');
     const titleEl = $('ota-version-title');
     const subEl = $('ota-version-sub');
     const copyBtn = $('ota-copy-url-btn');
     if (!titleEl || !subEl) return;
+    const copyable = Boolean(currentDownload());
+    const hasCode = copyable && info.qrDataUrl?.startsWith('data:image/png;base64,');
+    if (!hasCode) qrWrap.open = false;
+    qrWrap.classList.toggle('hidden', !hasCode);
+    if (qrWrap.open && hasCode) {
+        if (qrImg.src !== info.qrDataUrl) qrImg.src = info.qrDataUrl;
+    } else {
+        qrImg.removeAttribute('src');
+    }
+    copyBtn.disabled = !copyable;
+    copyBtn.classList.toggle('hidden', !copyable);
+    $('ota-refresh-btn').disabled = Boolean(check?.pending);
     if (!info) {
-        setTextIfChanged(titleEl, 'Android 配套安装包（OTA）');
-        setTextIfChanged(subEl, '点击「刷新检测」读取本机已构建的 Android 安装包与局域网更新二维码');
-        qrWrap?.classList.add('hidden');
-        copyBtn?.classList.add('hidden');
+        setTextIfChanged(titleEl, 'Android 安装包');
+        setTextIfChanged(subEl, check?.pending ? '正在查找本机安装包…' : '点击「刷新检测」查找本机安装包。');
         return;
     }
     if (!info.available) {
-        setTextIfChanged(titleEl, 'Android 配套安装包（暂未配置）');
-        setTextIfChanged(subEl, info.reason || '尚未发现可分发的 Android APK。');
-        qrWrap?.classList.add('hidden');
-        copyBtn?.classList.add('hidden');
+        setTextIfChanged(titleEl, '暂未发现 Android 安装包');
+        setTextIfChanged(subEl, '请确认已安装完整电脑端，再刷新检测。');
         return;
     }
     const mb = (Number(info.size || 0) / (1024 * 1024)).toFixed(1);
-    setTextIfChanged(titleEl, `Android 配套包 v${info.versionName} (${info.versionCode}) · ${mb} MB`);
-    setTextIfChanged(subEl, info.updateUrl ? `手机扫码或浏览器访问：${info.updateUrl}` : '启动连接服务后即可生成局域网扫码安装入口');
-    if (info.qrDataUrl && qrImg && qrWrap) {
-        qrImg.src = info.qrDataUrl;
-        qrWrap.classList.remove('hidden');
-    } else {
-        qrWrap?.classList.add('hidden');
-    }
-    if (info.updateUrl && copyBtn) copyBtn.classList.remove('hidden');
-    else copyBtn?.classList.add('hidden');
+    setTextIfChanged(titleEl, `Android v${info.versionName} · ${mb} MB`);
+    const action = hasCode ? '扫码或复制链接安装。' : '复制链接，在手机上打开。';
+    setTextIfChanged(subEl, copyable
+        ? (connectionInfo(state.snapshot).lan ? '手机需连接同一网络。' : '可使用远程连接。') + action
+        : state.snapshot?.phase === 'running' ? '下载入口尚未就绪，请检查网络后刷新检测。' : '请先启动连接服务。');
 }
 
 export function renderLogOutput() {
     const out = $('log-output');
     if (!out) return;
+    if (!state.logsExpanded || state.page !== 'settings') {
+        setTextIfChanged(out, '');
+        return;
+    }
     const src = state.logFilterSource || 'all';
     const lvl = state.logFilterLevel || 'all';
     const kw = String(state.logFilterKeyword || '').trim().toLowerCase();
@@ -181,33 +312,56 @@ export function renderLogOutput() {
 }
 
 export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage }) {
+    $('page-settings').addEventListener('keydown', settingsEscape);
+    for (const id of ['desktop-technical', 'ota-qr-wrap']) {
+        $(id).querySelector('summary').setAttribute('aria-keyshortcuts', 'Escape');
+    }
+    $('logs-toggle').setAttribute('aria-controls', 'logs-body');
+    $('logs-toggle').setAttribute('aria-keyshortcuts', 'Escape');
+    $('discard-ingress-btn').addEventListener('click', () => {
+        clearNetworkEdit();
+        renderSettingsPage();
+        $('settings-ingress-title').focus();
+    });
     for (const btn of document.querySelectorAll('[data-ingress-mode]')) {
         btn.addEventListener('click', async () => {
-            const nextMode = btn.dataset.ingressMode;
-            syncIngressModeUi(nextMode);
             if (!state.snapshot?.config) return;
+            const nextMode = btn.dataset.ingressMode;
+            $('advanced-network').dataset.editing = nextMode;
+            renderNetworkEditor();
             if (nextMode === 'auto') {
                 try {
                     await api.apply({ ...state.snapshot.config, ingressMode: 'auto', publicUrl: '' });
-                    state.urlInputDirty = false;
-                    showToast('已切换至默认自动双通道（局域网直连 + 内置中继）');
+                    clearNetworkEdit();
+                    showToast('已切换至自动连接');
                     await refreshAll();
-                } catch (error) {
-                    showToast(error.message || '切换接入模式失败', true);
+                } catch {
+                    delete $('advanced-network').dataset.editing;
+                    renderNetworkEditor();
+                    showToast('切换失败，请检查网络后重试。', true);
                 }
             }
         });
     }
 
-    $('cloudflared-bin-input').addEventListener('input', () => { state.cloudflaredDirty = true; });
-    $('cloudflared-token-input').addEventListener('input', () => { state.cloudflaredDirty = true; });
-    $('cloudflared-public-url-input')?.addEventListener('input', () => { state.cloudflaredDirty = true; });
+    const editTunnel = () => {
+        state.cloudflaredDirty = true;
+        $('advanced-network').dataset.editing = 'cloudflared';
+        renderNetworkEditor();
+    };
+    $('cloudflared-bin-input').addEventListener('input', editTunnel);
+    $('cloudflared-token-input').addEventListener('input', editTunnel);
+    $('cloudflared-public-url-input')?.addEventListener('input', editTunnel);
 
     $('pick-cloudflared-btn').addEventListener('click', async () => {
-        const chosen = await api['choose-program']();
-        if (chosen) {
-            $('cloudflared-bin-input').value = chosen;
-            state.cloudflaredDirty = true;
+        try {
+            const chosen = await api['choose-program']();
+            if (chosen) {
+                $('cloudflared-bin-input').value = chosen;
+                editTunnel();
+            }
+        } catch {
+            showToast('未能选择程序，请重试或手动填写位置。', true);
         }
     });
 
@@ -225,21 +379,22 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
                 cloudflaredToken,
                 publicUrl: hasEffectiveToken ? publicUrl : ''
             });
-            state.cloudflaredDirty = false;
-            showToast('已保存并启用 cloudflared 托管隧道');
+            clearNetworkEdit();
+            showToast('已保存并启用 Cloudflare 隧道');
             await refreshAll();
-        } catch (error) {
-            showToast(error.message || '启用 cloudflared 失败', true);
+        } catch {
+            showToast('隧道未启动，请检查程序位置和连接配置。', true);
         }
     });
 
     $('probe-channels-btn').addEventListener('click', async () => {
         try {
-            await api['probe-channels']();
+            const result = await api['probe-channels']();
             await refreshAll();
-            showToast('已完成双通道延迟探测');
-        } catch (error) {
-            showToast(error.message || '探测失败', true);
+            const { message, error } = channelCheckFeedback(state.snapshot, result);
+            showToast(message, error);
+        } catch {
+            showToast('网络检查失败，请稍后重试。', true);
         }
     });
 
@@ -250,15 +405,16 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
     });
 
     $('logs-toggle').addEventListener('click', async () => {
-        state.logsExpanded = !state.logsExpanded;
-        $('logs-toggle').setAttribute('aria-expanded', String(state.logsExpanded));
-        $('logs-body').classList.toggle('hidden', !state.logsExpanded);
-        if (state.logsExpanded) {
-            try {
-                state.logEntries = await api['logs-query']({ limit: 1000 }) || [];
-            } catch { /* keep existing */ }
-            renderLogOutput();
-        }
+        setLogsExpanded(!state.logsExpanded);
+        if (!state.logsExpanded) return;
+        const request = logRequest;
+        const source = state.sessionSource;
+        setTextIfChanged($('log-output'), '正在读取日志…');
+        const entries = await api['logs-query']({ limit: 1000 }).catch(() => null);
+        if (request !== logRequest || source !== state.sessionSource || !state.logsExpanded || state.page !== 'settings') return;
+        if (Array.isArray(entries)) state.logEntries = entries;
+        else showToast('无法刷新日志，稍后请重新展开。', true);
+        renderLogOutput();
     });
 
     $('log-filter-source')?.addEventListener('change', e => {
@@ -282,12 +438,16 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
         try {
             await api['export-diagnostics']();
             showToast('已复制脱敏诊断包到剪贴板');
-        } catch (error) {
-            showToast(error.message || '导出诊断包失败', true);
+        } catch {
+            showToast('未能复制诊断信息，请稍后重试。', true);
         }
     });
 
-    $('public-url-input').addEventListener('input', () => { state.urlInputDirty = true; });
+    $('public-url-input').addEventListener('input', () => {
+        state.urlInputDirty = true;
+        $('advanced-network').dataset.editing = 'custom';
+        renderNetworkEditor();
+    });
 
     $('save-remote-btn').addEventListener('click', async () => {
         if (!state.snapshot?.config) return;
@@ -295,28 +455,33 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
         const ingressMode = publicUrl ? 'custom' : 'auto';
         try {
             await api.apply({ ...state.snapshot.config, ingressMode, publicUrl });
-            state.urlInputDirty = false;
-            showToast(publicUrl ? '固定 HTTPS 域名已保存并生效' : '已切回自动内置中继');
-            await refreshAll();
-            if (publicUrl) {
-                await api['probe-endpoint'](publicUrl);
-                await refreshAll();
-            }
-        } catch (error) {
-            showToast(error.message || '保存远端地址失败', true);
+            clearNetworkEdit();
+        } catch {
+            showToast('无法确认远程地址。请使用不含路径或参数的 HTTPS 地址。', true);
+            return;
         }
+        await refreshAll();
+        if (!publicUrl) return showToast('已切回自动连接');
+        const probe = await api['probe-endpoint'](publicUrl).catch(() => null);
+        await refreshAll();
+        showToast(probe?.ok ? '域名已保存，远程连接正常' : '域名已保存，尚未连通。请检查网络和域名配置。', !probe?.ok);
     });
 
     $('probe-remote-btn').addEventListener('click', async () => {
-        const target = $('public-url-input').value.trim() || state.snapshot?.publicUrl || '';
+        const target = $('public-url-input').value.trim();
+        if (!target) return showToast('请先填写要检测的 HTTPS 域名。', true);
+        const source = state.sessionSource;
         try {
             const result = await api['probe-endpoint'](target);
-            if (state.snapshot) state.snapshot.endpointProbe = result;
-            renderSettingsPage();
-            renderConnectPage();
-            showToast(result.ok ? `远端入口可达 (${result.latencyMs}ms)` : (result.message || '远端入口暂不可达'), !result.ok);
-        } catch (error) {
-            showToast(error.message || '连通性检测失败', true);
+            if (source !== state.sessionSource || target !== $('public-url-input').value.trim()) return;
+            if (target.replace(/\/$/, '') === connectionInfo(state.snapshot).remote) {
+                state.snapshot.endpointProbe = result;
+                renderSettingsPage();
+                renderConnectPage();
+            }
+            showToast(result.ok ? '远程连接正常' : '连接失败，请检查远程地址和网络。', !result.ok);
+        } catch {
+            showToast('连通性检测失败', true);
         }
     });
 
@@ -331,9 +496,9 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
                 state.snapshot.config[key] = nextVal;
                 showToast('设置已更新');
                 void refreshLight();
-            } catch (error) {
+            } catch {
                 $(id).setAttribute('aria-checked', String(prevVal));
-                showToast(error.message || '更新设置失败', true);
+                showToast('更新设置失败', true);
             }
         });
     };
@@ -346,28 +511,30 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
     bindPrefSwitch('sw-desktop-notifications', 'desktopNotifications');
     bindPrefSwitch('sw-close-to-tray', 'closeToTray');
 
-    const refreshOta = async () => {
-        try {
-            state.otaInfo = await api['ota-info']();
-            renderOtaCard();
-        } catch (error) {
-            showToast(error.message || '检测 Android OTA 信息失败', true);
-        }
-    };
-    $('ota-refresh-btn')?.addEventListener('click', () => { void refreshOta(); });
+    $('ota-qr-wrap').addEventListener('toggle', renderOtaCard);
+    $('ota-refresh-btn')?.addEventListener('click', () => refreshOta());
     $('ota-copy-url-btn')?.addEventListener('click', async () => {
-        const url = state.otaInfo?.updateUrl;
-        if (!url) return;
+        const url = currentDownload();
+        if (!url) {
+            renderOtaCard();
+            showToast('下载入口已变化，请重新检测后再复制。', true);
+            return;
+        }
         try {
             await api['copy-text'](url);
-            showToast('已复制 Android OTA 下载页面链接');
-        } catch (error) {
-            showToast(error.message || '复制失败', true);
+            showToast('已复制手机安装包下载链接');
+        } catch {
+            showToast('复制失败', true);
         }
     });
-    void refreshOta();
 
-    $('open-data-btn').addEventListener('click', () => api['open-data']());
+    $('open-data-btn').addEventListener('click', async () => {
+        try {
+            await api['open-data']();
+        } catch {
+            showToast('未能打开数据目录，请确认目录仍可访问。', true);
+        }
+    });
     $('purge-legacy-btn')?.addEventListener('click', async () => {
         const btn = $('purge-legacy-btn');
         if (btn) btn.disabled = true;
@@ -378,12 +545,12 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
             setTextIfChanged(
                 $('storage-legacy-summary'),
                 deleted > 0
-                    ? `已清理 ${deleted} 条旧版冗余历史缓存（释放 ${freedKb} KB），待发与定时任务已保留。`
-                    : '当前已无旧版冗余历史缓存，磁盘处于最精简状态。'
+                    ? `已清理 ${deleted} 条旧版缓存，释放 ${freedKb} KB。待发消息和计划发送已保留。`
+                    : '没有需要清理的旧版缓存。'
             );
             showToast(deleted > 0 ? `已清理 ${deleted} 条旧版缓存` : '当前无旧版冗余缓存可清理');
-        } catch (error) {
-            showToast(error.message || '清理旧版历史缓存失败', true);
+        } catch {
+            showToast('清理未确认，请重新检查旧版缓存。', true);
         } finally {
             if (btn) btn.disabled = false;
         }
@@ -392,8 +559,8 @@ export function bindSettingsEvents({ refreshAll, refreshLight, renderConnectPage
         try {
             await api.rotate();
             await refreshAll();
-        } catch (error) {
-            showToast(error.message || '请先停止服务再更换凭据', true);
+        } catch {
+            showToast('更换失败，请先停止服务再重试。', true);
         }
     });
 }

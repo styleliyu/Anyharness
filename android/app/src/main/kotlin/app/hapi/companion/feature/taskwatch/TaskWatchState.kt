@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.taskwatch
 
+import app.hapi.companion.fcm.notificationTitle
 import app.hapi.protocol.chat.isAskUserQuestionToolName
 import app.hapi.protocol.chat.isRequestUserInputToolName
 import app.hapi.protocol.wire.HarnessTask
@@ -54,6 +55,21 @@ data class TaskWatchState(
     val requestSessionId: String? = null,
 )
 
+/** An in-flight queue check is safe during resync. Stale prompts must never offer approval. */
+internal fun TaskWatchState.canShowNotificationActions(quickApprovalActionsEnabled: Boolean): Boolean = when (stage) {
+    WatchStage.Disconnected, WatchStage.Unavailable, WatchStage.Error, WatchStage.Stopped -> false
+    WatchStage.Syncing -> queueControl?.settled == false && queueControl.operationId != null
+    WatchStage.Approval -> quickApprovalActionsEnabled && !question && !requestId.isNullOrBlank()
+    WatchStage.Input -> false
+    WatchStage.Running, WatchStage.Idle -> requestId == null
+}
+
+internal fun WatchTarget.followSession(nextSessionId: String): WatchTarget = copy(
+    sessionId = nextSessionId,
+    taskId = taskId.takeIf { sessionId == nextSessionId },
+    expandImmediately = false,
+)
+
 internal fun taskWatchState(task: HarnessTask): TaskWatchState {
     val status = task.status
     val request = status?.takeIf { it.phase == "waiting" }?.requests?.firstOrNull()
@@ -68,14 +84,20 @@ internal fun taskWatchState(task: HarnessTask): TaskWatchState {
         else -> WatchStage.Syncing
     }
     return TaskWatchState(
-        title = task.title,
+        title = notificationTitle(
+            task.sessionId ?: task.session?.id,
+            task.title.takeUnless { it == task.taskId },
+            task.session?.metadata?.name,
+            task.session?.metadata?.summary?.text,
+            task.session?.metadata?.path,
+        ),
         flavor = task.session?.metadata?.flavor,
         directoryName = task.session?.metadata?.path?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() },
         stage = stage,
         pending = status?.requests?.size ?: 0,
         startedAt = status?.startedAt?.takeIf { stage == WatchStage.Running },
         syncedAt = status?.observedAt,
-        requestId = request?.requestId,
+        requestId = request?.takeIf { it.kind == "permission" || it.kind == "input" }?.requestId,
         question = request?.kind == "input",
         requestSessionId = request?.sessionId,
         mainSessionId = task.sessionId,
@@ -127,10 +149,13 @@ internal fun taskWatchState(
         queueControl = session?.queueControl,
         requestId = first?.key,
         question = first?.value?.tool?.let { isAskUserQuestionToolName(it) || isRequestUserInputToolName(it) } == true,
-        title = session?.metadata?.name?.takeIf { it.isNotBlank() }
-            ?: session?.metadata?.summary?.text?.takeIf { it.isNotBlank() }
-            ?: dirName
-            ?: "AnyHarness",
+        title = notificationTitle(
+            session?.id,
+            session?.metadata?.name,
+            session?.metadata?.summary?.text,
+            session?.metadata?.worktree?.basePath,
+            session?.metadata?.path,
+        ),
         flavor = session?.metadata?.flavor,
         directoryName = dirName,
         stage = stage,

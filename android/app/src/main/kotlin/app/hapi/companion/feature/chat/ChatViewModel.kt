@@ -689,6 +689,24 @@ class ChatViewModel(
     fun insertSavedPrompt(body: String) {
         if (started || !everStarted) composerController.insertSavedPrompt(body)
     }
+    @MainThread
+    internal fun insertReview(body: String): Boolean {
+        if (!started || body.isBlank() || queueController.sendInFlight.value ||
+            composerController.importingShare.value || draftRestore.value != DraftRestore.Ready) return false
+        composerController.insertSavedPrompt(body)
+        return true
+    }
+    private val returnToComposer = MutableStateFlow(false)
+    internal val fileReferencePending = returnToComposer.asStateFlow()
+
+    @MainThread
+    internal fun insertFileReference(body: String): Boolean {
+        if (returnToComposer.value || !insertReview(body)) return false
+        returnToComposer.value = true
+        return true
+    }
+
+    internal fun consumeFileReference(): Boolean = returnToComposer.compareAndSet(true, false)
     fun selectSlashCommand(command: SlashCommand) = composerController.selectSlashCommand(command)
     fun selectMentionSuggestion(suggestion: MentionSuggestion) = composerController.selectMentionSuggestion(suggestion)
     fun setPendingSchedule(pending: PendingSchedule?) = composerController.setPendingSchedule(pending)
@@ -808,6 +826,12 @@ class ChatViewModel(
     // ---------------------------------------------------------- permissions --
 
     internal fun resolvePermission(requestId: String, action: PermissionAction, review: ChatPermissionReview) {
+        if ((action == PermissionAction.AllowForSession || action == PermissionAction.AllowAllEdits) &&
+            usesRequestScopedPermissions(review.displayed.metadata?.flavor)
+        ) {
+            _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionOnceOnly))
+            return
+        }
         permissionOverrides.update { current ->
             if (requestId in current) return
             current + (requestId to PermissionRowOverride.Resolving)
@@ -815,7 +839,7 @@ class ChatViewModel(
         scope.launch {
             if (!verifyPermissionTarget(review, requestId)) {
                 permissionOverrides.update { it - requestId }
-                _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed("未能核对当前连接、目录和请求，尚未提交。请重新核对。")))
+                _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed(notSubmitted = true)))
                 return@launch
             }
             try {
@@ -841,7 +865,7 @@ class ChatViewModel(
                     _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionAlreadyHandled))
                 } else {
                     permissionOverrides.update { it - requestId }
-                    _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed(error.message)))
+                    _events.tryEmit(ChatEvent.Notice(ChatNotice.PermissionRequestFailed()))
                 }
                 return@launch
             }
@@ -882,7 +906,7 @@ class ChatViewModel(
         val flavor = displayed.metadata?.flavor
         val request = displayed.agentState?.requests?.get(requestId)
         val toolName = request?.tool
-        val codexUx = isCodexPermissionUx(flavor, toolName)
+        val codexUx = !usesRequestScopedPermissions(flavor) && isCodexPermissionUx(flavor, toolName)
         return when (action) {
             PermissionAction.Allow ->
                 if (codexUx) ApprovePermissionRequest(decision = "approved")
@@ -1187,12 +1211,12 @@ class ChatViewModel(
         val summary = inputs.summary
         val title = detail?.let(::detailTitle)
             ?: summary?.let(SessionListViewModel::sessionTitle)
-            ?: sessionId.take(8)
+            ?: "对话"
         val flavor = detail?.metadata?.flavor ?: summary?.metadata?.flavor
         val machineId = detail?.metadata?.machineId ?: summary?.metadata?.machineId
         val machineLabel = machineId?.let { id ->
             val metadata = inputs.machines.firstOrNull { it.id == id }?.metadata
-            metadata?.displayName?.takeIf { it.isNotBlank() } ?: metadata?.host ?: id.take(8)
+            metadata?.displayName?.takeIf { it.isNotBlank() } ?: metadata?.host?.takeIf { it.isNotBlank() }
         }
         val worktree = (detail?.metadata?.worktree ?: summary?.metadata?.worktree)
             ?.let { it.name.ifBlank { it.branch } }

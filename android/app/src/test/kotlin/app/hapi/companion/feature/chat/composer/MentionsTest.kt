@@ -4,6 +4,7 @@ import app.hapi.protocol.wire.FileSearchItem
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SummaryText
+import app.hapi.protocol.wire.WorktreeMetadata
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -599,7 +600,8 @@ class MentionsTest {
         val activeRow = Mentions.sessionSuggestion(active)
         assertEquals("session:aaa-active", activeRow.key)
         assertEquals("@Peer #921: scratchlist", activeRow.label)
-        assertEquals("Session · aaa-acti · active", activeRow.description)
+        assertTrue(activeRow.description.startsWith("a · 本轮结束 · "))
+        assertFalse(activeRow.description.contains("aaa-acti"))
         assertEquals(
             "See session \"Peer #921: scratchlist\" (/sessions/aaa-active) for context." +
                 Mentions.SESSION_REFERENCE_STEER_SUFFIX,
@@ -607,7 +609,7 @@ class MentionsTest {
         )
 
         val idle = sessions.first { it.id == "bbb-recent" }
-        assertEquals("Session · bbb-rece", Mentions.sessionSuggestion(idle).description)
+        assertTrue(Mentions.sessionSuggestion(idle).description.startsWith("b · 已停止 · "))
     }
 
     @Test
@@ -618,13 +620,69 @@ class MentionsTest {
     }
 
     @Test
-    fun `sessionSuggestion falls back to the id prefix for untitled rows`() {
+    fun `sessionSuggestion uses the project or unnamed label while preserving the reference id prefix`() {
         val untitled = makeSession(
             id = "abcdefgh1234",
             metadata = SessionSummaryMetadata(path = "/w/deep"),
         )
-        // Path tail wins the title; a metadata-less row shows the id prefix.
         assertEquals("@deep", Mentions.sessionSuggestion(untitled).label)
-        assertEquals("@abcdefgh", Mentions.sessionSuggestion(makeSession("abcdefgh1234")).label)
+        val row = Mentions.sessionSuggestion(makeSession("abcdefgh1234"))
+        assertEquals("@未命名窗口", row.label)
+        assertEquals("未命名窗口", row.title)
+        assertEquals("对话窗口 · 已停止", row.description)
+        assertEquals(
+            "See session \"abcdefgh\" (/sessions/abcdefgh1234) for context." + Mentions.SESSION_REFERENCE_STEER_SUFFIX,
+            row.insertText,
+        )
+    }
+
+    @Test
+    fun `active lookups by id or visible fallback retain the exact peer target`() {
+        val first = makeSession("abcdefgh-FIRST")
+        val second = makeSession("abcdefgh-SECOND")
+        val pool = listOf(first, second)
+        assertEquals(2, Mentions.sessionSuggestions(pool, "未命名窗口").size)
+        assertEquals(2, Mentions.sessionSuggestions(pool, "ABCDEFGH").size)
+        val row = Mentions.sessionSuggestions(pool, "abcdefgh-second").single()
+        assertEquals(second.id, row.id)
+        assertEquals("session:abcdefgh-SECOND", row.key)
+        assertFalse("abcdefgh" in row.label + row.description)
+        assertEquals(Mentions.buildSessionReferenceText("abcdefgh", second.id), row.insertText)
+    }
+
+    @Test
+    fun `windows and worktree labels show project names without rewriting the citation`() {
+        val metadata = SessionSummaryMetadata(
+            path = "D:\\private\\worktrees\\fix",
+            worktree = WorktreeMetadata(basePath = "D:\\private\\工作项目", branch = "bugfix", name = "fix"),
+            name = "修正\n预览",
+            flavor = "internal-flavor",
+            lifecycleState = "archived",
+        )
+        val session = makeSession("session-secret", metadata = metadata)
+        val row = Mentions.sessionSuggestion(session)
+        assertEquals("@修正 预览", row.label)
+        assertEquals("工作项目 · 已归档", row.description)
+        assertEquals(Mentions.buildSessionReferenceText("修正\n预览", session.id), row.insertText)
+        val pathOnly = session.copy(metadata = metadata.copy(name = null, worktree = null))
+        val pathRow = Mentions.sessionSuggestion(pathOnly)
+        assertEquals("@fix", pathRow.label)
+        assertEquals("对话窗口 · 已归档", pathRow.description)
+        assertEquals(Mentions.buildSessionReferenceText(metadata.path, session.id), pathRow.insertText)
+    }
+
+    @Test
+    fun `raw identifier titles use a summary and the last known activity when available`() {
+        val session = makeSession(
+            id = "12345678-other",
+            metadata = SessionSummaryMetadata(path = "/", name = "12345678", summary = SummaryText("总结上周")),
+        ).copy(lastUserMessageAt = System.currentTimeMillis())
+        val row = Mentions.sessionSuggestion(session)
+        assertEquals("@总结上周", row.label)
+        assertEquals("对话窗口 · 已停止 · 刚刚", row.description)
+        assertEquals(Mentions.buildSessionReferenceText("12345678", session.id), row.insertText)
+        val agentId = "private-peer-identity"
+        val unnamed = session.copy(metadata = SessionSummaryMetadata(path = "C:\\", name = agentId, agentSessionId = agentId))
+        assertEquals("@未命名窗口", Mentions.sessionSuggestion(unnamed).label)
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -31,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -65,7 +67,7 @@ import app.hapi.protocol.wire.FileSearchItem
 fun FilesScreen(
     viewModel: FilesViewModel,
     onBack: () -> Unit,
-    onOpenFile: (path: String, staged: Boolean?) -> Unit,
+    onOpenFile: (path: String, staged: Boolean?, originalPath: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     DisposableEffect(viewModel) {
@@ -115,17 +117,19 @@ fun FilesScreen(
                 Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text(stringResource(R.string.files_tab_search)) })
             }
             when (tab) {
-                0 -> ChangesTab(changes, onOpenFile)
+                0 -> ChangesTab(changes, onOpenFile, onRetry = viewModel::refreshChanges)
                 1 -> BrowseTab(
                     browse,
                     onToggleDirectory = viewModel::toggleDirectory,
                     onToggleHidden = viewModel::setShowHidden,
-                    onOpenFile = { path -> onOpenFile(path, null) },
+                    onRetry = viewModel::retryDirectory,
+                    onOpenFile = { path -> onOpenFile(path, null, null) },
                 )
                 else -> SearchTab(
                     search,
                     onQueryChange = viewModel::setSearchQuery,
-                    onOpenFile = { path -> onOpenFile(path, null) },
+                    onRetry = viewModel::refreshSearch,
+                    onOpenFile = { path -> onOpenFile(path, null, null) },
                 )
             }
         }
@@ -137,17 +141,17 @@ fun FilesScreen(
 @Composable
 private fun ChangesTab(
     state: ChangesUiState,
-    onOpenFile: (path: String, staged: Boolean?) -> Unit,
+    onOpenFile: (path: String, staged: Boolean?, originalPath: String?) -> Unit,
+    onRetry: () -> Unit,
 ) {
     val colors = MaterialTheme.hapi
 
     Column(modifier = Modifier.fillMaxSize()) {
-        state.error?.let { ErrorBanner(it) }
-
         when {
             state.loading && state.status == null -> CenteredProgress()
-            state.status == null -> CenteredHint(stringResource(R.string.files_git_unavailable))
+            state.status == null -> ErrorBanner(state.error ?: stringResource(R.string.files_git_unavailable), onRetry)
             else -> {
+                state.error?.let { ErrorBanner(it, onRetry) }
                 val status = state.status
 
                 Row(
@@ -194,7 +198,7 @@ private fun ChangesTab(
                                 key = { "staged-${status.stagedFiles[it].fullPath}-$it" },
                             ) { index ->
                                 val file = status.stagedFiles[index]
-                                GitFileRow(file) { onOpenFile(file.fullPath, true) }
+                                GitFileRow(file) { onOpenFile(file.fullPath, true, file.renameSource) }
                             }
                         }
                         if (status.unstagedFiles.isNotEmpty()) {
@@ -206,7 +210,7 @@ private fun ChangesTab(
                                 key = { "unstaged-${status.unstagedFiles[it].fullPath}-$it" },
                             ) { index ->
                                 val file = status.unstagedFiles[index]
-                                GitFileRow(file) { onOpenFile(file.fullPath, false) }
+                                GitFileRow(file) { onOpenFile(file.fullPath, false, file.renameSource) }
                             }
                         }
                     }
@@ -297,6 +301,7 @@ private fun BrowseTab(
     state: BrowseUiState,
     onToggleDirectory: (String) -> Unit,
     onToggleHidden: (Boolean) -> Unit,
+    onRetry: (String) -> Unit,
     onOpenFile: (path: String) -> Unit,
 ) {
     val colors = MaterialTheme.hapi
@@ -325,13 +330,18 @@ private fun BrowseTab(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     }
-                    is BrowseRow.Error -> Text(
-                        text = row.message,
+                    is BrowseRow.Empty -> Text(
+                        text = if (row.hasHidden) "此目录只有隐藏项，可开启「显示隐藏文件」" else "此目录下没有可浏览的文件或文件夹",
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
+                        color = colors.hint,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = rowIndent(row.depth) + 16.dp, top = 8.dp, bottom = 8.dp, end = 16.dp),
+                    )
+                    is BrowseRow.Error -> ErrorBanner(
+                        message = row.message,
+                        onRetry = { onRetry(row.parentPath) },
+                        modifier = Modifier.padding(start = rowIndent(row.depth)),
                     )
                 }
             }
@@ -339,7 +349,7 @@ private fun BrowseTab(
     }
 }
 
-private fun rowIndent(depth: Int) = (depth * 16).dp
+private fun rowIndent(depth: Int) = (depth.coerceAtMost(6) * 16).dp
 
 @Composable
 private fun DirectoryRow(row: BrowseRow.Dir, onToggle: (String) -> Unit) {
@@ -402,10 +412,9 @@ private fun FileRow(row: BrowseRow.File, onOpenFile: (String) -> Unit) {
 private fun SearchTab(
     state: SearchUiState,
     onQueryChange: (String) -> Unit,
+    onRetry: () -> Unit,
     onOpenFile: (path: String) -> Unit,
 ) {
-    val colors = MaterialTheme.hapi
-
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = state.query,
@@ -415,17 +424,27 @@ private fun SearchTab(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             placeholder = { Text(stringResource(R.string.files_search_placeholder)) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = if (state.query.isNotEmpty()) {
+                { IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Filled.Close, "清空搜索") } }
+            } else null,
             singleLine = true,
         )
 
         when {
             state.query.isBlank() -> CenteredHint(stringResource(R.string.files_search_hint))
-            state.loading -> CenteredProgress()
-            state.error != null -> ErrorBanner(state.error)
-            state.searched && state.results.isEmpty() -> CenteredHint(stringResource(R.string.files_search_no_match))
-            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(state.results, key = { it.fullPath }) { item ->
-                    SearchResultRow(item) { onOpenFile(item.fullPath) }
+            state.loading || !state.searched -> CenteredProgress()
+            state.error != null -> ErrorBanner(state.error, onRetry)
+            state.results.isEmpty() -> CenteredHint(stringResource(R.string.files_search_no_match))
+            else -> {
+                val count = state.results.size
+                SectionHeader(
+                    if (state.limitReached) "已显示 $count 个文件 · 已达上限，可补充路径缩小范围"
+                    else "找到 $count 个文件",
+                )
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(state.results, key = { it.fullPath }) { item ->
+                        SearchResultRow(item) { onOpenFile(item.fullPath) }
+                    }
                 }
             }
         }
@@ -458,16 +477,23 @@ private fun SearchResultRow(item: FileSearchItem, onClick: () -> Unit) {
 // ------------------------------------------------------------------ misc --
 
 @Composable
-private fun ErrorBanner(message: String) {
-    Text(
-        text = message,
-        fontSize = 12.sp,
-        color = MaterialTheme.colorScheme.onErrorContainer,
-        modifier = Modifier
+private fun ErrorBanner(message: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val foreground = MaterialTheme.colorScheme.onErrorContainer
+    Row(
+        modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.errorContainer)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+            .padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = message,
+            fontSize = 12.sp,
+            color = foreground,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+        )
+        TextButton(onClick = onRetry) { Text("重试", color = foreground) }
+    }
 }
 
 @Composable

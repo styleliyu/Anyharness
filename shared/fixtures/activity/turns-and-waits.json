@@ -1,0 +1,73 @@
+{
+    "fixtureVersion": 1,
+    "response": {
+        "generatedAt": 1790604801000,
+        "sessions": [
+            {
+                "agentSessionId": "thread-1",
+                "flavor": "codex",
+                "host": "studio.local",
+                "id": "session-1",
+                "machineId": "studio",
+                "machineName": "工作电脑",
+                "path": "D:/demo",
+                "title": "核对改动",
+                "turns": [
+                    {
+                        "end": 1790000005000,
+                        "endReason": "idle",
+                        "start": 1789999998000,
+                        "startedBy": "hub_prompt"
+                    },
+                    {
+                        "end": null,
+                        "endReason": null,
+                        "start": 1790604797000,
+                        "startedBy": "agent"
+                    }
+                ],
+                "waits": [
+                    {
+                        "end": 1790000002000,
+                        "kind": "input",
+                        "start": 1789999999000,
+                        "tool": "AskUserQuestion"
+                    },
+                    {
+                        "end": 1790000003000,
+                        "kind": "permission",
+                        "start": 1790000001000,
+                        "tool": "Bash"
+                    },
+                    {
+                        "end": null,
+                        "kind": "permission",
+                        "start": 1790604799000,
+                        "tool": "Edit"
+                    }
+                ]
+            },
+            {
+                "agentSessionId": null,
+                "flavor": null,
+                "host": null,
+                "id": "session-2",
+                "machineId": null,
+                "machineName": null,
+                "path": null,
+                "title": null,
+                "turns": [
+                    {
+                        "end": 1790000009000,
+                        "endReason": "hub_restart",
+                        "start": 1790000007000,
+                        "startedBy": "patch"
+                    }
+                ],
+                "waits": []
+            }
+        ],
+        "since": 1790000000000,
+        "until": 1790604800000
+    }
+}

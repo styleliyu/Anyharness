@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.chat
 
+import app.hapi.companion.feature.chat.blocks.transcriptEventPresentation
 import app.hapi.protocol.chat.AgentEventBlock
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AgentTextBlock
@@ -7,7 +8,6 @@ import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
-import app.hapi.protocol.chat.getEventPresentation
 
 internal fun VisibleChatBlock.hasPendingApproval(overrides: Map<String, PermissionRowOverride>): Boolean = when (this) {
     is ToolCallBlock -> tool.permission?.let {
@@ -27,11 +27,10 @@ object TranscriptExporter {
     fun findMatchingBlockIndices(blocks: List<VisibleChatBlock>, query: String): List<Int> {
         val needle = query.trim()
         if (needle.isEmpty()) return emptyList()
+        val matcher = TranscriptMatcher(needle)
         val matches = mutableListOf<Int>()
         blocks.forEachIndexed { index, block ->
-            if (searchableTextOf(block).contains(needle, ignoreCase = true)) {
-                matches += index
-            }
+            if (matcher.find(block) != null) matches += index
         }
         return matches
     }
@@ -74,7 +73,7 @@ object TranscriptExporter {
                     append("- **[工具组]** 共 ").append(block.summary.totalTools).append(" 项操作\n\n")
                 }
                 is AgentEventBlock -> {
-                    val presentation = getEventPresentation(block.event)
+                    val presentation = transcriptEventPresentation(block.event)
                     if (presentation.text.isNotBlank()) {
                         append("> ").append(presentation.text).append("\n\n")
                     }
@@ -84,22 +83,4 @@ object TranscriptExporter {
             }
         }
     }.trimEnd() + "\n"
-
-    private fun searchableTextOf(block: VisibleChatBlock): String = when (block) {
-        is UserTextBlock -> block.text
-        is AgentTextBlock -> block.text
-        is AgentReasoningBlock -> block.text
-        is ToolCallBlock -> buildString {
-            append(block.tool.name)
-            block.tool.description?.let { append(' ').append(it) }
-            block.tool.nativeTitle?.let { append(' ').append(it) }
-            block.tool.input?.let { append(' ').append(it.toString()) }
-            block.tool.result?.let { append(' ').append(it.toString()) }
-        }
-        is ToolGroupBlock -> block.tools.joinToString(" ") { t ->
-            listOfNotNull(t.tool.name, t.tool.description, t.tool.nativeTitle).joinToString(" ")
-        }
-        is AgentEventBlock -> getEventPresentation(block.event).text
-        else -> ""
-    }
 }

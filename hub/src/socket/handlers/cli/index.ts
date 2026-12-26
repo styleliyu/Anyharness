@@ -1,4 +1,5 @@
-import type { BackgroundTask, CodexCollaborationMode, PermissionMode } from '@hapi/protocol/types'
+import type { SessionAlivePayload } from '@hapi/protocol'
+import type { BackgroundTask } from '@hapi/protocol/types'
 import type { Store, StoredMachine, StoredSession } from '../../../store'
 import type { RpcRegistry } from '../../rpcRegistry'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -11,18 +12,6 @@ import { registerRpcHandlers } from './rpcHandlers'
 import { registerSessionHandlers } from './sessionHandlers'
 import { cleanupTerminalHandlers, registerTerminalHandlers } from './terminalHandlers'
 import { sessionDeletionEpoch } from '../../../store/sessionInvalidation'
-
-type SessionAlivePayload = {
-    sid: string
-    time: number
-    thinking?: boolean
-    mode?: 'local' | 'remote'
-    permissionMode?: PermissionMode
-    model?: string | null
-    modelReasoningEffort?: string | null
-    effort?: string | null
-    collaborationMode?: CodexCollaborationMode
-}
 
 type SessionEndPayload = {
     sid: string

@@ -12,7 +12,7 @@ import { configuration } from '@/configuration'
 import { logger } from '@/ui/logger'
 import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
-import { getProcessStartMarker } from '@/utils/process'
+import { getProcessStartMarkerAsync } from '@/utils/process'
 import { readWorktreeEnv } from '@/utils/worktreeEnv'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
@@ -109,16 +109,20 @@ export function buildMachineMetadata(options?: {
     }
 }
 
-export function buildSessionMetadata(options: {
+export async function buildSessionMetadata(options: {
     flavor: string
     startedBy: SessionStartedBy
     workingDirectory: string
     machineId: string
     now?: number
     metadataOverrides?: Partial<Metadata>
-}): Metadata {
+}): Promise<Metadata> {
     const happyLibDir = runtimePath()
-    const worktreeInfo = readWorktreeEnv()
+    // Only runner-started webhooks need a PID generation for adoption.
+    const [worktreeInfo, hostStartMarker] = await Promise.all([
+        readWorktreeEnv(),
+        options.startedBy === 'runner' ? getProcessStartMarkerAsync(process.pid) : null
+    ])
     const now = options.now ?? Date.now()
 
     return {
@@ -133,13 +137,7 @@ export function buildSessionMetadata(options: {
         happyToolsDir: resolve(happyLibDir, 'tools', 'unpacked'),
         startedFromRunner: options.startedBy === 'runner',
         hostPid: process.pid,
-        // Proves which process generation owns hostPid: the runner adopts an
-        // untracked runner-started webhook only when this matches the live
-        // PID. It never reads the marker of a terminal session, so skip the
-        // probe there (on Windows it is a synchronous PowerShell spawn).
-        ...(options.startedBy === 'runner'
-            ? { hostStartMarker: getProcessStartMarker(process.pid) ?? undefined }
-            : {}),
+        ...(options.startedBy === 'runner' ? { hostStartMarker: hostStartMarker ?? undefined } : {}),
         startedBy: options.startedBy,
         lifecycleState: 'running',
         lifecycleStateSince: now,
@@ -233,7 +231,7 @@ export async function bootstrapSession(options: SessionBootstrapOptions): Promis
         metadata: buildMachineMetadata()
     })
 
-    const metadata = buildSessionMetadata({
+    const metadata = await buildSessionMetadata({
         flavor: options.flavor,
         startedBy,
         workingDirectory,
@@ -286,7 +284,7 @@ export async function bootstrapLazySession(options: SessionBootstrapOptions): Pr
     const api = await ApiClient.create()
     const machineId = await getMachineIdOrExit()
     const machineMetadata = buildMachineMetadata()
-    const metadata = buildSessionMetadata({
+    const metadata = await buildSessionMetadata({
         flavor: options.flavor,
         startedBy,
         workingDirectory,
@@ -399,7 +397,7 @@ export async function bootstrapExistingSession(options: {
             + '(use hub reopen to clear archive metadata first)'
         )
     }
-    const baseMetadata = buildSessionMetadata({
+    const baseMetadata = await buildSessionMetadata({
         flavor: options.flavor,
         startedBy,
         workingDirectory: options.workingDirectory,

@@ -37,21 +37,17 @@ import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.PermissionAction
 import app.hapi.companion.feature.chat.PermissionRowOverride
+import app.hapi.companion.feature.chat.permissions.PermissionVerdicts
+import app.hapi.companion.feature.chat.usesRequestScopedPermissions
 import app.hapi.companion.ui.components.ApprovalButton
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.ChatToolCall
-import app.hapi.protocol.catalog.Flavors
 
 /**
  * Pending-permission footers (B-M3b): the approval buttons for ordinary tool
  * permissions; AskUserQuestion / request_user_input reuse the inline
- * [QuestionAnswerFormView]. Flavor logic mirrors `PermissionFooter.tsx`:
- *
- * - codex family (incl. cursor and codex-dialect tool names): Allow
- *   (`decision: approved`) / Abort (`decision: abort`) + overflow
- *   Allow-for-session (`decision: approved_for_session`);
- * - everyone else: Allow / Deny, with session approval hidden for edits and plan exits.
+ * [QuestionAnswerFormView].
  */
 @Composable
 fun PendingPermissionFooter(
@@ -88,10 +84,6 @@ fun PendingPermissionFooter(
     }
 }
 
-/** `PermissionFooter.isCodexSession` twin (UI button-set selection). */
-private fun isCodexUx(flavor: String?, toolName: String): Boolean =
-    Flavors.isCodexFamily(flavor) || toolName.startsWith("Codex")
-
 private val EDIT_TOOLS = setOf("Edit", "MultiEdit", "Write", "NotebookEdit")
 
 private val HIDE_ALLOW_FOR_SESSION = EDIT_TOOLS +
@@ -113,7 +105,8 @@ internal fun PermissionActionsRow(
         return
     }
     val resolving = override == PermissionRowOverride.Resolving
-    val codex = isCodexUx(flavor, tool.name)
+    val oneShot = usesRequestScopedPermissions(flavor)
+    val codex = PermissionVerdicts.isCodexSession(flavor, tool.name)
     var overflowOpen by remember(requestId) { mutableStateOf(false) }
     var showDenyNote by remember(requestId) { mutableStateOf(false) }
     var denyNote by remember(requestId) { mutableStateOf("") }
@@ -154,7 +147,7 @@ internal fun PermissionActionsRow(
         summary?.invoke()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ApprovalButton(
-                label = stringResource(R.string.chat_perm_allow),
+                label = if (oneShot) "允许一次" else stringResource(R.string.chat_perm_allow),
                 onClick = { onAction(requestId, PermissionAction.Allow) },
                 enabled = !resolving,
             )
@@ -180,7 +173,7 @@ internal fun PermissionActionsRow(
                                 showDenyNote = true
                             },
                         )
-                        if (codex || tool.name !in HIDE_ALLOW_FOR_SESSION) {
+                        if (!oneShot && (codex || tool.name !in HIDE_ALLOW_FOR_SESSION)) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.chat_perm_allow_for_session)) },
                                 onClick = {

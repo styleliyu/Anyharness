@@ -49,6 +49,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
+import app.hapi.companion.HapiApp
 import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.chat.ChatEvent
 import app.hapi.companion.feature.chat.ChatInspectionActions
@@ -88,6 +90,10 @@ import app.hapi.companion.feature.chat.composer.QueuedMessagesBar
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.companion.feature.home.agentDisplayName
 import app.hapi.companion.feature.home.sessionDisplayStatus
+import app.hapi.companion.feature.newsession.isCurrentLaunchAccount
+import app.hapi.companion.feature.newsession.launchAccount
+import app.hapi.companion.feature.newsession.QuickLaunchPermissionChanged
+import app.hapi.companion.feature.newsession.onlineTarget
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.wire.SessionSummary
@@ -168,12 +174,17 @@ internal fun CapsulePanel(
             }
         }
     }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(hub, model) { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var selectedRequest by remember(model.sessionId) { mutableStateOf<String?>(null) }
     var showTitle by remember { mutableStateOf(false) }
     val quotes by model.quotes.collectAsState()
-    var newTask by remember { mutableStateOf<NewTaskChoice?>(null) }
+    val graph = (context.applicationContext as HapiApp).appGraph
+    val account = remember(hub, namespace) { namespace?.let { launchAccount(hub) } }
+    val latestModel by rememberUpdatedState(model)
+    var newTask by remember(hub, account, model) { mutableStateOf<NewTaskChoice?>(null) }
+    fun currentLaunch() = scope.isActive && model === latestModel && account != null &&
+        isCurrentLaunchAccount(graph, hub, account)
 
     val pending = detail?.agentState?.requests.orEmpty().entries.sortedBy { it.value.createdAt ?: 0 }
     val activeRequest = pending.firstOrNull { it.key == selectedRequest } ?: pending.firstOrNull()
@@ -193,7 +204,19 @@ internal fun CapsulePanel(
         scope.launch {
             try { error = null; block() }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { error = failure.message ?: "操作失败" }
+            catch (_: Exception) { error = "未能确认操作结果，请打开窗口核对。" }
+        }
+    }
+
+    fun chooseTaskAgent(machine: String, path: String) {
+        action {
+            val owner = checkNotNull(account)
+            check(currentLaunch() && path.isNotBlank())
+            val target = checkNotNull(hub.machineStore.machines.value.onlineTarget(machine, owner.namespace))
+            val available = hub.session.api.getMachineAgentAvailability(machine).agents.filter { it.available }
+            if (currentLaunch() && hub.machineStore.machines.value.onlineTarget(machine, owner.namespace)?.createdAt == target.createdAt) {
+                newTask = NewTaskChoice(machine, path, available.map { it.agent }, target.createdAt)
+            }
         }
     }
 
@@ -301,11 +324,18 @@ internal fun CapsulePanel(
         )
     }
     newTask?.let { choice ->
-        NewTaskDialog(choice, prefs, onDismiss = { newTask = null }) { agent ->
+        val owner = account ?: return@let
+        val storage = remember(hub, owner) { graph.newSessionPrefs(hub, owner) }
+        NewTaskDialog(choice, prefs, storage, onDismiss = { newTask = null }) { approval ->
+            if (newTask != choice || !currentLaunch()) return@NewTaskDialog
             newTask = null
             action {
-                val id = createDirectoryTask(context, hub, prefs, choice, agent)
-                onSelect(id, true)
+                try {
+                    val id = createDirectoryTask(context, hub, prefs, choice, approval, owner, ::currentLaunch)
+                    if (currentLaunch()) onSelect(id, true)
+                } catch (_: QuickLaunchPermissionChanged) {
+                    if (currentLaunch()) error = "启动权限已变化，请重新选择助手并核对权限。"
+                }
             }
         }
     }
@@ -566,12 +596,7 @@ internal fun CapsulePanel(
                                 onClose = onStop,
                                 selectedSessionId = model.sessionId,
                                 initialDirectory = detail?.metadata?.let { it.machineId.orEmpty() to it.path },
-                                onNew = { machine, path ->
-                                    action {
-                                        val available = hub.session.api.getMachineAgentAvailability(machine).agents.filter { it.available }
-                                        newTask = NewTaskChoice(machine, path, available.map { it.agent })
-                                    }
-                                },
+                                onNew = ::chooseTaskAgent,
                             )
 
                             "request" -> activeRequest?.let { entry ->
@@ -759,10 +784,7 @@ internal fun CapsulePanel(
                                                 val machine = detail?.metadata?.machineId
                                                 val path = detail?.metadata?.path
                                                 if (!machine.isNullOrBlank() && !path.isNullOrBlank()) {
-                                                    action {
-                                                        val available = hub.session.api.getMachineAgentAvailability(machine).agents.filter { it.available }
-                                                        newTask = NewTaskChoice(machine, path, available.map { it.agent })
-                                                    }
+                                                    chooseTaskAgent(machine, path)
                                                 } else {
                                                     module = "tasks"
                                                 }

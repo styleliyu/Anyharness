@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
-import { MAX_WORKSPACE_FILE_READ_BYTES } from '@hapi/protocol/apiTypes'
+import { GitDiffFileRequestSchema, MAX_WORKSPACE_FILE_READ_BYTES } from '@hapi/protocol/apiTypes'
 import { z } from 'zod'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
@@ -272,17 +272,18 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             return c.json({ success: false, error: 'Session path not available' })
         }
 
-        const parsed = filePathSchema.safeParse(c.req.query())
+        const originalPath = c.req.query('originalPath')
+        const parsed = GitDiffFileRequestSchema.safeParse({
+            cwd: sessionPath,
+            filePath: c.req.query('path'),
+            ...(originalPath === undefined ? {} : { originalPath }),
+            staged: parseBooleanParam(c.req.query('staged'))
+        })
         if (!parsed.success) {
             return c.json({ error: 'Invalid file path' }, 400)
         }
 
-        const staged = parseBooleanParam(c.req.query('staged'))
-        const result = await runRpc(() => engine.getGitDiffFile(sessionResult.sessionId, {
-            cwd: sessionPath,
-            filePath: parsed.data.path,
-            staged
-        }))
+        const result = await runRpc(() => engine.getGitDiffFile(sessionResult.sessionId, parsed.data))
         return c.json(result)
     })
 

@@ -4,9 +4,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { validateConfig, writeJson, ensureToken, buildEnvironment, loadConfig } = require('./config.cjs');
 const { Controller } = require('./controller.cjs');
-const { discoverAgents } = require('./services/discovery.cjs');
+const { discoverAgents, discoverAgentsAsync } = require('./services/discovery.cjs');
 const directories = [];
 function temporary() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anyharness-desktop-')); directories.push(dir); return dir; }
+function isolateToolDiscovery(controller, home) {
+    controller.discoverAgentsAsyncFn = (config, options) => discoverAgentsAsync(config, {
+        ...options, platform: 'win32', home, env: {}, locations: []
+    });
+}
 afterEach(() => { for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true }); });
 describe('persistent desktop configuration', () => {
     test('normalizes shared roots and rejects nonexistent projects instead of widening the runner scope', () => {
@@ -322,16 +327,21 @@ describe('persistent desktop configuration', () => {
         const snap = JSON.stringify(controller.snapshot());
         expect(snap).not.toContain('one-time-pair-code-xyz');
 
-        const dshCheck = controller.checkDshEnvironment({ home: fakeUserHome, platform: 'win32' });
+        isolateToolDiscovery(controller, fakeUserHome);
+        const checkDsh = controller.health.checkDsh.bind(controller.health);
+        controller.health.checkDsh = () => checkDsh({ home: fakeUserHome, platform: 'win32' });
+        const dshCheck = controller.checkDshEnvironment();
         expect(dshCheck.credentialsFound).toBe(true);
         expect(dshCheck.ok).toBe(true);
         expect(JSON.stringify(dshCheck)).not.toContain('super-secret-dsh-key-9999');
 
         const diag = await controller.diagnostics();
         expect(diag.items.map(i => i.id)).toEqual(['hub', 'runner', 'remote', 'workspace', 'agents']);
+        expect(diag.dsh).toEqual(dshCheck);
+        expect(JSON.stringify(diag)).not.toContain('super-secret-dsh-key-9999');
     });
 
-    test('desktop UI adopts 4-panel Claude Editorial architecture with modular ES modules and zero legacy clutter (RL-5)', () => {
+    test('desktop UI keeps its four panels, protected disclosures and read-only handoff preview (RL-5)', async () => {
         const html = fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8');
         const css = fs.readFileSync(path.join(__dirname, 'ui', 'style.css'), 'utf8');
         const js = [
@@ -360,8 +370,24 @@ describe('persistent desktop configuration', () => {
             expect(mainCjs).toContain(`${theme}: { bg: '${background}', overlayColor: '${titlebar}'`);
             expect(palette).toContain('--terracotta:');
         }
-        expect(html).not.toContain('<textarea');
-        expect(html).not.toContain('<details');
+        const disclosures = [];
+        const textareas = [];
+        let handoffPreviews = 0;
+        await new HTMLRewriter()
+            .on('details', { element(node) {
+                disclosures.push({
+                    id: node.getAttribute('id'),
+                    technical: node.hasAttribute('data-technical'),
+                    open: node.hasAttribute('open')
+                });
+            } })
+            .on('textarea', { element(node) { textareas.push(node.getAttribute('id')); } })
+            .on('#handoff-modal.hidden textarea#handoff-text[readonly]', { element() { handoffPreviews++; } })
+            .transform(new Response(html)).text();
+        expect(disclosures).toEqual(['pairing-addresses', 'advanced-network', 'ota-qr-wrap', 'desktop-technical']
+            .map(id => ({ id, technical: true, open: false })));
+        expect(textareas).toEqual(['handoff-text']);
+        expect(handoffPreviews).toBe(1);
         expect(html + js + controllerCjs + probeCjs).not.toContain('still-fantasy.com');
         expect(html + js + controllerCjs).not.toContain('icacls');
         for (const forbidden of ['model-import', 'role-import', 'model-services', 'prepared-pi', 'auth-sessions']) {
@@ -576,6 +602,8 @@ describe('persistent desktop configuration', () => {
     test('caches discoverAsync/workspaces and persists theme asynchronously without blocking or reloading processes', async () => {
         const home = temporary();
         const controller = new Controller(home, 'hapi.exe');
+        const fakeUserHome = temporary();
+        isolateToolDiscovery(controller, fakeUserHome);
         // Fast async theme toggle writes desktop.json without touching phase/apply
         const t0 = performance.now();
         const resDark = await controller.setTheme('dark');
@@ -588,10 +616,17 @@ describe('persistent desktop configuration', () => {
         // Warm discoverAsync cache and verify second call hits memory cache instantaneously
         const first = await controller.discoverAsync();
         expect(Array.isArray(first)).toBe(true);
+        expect(first.find(agent => agent.id === 'codex')?.found).toBe(false);
+        const codex = path.join(fakeUserHome, '.local', 'bin', 'codex.cmd');
+        fs.mkdirSync(path.dirname(codex), { recursive: true });
+        fs.writeFileSync(codex, '@echo off\n');
         const t1 = performance.now();
         const second = await controller.discoverAsync();
         const elapsedWarm = performance.now() - t1;
         expect(second).toBe(first);
         expect(elapsedWarm).toBeLessThan(20);
+        const refreshed = await controller.discoverAsync({ force: true });
+        expect(refreshed.find(agent => agent.id === 'codex')?.executable).toBe(codex);
+        expect(await controller.discoverAsync()).toBe(refreshed);
     });
 });

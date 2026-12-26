@@ -1,15 +1,24 @@
 import chalk from 'chalk'
+import { DSH_UNSUPPORTED_CONTROLS_MESSAGE } from '@/dsh/types'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { parseRemoteAgentCommandOptions } from './agentCommandOptions'
 import type { CommandDefinition } from './types'
 
+const UNSUPPORTED_DSH_FLAGS = new Set([
+    '--yolo', '--permission-mode', '--execution-mode',
+    '--sandbox', '--no-sandbox', '--dangerously-bypass-approvals-and-sandbox'
+])
+
 export function parseDshCommandOptions(commandArgs: string[]) {
-    const options = parseRemoteAgentCommandOptions(commandArgs, [], ['remote'])
-    if (commandArgs.includes('--yolo')) {
-        throw new Error('DeepSeek Harness permission policy is configured by the ACP server')
+    for (const arg of commandArgs) {
+        const [flag] = arg.split('=', 1)
+        if (UNSUPPORTED_DSH_FLAGS.has(flag)) {
+            throw new Error(`${DSH_UNSUPPORTED_CONTROLS_MESSAGE}请移除 ${flag} 后重试。`)
+        }
     }
+    const options = parseRemoteAgentCommandOptions(commandArgs, [], ['remote'])
     if (options.modelReasoningEffort) {
         throw new Error('Use --effort with a native DSH thought_level value')
     }

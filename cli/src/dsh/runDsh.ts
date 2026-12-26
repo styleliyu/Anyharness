@@ -12,7 +12,7 @@ import { logger } from '@/ui/logger'
 import type { AgentState } from '@/api/types'
 import { DshRemoteLauncher } from './dshRemoteLauncher'
 import { DshSession } from './session'
-import { dshModeForPreference, type DshMode } from './types'
+import { DSH_UNSUPPORTED_CONTROLS_MESSAGE, dshModeForPreference, type DshMode } from './types'
 
 export async function runDsh(opts: {
     startedBy?: 'runner' | 'terminal'
@@ -93,13 +93,12 @@ export async function runDsh(opts: {
         try {
             if (!payload || typeof payload !== 'object') throw new Error('Invalid DSH config')
             const config = payload as Record<string, unknown>
-            if (Object.keys(config).some(key => key !== 'model' && key !== 'effort' && key !== 'permissionMode')) throw new Error('Unsupported DSH config field')
-            if (config.permissionMode !== undefined && config.model === undefined && config.effort === undefined) {
-                const nextPerm = typeof config.permissionMode === 'string' ? config.permissionMode : 'default'
-                session.updateMetadata(metadata => ({ ...metadata, permissionMode: nextPerm }))
-                await session.flushMetadata()
-                return { status: 'applied', applied: { permissionMode: nextPerm } }
+            // Validate the whole request before changing the model. DSH can answer
+            // individual tool prompts but cannot enforce a session permission mode.
+            if (config.permissionMode !== undefined || config.executionMode !== undefined || config.sandbox !== undefined) {
+                throw new Error(DSH_UNSUPPORTED_CONTROLS_MESSAGE)
             }
+            if (Object.keys(config).some(key => key !== 'model' && key !== 'effort')) throw new Error('Unsupported DSH config field')
             const desired = dshModeForPreference(currentModel, currentEffort)
             if (config.model !== undefined) desired.model = resolveNullableSessionModel(config.model)
             if (config.effort !== undefined) desired.effort = resolveNullableSessionModel(config.effort)

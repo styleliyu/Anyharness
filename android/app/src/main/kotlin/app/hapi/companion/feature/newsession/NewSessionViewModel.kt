@@ -23,10 +23,7 @@ import app.hapi.protocol.wire.AgentAvailabilityEntry
 import app.hapi.protocol.wire.Machine
 import app.hapi.protocol.wire.MachineDirectoryEntry
 import app.hapi.protocol.wire.objOrNull
-import app.hapi.protocol.wire.longOrNull
 import app.hapi.protocol.wire.stringOrNull
-import java.text.DateFormat
-import java.util.Date
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -48,10 +45,8 @@ import kotlinx.coroutines.launch
 
 data class MachineOptionUi(
     val id: String,
-    /** `displayName || host || id.take(8)` plus ` (platform)` and CLI version. */
+    /** Blank when the computer has no usable name. The form supplies a numbered label. */
     val label: String,
-    /** e.g. `CPU 12% · Mem 45%`; null when the runner reports no health. */
-    val healthLabel: String?,
 )
 
 /** Directory hint under the input (web `directoryStatusMessage` + tone). */
@@ -69,13 +64,12 @@ class NewSessionStrings(
     val directoryMissingConfirm: String = NewSessionViewModel.MSG_DIRECTORY_MISSING_CONFIRM,
     val createFailed: String = "Failed to create session",
     val codexModelsFailed: String = "Failed to load Codex models",
-    /** `%1$s` = failure detail. */
-    val modelsFailedDetail: String = "Failed to load models: %1\$s",
+    val modelsFailedDetail: String = "Failed to load the model list",
     val worktreeNameInvalid: String = "Name needs at least one letter or digit",
     val directoryOutsideWorkspaceRoots: String = "Directory must be inside one of this machine's workspace roots.",
     val directoryLookupFailed: String = "Failed to browse directories",
     val agentAvailabilityFailed: String = "Failed to check installed Agents",
-    val runnerUpgradeRequired: String = "Upgrade and restart this machine's HAPI runner before creating sessions.",
+    val runnerUpgradeRequired: String = "Update and restart AnyHarness on this computer before creating a window.",
     val noAvailableAgents: String = "No supported Agents are installed on this machine.",
     val selectedAgentUnavailable: String = "The selected Agent is not available on this machine.",
 )
@@ -116,8 +110,7 @@ data class NewSessionUiState(
     val form: NewSessionForm,
     val machines: List<MachineOptionUi>,
     val machinesLoading: Boolean,
-    /** `runnerState.lastSpawnError` of the selected machine, formatted. */
-    val runnerSpawnError: String?,
+    val previousLaunchFailed: Boolean,
     val suggestions: List<String>,
     val recentPaths: List<String>,
     val directoryStatus: DirectoryStatusUi?,
@@ -143,6 +136,8 @@ data class NewSessionUiState(
     val canCreate: Boolean,
     /** Armed after the first Create tap on a missing simple directory. */
     val confirmCreateDirectory: Boolean,
+    val machineUnavailable: Boolean = false,
+    val unassignedDraftHidden: Boolean = false,
 )
 
 /**
@@ -172,6 +167,8 @@ class NewSessionViewModel(
     private val strings: NewSessionStrings = NewSessionStrings(),
     private val modelDefault: (String) -> String? = { null },
     private val saveModelDefault: (String, String) -> Unit = { _, _ -> },
+    private val accountNamespace: String? = null,
+    private val isCurrentAccount: () -> Boolean = { true },
 ) {
     private val form = MutableStateFlow(NewSessionForm())
     private val prefsData = MutableStateFlow(NewSessionPrefsData())
@@ -185,6 +182,7 @@ class NewSessionViewModel(
     private val spawnError = MutableStateFlow<String?>(null)
     private val confirmCreateDirectory = MutableStateFlow(false)
     private val machinesRefreshSettled = MutableStateFlow(false)
+    private val unassignedDraftHidden = MutableStateFlow(false)
 
     private val _spawned = MutableSharedFlow<String>(extraBufferCapacity = 1)
 
@@ -201,6 +199,7 @@ class NewSessionViewModel(
     private var availabilityJob: Job? = null
     private var defaultDirectoryJob: Job? = null
     private var codexFetchedForMachine: String? = null
+    private var connectedMachineId: String? = null
 
     private var suppressSuggestions = false
     private var spawnInFlight = false
@@ -217,57 +216,51 @@ class NewSessionViewModel(
 
     init {
         scope.launch {
+            if (!isCurrentAccount()) return@launch
             prefsData.value = runCatching { prefs.readPrefs() }.getOrDefault(NewSessionPrefsData())
+            unassignedDraftHidden.value = runCatching { prefs.hasUnassignedDraft() }.getOrDefault(false)
             val draft = runCatching { prefs.readDraft() }.getOrNull()?.let(NewSessionLogic::sanitizeDraft)
-            var initial = draft ?: NewSessionForm()
+            if (!isCurrentAccount()) return@launch
+            var initial = draft ?: NewSessionForm(machineId = prefsData.value.lastMachineId)
             draftRestored = draft != null
             if (initialMachineId != null) {
                 if (draft?.machineId != null && draft.machineId != initialMachineId) {
                     // Draft belongs to another machine (web `newSessionDraftMatchesMachine`).
                     initial = NewSessionForm(machineId = initialMachineId)
                     draftRestored = false
-                    runCatching { prefs.clearDraft() }
                 } else {
                     initial = initial.copy(machineId = initialMachineId)
                 }
             }
             form.value = initial
             if (!draftRestored) applyPreferredLaunchSettings(initial.machineId, initial.agent)
-            refreshAgentAvailability()
-            refreshCodexModelsIfNeeded()
             // A restored directory should probe existence but not pop the
             // autocomplete dropdown — suggestions belong to typing.
             suppressSuggestions = true
-            scheduleDirectoryWork()
 
-            // Draft persistence: every later edit lands in DataStore so
-            // backing out never loses input (web `newSessionFormDraft.ts`).
+            // An unfinished draft must not change the permissions used by quick launch.
             launch {
                 form.drop(1).collectLatest { current ->
                     runCatching { prefs.writeDraft(current) }
-                    current.machineId?.let { machine ->
-                        val stored = prefsData.value
-                        val updated = stored.copy(launchSettings = stored.launchSettings +
-                            (machine to (stored.launchSettings[machine].orEmpty() + (current.agent to launchPreferenceFrom(current)))))
-                        prefsData.value = updated
-                        prefs.writePrefs(updated)
-                    }
                 }
             }
 
-            // Machine preselect once the (snapshot or fetched) roster is in:
-            // keep a still-online selection; otherwise last-used, else first.
+            // Only an untouched form can pick the first online computer. A selected
+            // computer may come back after a disconnect, retaining its own directory.
             launch {
                 machineStore.machines.collect { machines ->
-                    if (machines.isEmpty()) return@collect
                     val current = form.value.machineId
-                    if (current != null && machines.any { it.id == current }) {
-                        if (form.value.directory.isBlank()) initializeMachineDirectory(current)
-                        return@collect
+                    when {
+                        current == null -> {
+                            val first = machines.firstOrNull { it.active && belongsToAccount(it) } ?: return@collect
+                            if (form.value.directory.isBlank() && isCurrentAccount()) {
+                                applyMachineSelection(first.id)
+                            }
+                        }
+                        onlineMachine(current) == null -> clearMachineWork()
+                        connectedMachineId != current -> startMachineWork(current)
+                        form.value.directory.isBlank() -> initializeMachineDirectory(current)
                     }
-                    val lastUsed = prefsData.value.lastMachineId
-                    val target = machines.firstOrNull { it.id == lastUsed } ?: machines.first()
-                    applyMachineSelection(target.id, resetDirectory = form.value.directory.isBlank())
                 }
             }
         }
@@ -296,9 +289,9 @@ class NewSessionViewModel(
                 s, exists, stored, outside, lookupError ->
             DirectoryData(s, exists, stored, outside, lookupError)
         },
-        combine(isSpawning, spawnError, confirmCreateDirectory, machinesRefreshSettled) {
-            spawning, error, confirmed, settled ->
-            SpawnFlags(spawning, error, confirmed, settled)
+        combine(isSpawning, spawnError, confirmCreateDirectory, machinesRefreshSettled, unassignedDraftHidden) {
+            spawning, error, confirmed, settled, hidden ->
+            SpawnFlags(spawning, error, confirmed, settled, hidden)
         },
     ) { currentForm, machines, catalogs, directoryData, flags ->
         buildUiState(currentForm, machines, catalogs, directoryData, flags)
@@ -319,6 +312,7 @@ class NewSessionViewModel(
         val spawnError: String?,
         val confirmed: Boolean,
         val machinesSettled: Boolean,
+        val hiddenDraft: Boolean = false,
     )
 
     private data class CatalogState(
@@ -337,9 +331,9 @@ class NewSessionViewModel(
     // ------------------------------------------------------------ actions --
 
     fun setMachine(machineId: String) {
-        if (machineId == form.value.machineId) return
+        if (machineId == form.value.machineId || spawnInFlight || onlineMachine(machineId) == null) return
         draftRestored = false
-        applyMachineSelection(machineId, resetDirectory = true)
+        applyMachineSelection(machineId)
     }
 
     fun setDirectory(value: String) {
@@ -355,7 +349,7 @@ class NewSessionViewModel(
     fun pickRecentPath(path: String) = pickPath(path)
 
     fun openDirectoryBrowser() {
-        val machine = machineStore.machines.value.firstOrNull { it.id == form.value.machineId } ?: return
+        val machine = form.value.machineId?.let(::onlineMachine) ?: return
         directoryBrowser.open(
             machineId = machine.id,
             roots = RemoteDirectoryPath.browseRoots(machine),
@@ -364,6 +358,9 @@ class NewSessionViewModel(
     }
 
     fun selectBrowsedDirectory(path: String) {
+        val browser = directoryBrowser.state.value
+        if (!browser.open || browser.loading || browser.error != null || browser.path != path) return
+        if (form.value.machineId?.let(::onlineMachine) == null) return
         if (path.isNotBlank()) pickPath(path)
         directoryBrowser.close()
     }
@@ -391,7 +388,6 @@ class NewSessionViewModel(
     }
 
     fun setModel(model: String) {
-        saveModelDefault(form.value.agent, model)
         form.update { current ->
             val next = current.copy(model = model)
             if (current.agent == "codex") reconcileCodexSelections(next) else next
@@ -433,6 +429,8 @@ class NewSessionViewModel(
     fun create() {
         val current = form.value
         val machineId = current.machineId ?: return
+        val target = onlineMachine(machineId) ?: return
+        fun stillCurrent() = form.value == current && onlineMachine(machineId)?.createdAt == target.createdAt
         if (current.trimmedDirectory.isEmpty() || spawnInFlight) return
         if (worktreeNameBlocks(current)) return
         when (val availability = agentAvailability.value) {
@@ -456,7 +454,9 @@ class NewSessionViewModel(
         scope.launch {
             try {
                 val directory = current.trimmedDirectory
+                if (!stillCurrent()) return@launch
                 val pathResult = gateway.pathsExist(machineId, listOf(directory))
+                if (!stillCurrent()) return@launch
                 val exists = pathResult.exists[directory]
                 outsideWorkspaceRoots.update { currentOutside ->
                     (currentOutside - directory) + pathResult.outsideWorkspaceRoots.orEmpty()
@@ -478,29 +478,22 @@ class NewSessionViewModel(
                 }
 
                 val request = buildSpawnRequest(current, codexFastTierVisible(current))
+                if (!stillCurrent()) return@launch
                 val result = gateway.spawn(machineId, request)
-                if (result.type == "success" && result.sessionId != null) {
+                if (!isCurrentAccount()) return@launch
+                val sessionId = result.sessionId
+                if (result.type == "success" && !sessionId.isNullOrBlank()) {
                     persistOnSuccess(machineId, directory, current)
-                    _spawned.tryEmit(result.sessionId!!)
+                    if (isCurrentAccount()) _spawned.tryEmit(sessionId)
                 } else {
-                    spawnError.value = when (result.code) {
-                        "runner_upgrade_required" -> strings.runnerUpgradeRequired
-                        "agent_unavailable" -> strings.selectedAgentUnavailable
-                        "outside_workspace_roots" -> strings.directoryOutsideWorkspaceRoots
-                        else -> result.message ?: strings.createFailed
-                    }
+                    spawnError.value = creationIssue(result.code)
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: ApiError) {
-                spawnError.value = when (error.code) {
-                    "runner_upgrade_required" -> strings.runnerUpgradeRequired
-                    "agent_unavailable" -> strings.selectedAgentUnavailable
-                    "outside_workspace_roots" -> strings.directoryOutsideWorkspaceRoots
-                    else -> error.message ?: strings.createFailed
-                }
-            } catch (error: Exception) {
-                spawnError.value = error.message ?: strings.createFailed
+                if (isCurrentAccount()) spawnError.value = creationIssue(error.code)
+            } catch (_: Exception) {
+                if (isCurrentAccount()) spawnError.value = strings.createFailed
             } finally {
                 spawnInFlight = false
                 isSpawning.value = false
@@ -509,6 +502,13 @@ class NewSessionViewModel(
     }
 
     // ---------------------------------------------------------- internals --
+
+    private fun creationIssue(code: String?): String = when (code) {
+        "runner_upgrade_required" -> strings.runnerUpgradeRequired
+        "agent_unavailable" -> strings.selectedAgentUnavailable
+        "outside_workspace_roots" -> strings.directoryOutsideWorkspaceRoots
+        else -> strings.createFailed
+    }
 
     private fun pickPath(path: String) {
         suppressSuggestions = true
@@ -554,6 +554,7 @@ class NewSessionViewModel(
         val recent = recentPathsFor(machineId)
         if (recent.isEmpty()) return
         defaultDirectoryJob = scope.launch {
+            if (onlineMachine(machineId) == null) return@launch
             val result = try {
                 gateway.pathsExist(machineId, recent)
             } catch (cancellation: CancellationException) {
@@ -563,7 +564,7 @@ class NewSessionViewModel(
             }
             val outside = result.outsideWorkspaceRoots.orEmpty().toSet()
             val valid = recent.firstOrNull { result.exists[it] == true && it !in outside } ?: return@launch
-            if (form.value.machineId == machineId && form.value.directory == fallback) {
+            if (form.value.machineId == machineId && form.value.directory == fallback && onlineMachine(machineId) != null) {
                 suppressSuggestions = true
                 form.update { it.copy(directory = valid) }
                 scheduleDirectoryWork()
@@ -571,7 +572,22 @@ class NewSessionViewModel(
         }
     }
 
-    private fun applyMachineSelection(machineId: String, resetDirectory: Boolean) {
+    private fun belongsToAccount(machine: Machine): Boolean =
+        accountNamespace == null || machine.namespace == accountNamespace
+
+    private fun onlineMachine(machineId: String): Machine? = if (!isCurrentAccount()) null
+        else machineStore.machines.value.onlineTarget(machineId, accountNamespace)
+
+    private fun clearMachineWork() {
+        connectedMachineId = null
+        directoryRequestVersion++
+        defaultDirectoryJob?.cancel()
+        directoryJob?.cancel()
+        availabilityJob?.cancel()
+        codexJob?.cancel()
+        codexFetchedForMachine = null
+        codexModels.value = CodexModelsUi.Hidden
+        agentAvailability.value = AgentAvailabilityUi.Loading
         directoryBrowser.close()
         pathExistence.value = emptyMap()
         outsideWorkspaceRoots.value = emptySet()
@@ -579,11 +595,20 @@ class NewSessionViewModel(
         suggestions.value = emptyList()
         cachedListing = null
         confirmCreateDirectory.value = false
+    }
+
+    private fun applyMachineSelection(machineId: String) {
+        if (onlineMachine(machineId) == null) return
+        clearMachineWork()
         // The seeded recent path is a pick, not typing — no dropdown.
         suppressSuggestions = true
         form.update { current ->
             current.copy(
                 machineId = machineId,
+                directory = "",
+                worktreeName = "",
+                permissionMode = "default",
+                yolo = false,
                 model = "auto",
             )
         }
@@ -591,15 +616,20 @@ class NewSessionViewModel(
         // restore effect re-runs on machineId change) — unless a restored
         // draft still owns the form.
         if (!draftRestored) applyPreferredLaunchSettings(machineId, form.value.agent)
+        startMachineWork(machineId)
+    }
+
+    private fun startMachineWork(machineId: String) {
+        connectedMachineId = machineId
+        if (form.value.directory.isBlank()) initializeMachineDirectory(machineId) else scheduleDirectoryWork()
         refreshAgentAvailability(force = true)
         refreshCodexModelsIfNeeded()
-        if (resetDirectory) initializeMachineDirectory(machineId) else scheduleDirectoryWork()
     }
 
     /** Roster updates may seed a directory without replacing current launch choices. */
     private fun initializeMachineDirectory(machineId: String) {
-        val machine = machineStore.machines.value.firstOrNull { it.id == machineId }
-        val fallback = machine?.let(RemoteDirectoryPath::browseRoots)?.firstOrNull().orEmpty()
+        val machine = onlineMachine(machineId) ?: return
+        val fallback = RemoteDirectoryPath.browseRoots(machine).firstOrNull().orEmpty()
         suppressSuggestions = true
         form.update { it.copy(directory = fallback) }
         resolveDefaultDirectory(machineId, fallback)
@@ -617,7 +647,7 @@ class NewSessionViewModel(
         }
         directoryJob = scope.launch {
             delay(debounceMs)
-            if (directoryRequestVersion != requestVersion || form.value.machineId != machineId) return@launch
+            if (directoryRequestVersion != requestVersion || form.value.machineId != machineId || onlineMachine(machineId) == null) return@launch
             val text = form.value.directory
             val trimmed = text.trim()
 
@@ -634,7 +664,9 @@ class NewSessionViewModel(
                     throw cancellation
                 } catch (error: Exception) {
                     if (directoryRequestVersion == requestVersion && form.value.machineId == machineId) {
-                        directoryLookupError.value = error.message ?: strings.directoryLookupFailed
+                        directoryLookupError.value = if ((error as? ApiError)?.code == "outside_workspace_roots") {
+                            strings.directoryOutsideWorkspaceRoots
+                        } else strings.directoryLookupFailed
                     }
                     null
                 } else {
@@ -648,7 +680,7 @@ class NewSessionViewModel(
                         directoryLookupError.value = null
                     }
                     response != null -> emptyList<MachineDirectoryEntry>().also {
-                        directoryLookupError.value = response.error ?: strings.directoryLookupFailed
+                        directoryLookupError.value = strings.directoryLookupFailed
                     }
                     else -> emptyList()
                 }
@@ -657,7 +689,7 @@ class NewSessionViewModel(
                     .filter { it != trimmed }
             }
 
-            if (trimmed.isNotEmpty()) {
+            if (trimmed.isNotEmpty() && onlineMachine(machineId) != null) {
                 val result = try {
                     gateway.pathsExist(machineId, listOf(trimmed))
                 } catch (cancellation: CancellationException) {
@@ -670,12 +702,6 @@ class NewSessionViewModel(
                     outsideWorkspaceRoots.update { currentOutside ->
                         (currentOutside - trimmed) + result.outsideWorkspaceRoots.orEmpty()
                     }
-                    // Grok Auto gate rides the positive-existence probe (web
-                    // `shouldEnableGrokModelDiscovery`): unknown cwd → back to
-                    // unknown capability, existing cwd → probe once.
-                    if (result.exists[trimmed] == true) {
-                                    } else {
-                                    }
                 }
             }
         }
@@ -683,7 +709,7 @@ class NewSessionViewModel(
 
     private fun refreshAgentAvailability(force: Boolean = false) {
         val machineId = form.value.machineId
-        if (machineId == null) {
+        if (machineId == null || onlineMachine(machineId) == null) {
             availabilityJob?.cancel()
             agentAvailability.value = AgentAvailabilityUi.Loading
             return
@@ -692,6 +718,7 @@ class NewSessionViewModel(
         availabilityJob?.cancel()
         agentAvailability.value = AgentAvailabilityUi.Loading
         availabilityJob = scope.launch {
+            if (onlineMachine(machineId) == null) return@launch
             val state = try {
                 AgentAvailabilityUi.Loaded(gateway.agentAvailability(machineId).agents)
             } catch (cancellation: CancellationException) {
@@ -700,12 +727,12 @@ class NewSessionViewModel(
                 if (error.code == "runner_upgrade_required") {
                     AgentAvailabilityUi.Failed(strings.runnerUpgradeRequired, upgradeRequired = true)
                 } else {
-                    AgentAvailabilityUi.Failed(error.message ?: strings.agentAvailabilityFailed)
+                    AgentAvailabilityUi.Failed(strings.agentAvailabilityFailed)
                 }
-            } catch (error: Exception) {
-                AgentAvailabilityUi.Failed(error.message ?: strings.agentAvailabilityFailed)
+            } catch (_: Exception) {
+                AgentAvailabilityUi.Failed(strings.agentAvailabilityFailed)
             }
-            if (form.value.machineId != machineId) return@launch
+            if (form.value.machineId != machineId || onlineMachine(machineId) == null) return@launch
             agentAvailability.value = state
             val available = (state as? AgentAvailabilityUi.Loaded)
                 ?.agents
@@ -727,7 +754,7 @@ class NewSessionViewModel(
             return
         }
         val machineId = current.machineId
-        if (machineId == null) {
+        if (machineId == null || onlineMachine(machineId) == null) {
             codexModels.value = CodexModelsUi.Hidden
             return
         }
@@ -737,15 +764,17 @@ class NewSessionViewModel(
         codexJob?.cancel()
         codexModels.value = CodexModelsUi.Loading
         codexJob = scope.launch {
+            if (onlineMachine(machineId) == null) return@launch
+            val failure = if (current.agent == "codex") strings.codexModelsFailed else strings.modelsFailedDetail
             val state = try {
                 val response = if (current.agent == "dsh") {
                     (gateway as? DshCatalogGateway)?.dshModels(machineId, current.trimmedDirectory)
-                        ?: app.hapi.protocol.wire.CodexModelsResponse(success = false, error = "DSH model discovery unavailable")
+                        ?: app.hapi.protocol.wire.CodexModelsResponse(success = false)
                 } else gateway.codexModels(machineId)
                 if (response.success) {
                     CodexModelsUi.Loaded(response.models.orEmpty())
                 } else {
-                    CodexModelsUi.Failed(response.error ?: strings.codexModelsFailed)
+                    CodexModelsUi.Failed(failure)
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -753,10 +782,10 @@ class NewSessionViewModel(
                 if (error.code == "rpc_target_missing") {
                     CodexModelsUi.Unsupported
                 } else {
-                    CodexModelsUi.Failed(error.message ?: strings.codexModelsFailed)
+                    CodexModelsUi.Failed(failure)
                 }
-            } catch (error: Exception) {
-                CodexModelsUi.Failed(error.message ?: strings.codexModelsFailed)
+            } catch (_: Exception) {
+                CodexModelsUi.Failed(failure)
             }
             if (codexFetchedForMachine != catalogKey) return@launch
             codexModels.value = state
@@ -795,22 +824,21 @@ class NewSessionViewModel(
         current.sessionType == SESSION_TYPE_WORKTREE && worktreeNameError(current.worktreeName) != null
 
     private suspend fun persistOnSuccess(machineId: String, directory: String, created: NewSessionForm) {
-        val updated = prefsData.value.let { stored ->
-            stored.copy(
-                lastMachineId = machineId,
-                recentPaths = stored.recentPaths + (machineId to pushRecent(stored.recentPaths[machineId].orEmpty(), directory)),
-                // Remember this (machine, agent) dimension's launch defaults
-                // for the next prefill (web `savePreferredLaunchSettings` on
-                // every create-success path).
-                launchSettings = stored.launchSettings + (
-                    machineId to ((stored.launchSettings[machineId] ?: emptyMap()) +
-                        (created.agent to launchPreferenceFrom(created)))
-                    ),
-            )
+        runCatching {
+            prefsData.value = prefs.updatePrefs { stored ->
+                stored.copy(
+                    lastMachineId = machineId,
+                    recentPaths = stored.recentPaths + (machineId to pushRecent(stored.recentPaths[machineId].orEmpty(), directory)),
+                    launchSettings = stored.launchSettings + (
+                        machineId to (stored.launchSettings[machineId].orEmpty() + (created.agent to launchPreferenceFrom(created)))
+                        ),
+                )
+            }
         }
-        prefsData.value = updated
-        runCatching { prefs.writePrefs(updated) }
-        runCatching { prefs.clearDraft() }
+        if (isCurrentAccount() && created.agent in listOf("codex", "dsh")) {
+            runCatching { saveModelDefault(created.agent, created.model) }
+        }
+        if (isCurrentAccount() && form.value == created) runCatching { prefs.clearDraft() }
     }
 
     // ------------------------------------------------------------ mapping --
@@ -828,7 +856,8 @@ class NewSessionViewModel(
         val exists = directoryData.exists
         val stored = directoryData.stored
         val agent = currentForm.agent
-        val selectedMachine = machines.firstOrNull { it.id == currentForm.machineId }
+        val onlineMachines = machines.filter { it.active && belongsToAccount(it) }
+        val selectedMachine = currentForm.machineId?.let { machines.onlineTarget(it, accountNamespace) }
         val trimmed = currentForm.trimmedDirectory
         val directoryExists = if (trimmed.isEmpty()) null else exists[trimmed]
         val directoryOutsideRoots = trimmed in directoryData.outsideWorkspaceRoots
@@ -861,10 +890,10 @@ class NewSessionViewModel(
 
         val modelOptions: List<OptionItem>? = when {
             agent in listOf("codex", "dsh") && codex is CodexModelsUi.Loaded -> {
-                listOf(OptionItem("auto", "Default")) + codex.models.map { OptionItem(it.id, it.displayName) }
+                listOf(OptionItem("auto", "默认")) + codex.models.map { OptionItem(it.id, it.displayName) }
             }
             agent in listOf("codex", "dsh") && (codex is CodexModelsUi.Loading || codex is CodexModelsUi.Failed) ->
-                listOf(OptionItem("auto", "Default"))
+                listOf(OptionItem("auto", "默认"))
             // codex Unsupported (old runner) and every other flavor: hidden.
             else -> null
         }
@@ -873,7 +902,7 @@ class NewSessionViewModel(
             val advertised = (codex as? CodexModelsUi.Loaded)
                 ?.let { NewSessionLogic.codexReasoningEfforts(it.models, currentForm.model) }
             advertised?.let { efforts ->
-                listOf(OptionItem("default", "Default")) +
+                listOf(OptionItem("default", "默认")) +
                     efforts.map { OptionItem(it, NewSessionCatalogs.effortLabel(it)) }
             } ?: NewSessionCatalogs.CODEX_REASONING_EFFORTS
         } else {
@@ -910,9 +939,11 @@ class NewSessionViewModel(
 
         return NewSessionUiState(
             form = currentForm,
-            machines = machines.map { machineOption(it) },
-            machinesLoading = machines.isEmpty() && !flags.machinesSettled,
-            runnerSpawnError = formatRunnerSpawnError(selectedMachine),
+            machines = onlineMachines.map { machineOption(it) },
+            machinesLoading = onlineMachines.isEmpty() && !flags.machinesSettled,
+            machineUnavailable = currentForm.machineId != null && selectedMachine == null,
+            unassignedDraftHidden = flags.hiddenDraft,
+            previousLaunchFailed = !selectedMachine?.runnerState?.lastSpawnError.objOrNull?.get("message").stringOrNull.isNullOrBlank(),
             suggestions = currentSuggestions,
             recentPaths = currentForm.machineId?.let { stored.recentPaths[it] }.orEmpty(),
             directoryStatus = directoryStatus,
@@ -921,7 +952,7 @@ class NewSessionViewModel(
             agentAvailabilityError = availabilityError,
             modelOptions = modelOptions,
             modelsLoading = agent == "codex" && codex is CodexModelsUi.Loading,
-            modelsError = (codex as? CodexModelsUi.Failed)?.message?.let { strings.modelsFailedDetail.format(it) },
+            modelsError = (codex as? CodexModelsUi.Failed)?.message,
             effortOptions = null,
             reasoningEffortOptions = reasoningEffortOptions,
             permission = permission,
@@ -931,7 +962,7 @@ class NewSessionViewModel(
             worktreeNameError = nameError,
             isSpawning = flags.isSpawning,
             spawnError = flags.spawnError,
-            canCreate = currentForm.machineId != null &&
+            canCreate = selectedMachine != null &&
                 trimmed.isNotEmpty() &&
                 !flags.isSpawning &&
                 !missingWorktreeDirectory &&
@@ -956,25 +987,11 @@ class NewSessionViewModel(
             else -> null
         }
 
-        /** Clean machine label without win32 / CLI version / CPU·Mem clutter (v0.10.0 FR-2.3). */
         fun machineOption(machine: Machine): MachineOptionUi {
-            val metadata = machine.metadata
-            val title = metadata?.displayName?.takeIf { it.isNotBlank() }
-                ?: metadata?.host
-                ?: machine.id.take(8)
-            return MachineOptionUi(id = machine.id, label = title, healthLabel = null)
-        }
-
-        /** `formatRunnerSpawnError` (`web/src/utils/formatRunnerSpawnError.ts`). */
-        fun formatRunnerSpawnError(machine: Machine?): String? {
-            val lastSpawnError = machine?.runnerState?.lastSpawnError.objOrNull ?: return null
-            val message = lastSpawnError["message"].stringOrNull?.takeIf { it.isNotEmpty() } ?: return null
-            val at = lastSpawnError["at"].longOrNull
-            return if (at != null) {
-                "$message (${DateFormat.getDateTimeInstance().format(Date(at))})"
-            } else {
-                message
-            }
+            val title = listOfNotNull(machine.metadata?.displayName, machine.metadata?.host)
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && it != machine.id && it != machine.id.take(8) }
+            return MachineOptionUi(id = machine.id, label = title.orEmpty())
         }
     }
 }

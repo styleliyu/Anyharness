@@ -5,7 +5,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { PermissionRequestNotFoundError } from '../../sync/rpcGateway'
 import { createPermissionsRoutes } from './permissions'
 
-function createSession(): Session {
+function createSession(flavor = 'claude'): Session {
     return {
         id: 'session-1',
         namespace: 'default',
@@ -14,12 +14,12 @@ function createSession(): Session {
         updatedAt: 1,
         active: true,
         activeAt: 1,
-        metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+        metadata: { path: '/tmp/project', host: 'localhost', flavor },
         metadataVersion: 1,
         agentState: {
             controlledByUser: false,
             requests: {
-                'request-1': { tool: 'AskUserQuestion', arguments: {}, createdAt: 1 }
+                'request-1': { tool: flavor === 'dsh' ? 'Bash' : 'AskUserQuestion', arguments: {}, createdAt: 1 }
             },
             completedRequests: {}
         },
@@ -36,10 +36,11 @@ function createSession(): Session {
 }
 
 function createApp(opts?: {
+    flavor?: string
     approvePermission?: SyncEngine['approvePermission']
     denyPermission?: SyncEngine['denyPermission']
 }) {
-    const session = createSession()
+    const session = createSession(opts?.flavor)
     const engine = {
         resolveSessionAccess: () => ({ ok: true, sessionId: session.id, session }),
         approvePermission: opts?.approvePermission ?? (async () => {}),
@@ -54,6 +55,72 @@ function createApp(opts?: {
     app.route('/api', createPermissionsRoutes(() => engine as SyncEngine))
     return app
 }
+
+function permissionClient(flavor: string) {
+    const calls: unknown[][] = []
+    const app = createApp({
+        flavor,
+        approvePermission: async (...args) => { calls.push(['approve', ...args]) },
+        denyPermission: async (...args) => { calls.push(['deny', ...args]) }
+    })
+    const post = (action: 'approve' | 'deny', body: unknown) =>
+        app.request(`/api/sessions/session-1/permissions/request-1/${action}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: typeof body === 'string' ? body : JSON.stringify(body)
+        })
+    return { calls, post }
+}
+
+describe('DSH single-request decisions', () => {
+    it('keeps an unsupported approval pending until the user explicitly allows it once', async () => {
+        const { calls, post } = permissionClient('dsh')
+        for (const body of [
+            { decision: 'approved_for_session' }, { decision: 'denied' }, { decision: 'abort' },
+            { mode: 'default' }, { mode: 'auto' }, { mode: 'plan' }, { mode: 'acceptEdits' },
+            { allowTools: ['Bash'] }, { answers: { '0': ['yes'] } },
+            { decision: 'approved', permissionMode: 'auto' }, null, '{"decision":'
+        ]) {
+            expect((await post('approve', body)).status).toBe(400)
+        }
+        expect(calls).toEqual([])
+        expect((await post('approve', {})).status).toBe(200)
+        expect(calls).toEqual([['approve', 'session-1', 'request-1', undefined, undefined, undefined, undefined]])
+    })
+
+    it('rejects conflicting decisions on deny without consuming the request', async () => {
+        const { calls, post } = permissionClient('dsh')
+        for (const body of [
+            { decision: 'approved' }, { decision: 'approved_for_session' }, { mode: 'auto' },
+            { allowTools: ['Bash'] }, { decision: 'denied', answers: {} }, null, '{"decision":'
+        ]) {
+            expect((await post('deny', body)).status).toBe(400)
+        }
+        expect(calls).toEqual([])
+        expect((await post('deny', {})).status).toBe(200)
+        expect(calls).toEqual([['deny', 'session-1', 'request-1', undefined]])
+    })
+
+    it('forwards the explicit one-shot choices and the separate abort operation', async () => {
+        const { post, calls } = permissionClient('dsh')
+        expect((await post('approve', { decision: 'approved' })).status).toBe(200)
+        expect((await post('deny', { decision: 'denied' })).status).toBe(200)
+        expect((await post('deny', { decision: 'abort' })).status).toBe(200)
+        expect(calls).toEqual([
+            ['approve', 'session-1', 'request-1', undefined, undefined, 'approved', undefined],
+            ['deny', 'session-1', 'request-1', 'denied'],
+            ['deny', 'session-1', 'request-1', 'abort']
+        ])
+    })
+
+    it('still forwards supported session-wide decisions for Codex', async () => {
+        const { calls, post } = permissionClient('codex')
+        expect((await post('approve', { decision: 'approved_for_session' })).status).toBe(200)
+        expect(calls).toEqual([
+            ['approve', 'session-1', 'request-1', undefined, undefined, 'approved_for_session', undefined]
+        ])
+    })
+})
 
 // tiann/hapi#1735: a stale/canceled permission request must not silently
 // accept an answer — the operator needs to see it failed.

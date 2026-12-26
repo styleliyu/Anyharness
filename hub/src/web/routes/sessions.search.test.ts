@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { SessionSchema } from '@hapi/protocol/schemas'
 import { Hono } from 'hono'
 import { Store } from '../../store'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
@@ -65,6 +67,25 @@ function createSearchApp(store: Store, sessions: Session[]) {
 }
 
 describe('GET /sessions/search (v0.9.0 Stage 1 · RL-2 & NFR-3.3)', () => {
+    it('returns the same session settings in search and list summaries', async () => {
+        const fixture = JSON.parse(readFileSync(new URL('../../../../shared/fixtures/sessions/service-tier.json', import.meta.url), 'utf8'))
+        const session = SessionSchema.parse(fixture.session)
+        const store = new Store(':memory:')
+        try {
+            const app = createSearchApp(store, [session])
+            const headers = { 'x-test-namespace': session.namespace }
+            const list = await app.request('/sessions', { headers })
+            expect(list.status).toBe(200)
+            expect(await list.json()).toEqual({ sessions: [fixture.summary] })
+            const search = await app.request('/sessions/search?q=settings', { headers })
+            expect(search.status).toBe(200)
+            const { results } = await search.json() as { results: { session: unknown }[] }
+            expect(results.map(result => result.session)).toEqual([fixture.summary])
+        } finally {
+            store.close()
+        }
+    })
+
     it('crops long excerpts to <= 160 chars and returns exact match highlight offsets', () => {
         const longText = `${'alpha '.repeat(40)}AnyHarnessNeedleToken${' omega'.repeat(40)}`
         const result = buildBoundedSearchSnippet(longText, 'AnyHarnessNeedleToken')

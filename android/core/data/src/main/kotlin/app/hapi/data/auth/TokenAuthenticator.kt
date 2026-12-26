@@ -36,8 +36,8 @@ import okhttp3.Route
  *   itself failing again → give up and emit [AuthTerminalReason.RETRY_EXHAUSTED].
  * - A 401 from `POST /api/auth` means the access token was rotated/revoked →
  *   emit [AuthTerminalReason.ACCESS_TOKEN_REJECTED]; the rejected token is
- *   remembered so concurrent/subsequent failures don't storm the endpoint
- *   (a re-pair storing a *different* token clears the block).
+ *   remembered so concurrent/subsequent failures don't storm the endpoint.
+ *   An explicit re-pair gets its own authenticator and local identity.
  * - Transient exchange failures (I/O, 5xx) fail the call without a terminal
  *   event: the original 401 surfaces and the caller may retry later.
  *
@@ -55,6 +55,28 @@ class TokenAuthenticator(
 ) : Authenticator {
 
     private val hubUrl: String = HubUrls.normalize(hubUrl) ?: hubUrl
+    private val localPairingId: String?
+    /** Local identity stays available while SSE temporarily clears the token for renewal. */
+    @Volatile
+    var pairingClaims: JwtClaims? = null
+        private set
+
+    init {
+        val stored = credentialStore.get(this.hubUrl)
+        localPairingId = stored?.localPairingId
+        pairingClaims = stored?.jwt?.let(::identity)
+    }
+
+    private fun identity(jwt: String): JwtClaims? = JwtPeek.peek(jwt)
+        ?.takeIf { it.uid != null && !it.ns.isNullOrBlank() }
+        ?.copy(expiresAtMs = null)
+
+    private fun matchesPairing(stored: HubCredentials): Boolean {
+        if (stored.localPairingId != localPairingId) return false
+        val expected = pairingClaims ?: return true
+        return stored.jwt == null || identity(stored.jwt) == expected
+    }
+
     private val authUrl = this.hubUrl.toHttpUrl().newBuilder()
         .addPathSegment("api").addPathSegment("auth").build()
 
@@ -69,8 +91,11 @@ class TokenAuthenticator(
     /** The JWT requests should carry right now (memory first, then store). */
     fun currentJwt(): String? {
         cachedJwt?.let { return it }
-        val stored = credentialStore.get(hubUrl)?.jwt
-        if (stored != null) cachedJwt = stored
+        val stored = credentialStore.get(hubUrl)?.takeIf(::matchesPairing)?.jwt
+        if (stored != null) {
+            if (pairingClaims == null) pairingClaims = identity(stored)
+            cachedJwt = stored
+        }
         return stored
     }
 
@@ -82,7 +107,9 @@ class TokenAuthenticator(
     override fun authenticate(route: Route?, response: Response): Request? {
         if (response.priorResponse != null) {
             // Second 401 for this call: the freshly-exchanged JWT was rejected too.
-            authEvents?.onAuthTerminal(hubUrl, AuthTerminalReason.RETRY_EXHAUSTED)
+            if (credentialStore.get(hubUrl)?.let(::matchesPairing) == true) {
+                authEvents?.onAuthTerminal(hubUrl, AuthTerminalReason.RETRY_EXHAUSTED)
+            }
             return null
         }
         val failedJwt = response.request.header("Authorization")
@@ -125,7 +152,7 @@ class TokenAuthenticator(
             authEvents?.onAuthTerminal(hubUrl, AuthTerminalReason.MISSING_CREDENTIALS)
             return null
         }
-        if (credentials.accessToken == rejectedAccessToken) return null
+        if (!matchesPairing(credentials) || credentials.accessToken == rejectedAccessToken) return null
 
         val body = HapiJson.encodeToString(AuthRequest(credentials.accessToken))
             .toRequestBody(JSON_MEDIA_TYPE)
@@ -137,6 +164,7 @@ class TokenAuthenticator(
         response.use {
             val text = it.body?.string().orEmpty()
             if (it.code == 401) {
+                if (credentialStore.get(hubUrl) != credentials) return null
                 rejectedAccessToken = credentials.accessToken
                 authEvents?.onAuthTerminal(hubUrl, AuthTerminalReason.ACCESS_TOKEN_REJECTED)
                 return null
@@ -147,9 +175,20 @@ class TokenAuthenticator(
             } catch (_: Exception) {
                 return null
             }
-            rejectedAccessToken = null
-            credentialStore.set(credentials.copy(accessToken = auth.deviceAccessToken ?: credentials.accessToken, jwt = auth.token, jwtObtainedAtMs = nowMs()))
-            cachedJwt = auth.token
+            val refreshedAccount = identity(auth.token)
+            if (pairingClaims != null && refreshedAccount != pairingClaims) return null
+            // Pairing may have been replaced or removed while the exchange was in flight.
+            synchronized(credentialStore) {
+                if (credentialStore.get(hubUrl) != credentials) return null
+                credentialStore.set(credentials.copy(
+                    accessToken = auth.deviceAccessToken ?: credentials.accessToken,
+                    jwt = auth.token,
+                    jwtObtainedAtMs = nowMs(),
+                ))
+                rejectedAccessToken = null
+                pairingClaims = refreshedAccount
+                cachedJwt = auth.token
+            }
             return auth.token
         }
     }

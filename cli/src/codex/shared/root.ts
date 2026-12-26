@@ -14,7 +14,7 @@ import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerCli
 import { buildHapiMcpBridge, type HapiMcpBridge } from '../utils/buildHapiMcpBridge';
 import { buildUserInputFromMessage } from '../utils/appServerConfig';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
-import { resolveCodexSlashCommand } from '../utils/slashCommands';
+import { resolveCodexSlashCommand, type CodexSlashResolution } from '../utils/slashCommands';
 import { parseReasoningEffortValue } from '../utils/reasoningEffort';
 import { SharedCodexPermissions } from './permissions';
 import { SharedCodexAsyncQuestions } from './asyncQuestions';
@@ -40,6 +40,52 @@ const SettingsSchema = z.object({
     serviceTier: z.enum(['fast', 'standard']).nullable().optional(),
     personality: z.enum(['friendly', 'pragmatic', 'none']).optional()
 });
+
+const goalStatuses = new Map<string, string>([
+    ['active', '进行中'], ['paused', '已暂停'], ['complete', '已完成'],
+    ['budgetLimited', '已达预算上限'], ['usageLimited', '已达用量上限'], ['blocked', '遇到阻碍']
+]);
+
+function goalCount(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function goalTime(value: unknown): string | undefined {
+    const timestamp = goalCount(value);
+    if (!timestamp) return;
+    const date = new Date(timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp);
+    if (!Number.isFinite(date.getTime())) return;
+    return date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+}
+
+function goalNotice(action: Extract<CodexSlashResolution, { kind: 'goal' }>['action'], threadId: string, response: unknown): string {
+    const result = record(response);
+    const unconfirmed = action === 'show' ? '暂时无法确认当前目标，请稍后用 /goal 查询。' : '目标变更尚未确认，请先用 /goal 核对当前状态。';
+    if (action === 'clear') {
+        if (result.cleared === true) return '已清除当前目标。';
+        if (result.cleared === false) return '本次未清除目标，可用 /goal 查看当前状态。';
+        return unconfirmed;
+    }
+    if (action === 'show' && result.goal === null) return '当前没有设置目标。';
+    const goal = record(result.goal);
+    if (goal.threadId !== threadId || typeof goal.objective !== 'string' || !goal.objective.trim()) return unconfirmed;
+    const status = goalStatuses.get(string(goal.status) ?? '') ?? '状态未确认';
+    const lines = [`当前目标 · ${status}`, goal.objective];
+    const used = goalCount(goal.tokensUsed);
+    const budget = goalCount(goal.tokenBudget);
+    const seconds = goalCount(goal.timeUsedSeconds);
+    const usage: string[] = [];
+    if (used !== undefined) usage.push(`已用 ${used.toLocaleString('zh-CN')} token`);
+    if (budget !== undefined) usage.push(`预算 ${budget.toLocaleString('zh-CN')} token`);
+    else if (goal.tokenBudget === null) usage.push('未设置 token 预算');
+    if (seconds !== undefined) usage.push(`用时 ${seconds.toLocaleString('zh-CN')} 秒`);
+    if (usage.length) lines.push(usage.join(' · '));
+    const created = goalTime(goal.createdAt);
+    const updated = goalTime(goal.updatedAt);
+    if (created) lines.push(`创建于 ${created}`);
+    if (updated) lines.push(`更新于 ${updated}`);
+    return lines.join('\n');
+}
 
 /** One immutable HAPI identity + independent subscription for one root. */
 export class SharedCodexRoot {
@@ -76,6 +122,7 @@ export class SharedCodexRoot {
     private readonly controls = new Set<Promise<unknown>>();
     private reconnecting = false;
     private settings: RuntimeSettings = {};
+    private reportedEffort?: string | null;
     private settingsNative: Record<string, unknown> = {};
     private settingsNotification?: Record<string, unknown>;
     private readonly settingsListeners = new Set<() => void>();
@@ -268,10 +315,13 @@ export class SharedCodexRoot {
         this.publishedCompactionIds = key;
         this.session.updateAgentState(state => ({ ...state, codexCompactionPendingMessageIds: ids }));
     }
+    private reportedSettings(): RuntimeSettings {
+        return { ...this.settings, modelReasoningEffort: this.reportedEffort };
+    }
     private alive(): void {
         this.publishSteering();
         this.publishPlan();
-        if (!this.closed) this.session.keepAlive(Boolean(this.currentTurn), undefined, this.settings);
+        if (!this.closed) this.session.keepAlive(Boolean(this.currentTurn), undefined, this.reportedSettings());
     }
     private availablePlanId(): string | null {
         if (this.currentTurn || this.latestTurn?.status !== 'completed' || this.settings.collaborationMode !== 'plan'
@@ -287,16 +337,25 @@ export class SharedCodexRoot {
         this.session.updateAgentState(state => ({ ...state, codexPlanProposalId: id }));
     }
     acceptSettings(value: Record<string, unknown>): void {
+        // A partial observation can update the heartbeat, but cannot confirm a
+        // native settings request or supply a new effort for subsequent requests.
+        const effort = string(value.effort ?? value.reasoningEffort) ?? null;
+        if (value.effort !== undefined || value.reasoningEffort !== undefined) this.reportedEffort = effort;
+        if (value.serviceTier !== undefined) {
+            // Native null explicitly means standard. A null heartbeat clears
+            // the previous tier when the native value is unrecognized.
+            const serviceTier = value.serviceTier === 'priority' ? 'fast' : value.serviceTier === null ? 'standard' : null;
+            this.settings = { ...this.settings, serviceTier };
+        }
         if (typeof value.model !== 'string') return;
         this.settingsRevision++;
         if ('collaborationMode' in value && 'sandboxPolicy' in value) this.settingsNotification = value;
         this.settingsNative = { ...this.settingsNative, ...value };
         const sandbox = record(value.sandboxPolicy ?? value.sandbox).type;
         this.settings = { ...this.settings, model: value.model,
-            modelReasoningEffort: string(value.effort ?? value.reasoningEffort) ?? null,
+            modelReasoningEffort: effort,
             ...(sandbox ? { permissionMode: sandbox === 'dangerFullAccess' ? 'yolo' : sandbox === 'readOnly' ? 'read-only'
                 : this.settingsNative.approvalsReviewer === 'auto_review' ? 'autoReview' : 'default' } : {}),
-            ...('serviceTier' in value ? { serviceTier: value.serviceTier === 'priority' ? 'fast' : 'standard' } : {}),
             ...('collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
         };
         for (const listener of this.settingsListeners) listener();
@@ -472,7 +531,7 @@ export class SharedCodexRoot {
     }
     async applySettings(raw: unknown): Promise<{ applied: RuntimeSettings }> {
         const config = SettingsSchema.parse(raw);
-        if (Object.keys(config).length === 0) return { applied: this.settings };
+        if (Object.keys(config).length === 0) return { applied: this.reportedSettings() };
         if (typeof config.modelReasoningEffort === 'string') config.modelReasoningEffort = parseReasoningEffortValue(config.modelReasoningEffort);
         if (config.modelReasoningEffort === null) {
             // Native public null means "leave effort alone", not reset. Resolve
@@ -512,7 +571,7 @@ export class SharedCodexRoot {
             await this.client.request('thread/settings/update', params);
             // The RPC only acknowledges queueing the settings operation. The
             // native notification, not our submitted candidate, establishes state.
-            await accepted; this.alive(); return { applied: this.settings };
+            await accepted; this.alive(); return { applied: this.reportedSettings() };
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }
     async initialSettings(options: SharedLaunchOptions): Promise<void> {
@@ -573,7 +632,7 @@ export class SharedCodexRoot {
                 refresh: record(raw).refresh === true,
                 liveModels: models,
                 currentModel: this.settings.model ?? null,
-                currentEffort: this.settings.modelReasoningEffort ?? null,
+                currentEffort: this.reportedEffort ?? null,
                 currentExecutionMode: this.settings.collaborationMode ?? 'default',
             });
         });
@@ -672,10 +731,17 @@ export class SharedCodexRoot {
         if (slash.kind === 'passthrough') return text;
         if (slash.kind === 'goal') {
             const params = { threadId: this.threadId };
-            const response = slash.action === 'show' ? await this.client.request('thread/goal/get', params)
-                : slash.action === 'clear' ? await this.client.request('thread/goal/clear', params)
-                : await this.client.request('thread/goal/set', { ...params, ...(slash.action === 'set' ? { objective: slash.objective } : { status: slash.action === 'pause' ? 'paused' : 'active' }) });
-            this.notice(JSON.stringify(response)); return null;
+            let response: unknown;
+            try {
+                response = slash.action === 'show' ? await this.client.request('thread/goal/get', params)
+                    : slash.action === 'clear' ? await this.client.request('thread/goal/clear', params)
+                    : await this.client.request('thread/goal/set', { ...params, ...(slash.action === 'set' ? { objective: slash.objective } : { status: slash.action === 'pause' ? 'paused' : 'active' }) });
+            } catch {
+                // Rejection preserves the queue's uncertain outcome without forwarding native diagnostics.
+                throw new Error('目标操作尚未确认，请先用 /goal 核对当前状态。');
+            }
+            this.notice(goalNotice(slash.action, params.threadId, response));
+            return null;
         }
         if (slash.updates?.proactiveMultiAgent !== undefined) throw new Error('This Codex version uses Ultra reasoning effort instead of a multi-agent toggle');
         if (slash.updates?.model === null) throw new Error('Choose an explicit model in a shared thread');

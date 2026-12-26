@@ -10,6 +10,17 @@ function isManagerRoute(route) {
         || route.startsWith('/api/access-devices/');
 }
 
+// One cancelled review must not cancel the manager refresh shared by other requests.
+function waitForRefresh(refresh, signal) {
+    if (!signal) return refresh;
+    let onAbort;
+    const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([refresh, aborted]).finally(() => signal.removeEventListener('abort', onAbort));
+}
+
 class HubClient {
     constructor({ getOrigin, getManagerOrigin, getManagerToken, getJwt, setJwt, fetchImpl = fetch }) {
         this.getOrigin = getOrigin;
@@ -28,9 +39,10 @@ class HubClient {
         return this.getOrigin();
     }
 
-    async request(route, body, method) {
+    async request(route, body, method, { signal, maxResponseBytes } = {}) {
         const origin = this.resolveOriginFor(route);
         const doFetch = () => {
+            signal?.throwIfAborted();
             const url = origin + route;
             const activeFetch = resolveFetchForUrl(url, this.fetchImpl);
             return activeFetch(url, {
@@ -40,18 +52,28 @@ class HubClient {
                     'Content-Type': 'application/json'
                 },
                 ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-                signal: AbortSignal.timeout(12_000)
+                ...(maxResponseBytes === undefined ? {} : { maxResponseBytes }),
+                signal: signal ?? AbortSignal.timeout(12_000)
             });
         };
 
         let response = await doFetch();
         if (response.status === 401 && route !== '/api/manager/auth') {
+            signal?.throwIfAborted();
             if (!this.refreshingManager) {
-                this.refreshingManager = this.request('/api/manager/auth', { managerToken: this.getManagerToken() })
-                    .then(result => { this.setJwt(result.token); })
+                const managerOrigin = this.resolveOriginFor('/api/manager/auth');
+                const managerToken = this.getManagerToken();
+                const previousJwt = this.getJwt();
+                this.refreshingManager = this.request('/api/manager/auth', { managerToken })
+                    .then(result => {
+                        if (managerOrigin === this.resolveOriginFor('/api/manager/auth') &&
+                            managerToken === this.getManagerToken() && previousJwt === this.getJwt()) {
+                            this.setJwt(result.token);
+                        }
+                    })
                     .finally(() => { this.refreshingManager = null; });
             }
-            await this.refreshingManager;
+            await waitForRefresh(this.refreshingManager, signal);
             response = await doFetch();
         }
 

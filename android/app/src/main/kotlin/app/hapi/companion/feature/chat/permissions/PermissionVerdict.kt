@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.chat.permissions
 
+import app.hapi.companion.feature.chat.usesRequestScopedPermissions
 import app.hapi.protocol.catalog.Flavors
 import app.hapi.protocol.chat.ToolPermission
 import app.hapi.protocol.chat.getInputStringAny
@@ -26,7 +27,7 @@ data class PermissionVerdict(
 
 object PermissionVerdicts {
     fun isCodexSession(flavor: String?, toolName: String): Boolean =
-        Flavors.isCodexFamily(flavor) || toolName.startsWith("Codex")
+        !usesRequestScopedPermissions(flavor) && (Flavors.isCodexFamily(flavor) || toolName.startsWith("Codex"))
 
     fun isToolAllowedForSession(toolName: String, toolInput: JsonElement?, allowedTools: List<String>?): Boolean {
         if (allowedTools.isNullOrEmpty()) return false
@@ -48,6 +49,11 @@ object PermissionVerdicts {
         if (permission.status == "pending") return PermissionVerdict(PermissionVerdictLabel.WAITING_FOR_APPROVAL)
         if (permission.status == "canceled") {
             return PermissionVerdict(PermissionVerdictLabel.CANCELED, permission.reason)
+        }
+        if (permission.status == "approved" && usesRequestScopedPermissions(flavor)) {
+            val unsupportedGrant = permission.decision == "approved_for_session" ||
+                permission.mode == "acceptEdits" || !permission.allowedTools.isNullOrEmpty()
+            return PermissionVerdict(if (unsupportedGrant) PermissionVerdictLabel.RESOLVED else PermissionVerdictLabel.APPROVED)
         }
 
         if (isCodexSession(flavor, toolName)) {

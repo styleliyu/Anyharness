@@ -85,14 +85,14 @@ class StorageViewModel(
                     usage = refreshed,
                     isRefreshing = false,
                     isPurging = false,
-                    purgeNotice = "已清理 ${res.deletedMessages} 条旧版冗余历史，释放 ${UsageMath.formatBytes(res.freedBytes)}（保留 ${res.remainingMessages} 条待发/定时任务）",
+                    purgeNotice = "已清理 ${res.deletedMessages} 条缓存，释放 ${UsageMath.formatBytes(res.freedBytes)}，保留 ${res.remainingMessages} 条待发送和定时消息。",
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 mutableState.value = current.copy(
                     isPurging = false,
-                    purgeNotice = "清理失败：${e.message ?: "未知错误"}",
+                    purgeNotice = "暂时无法确认清理结果，请检查电脑连接后刷新。",
                 )
             }
         }

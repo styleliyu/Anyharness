@@ -157,15 +157,17 @@ sealed interface ChatNotice {
     data object ScheduleAttachmentConflict : ChatNotice
     data object QueuedAlreadyDelivered : ChatNotice
     data object PermissionAlreadyHandled : ChatNotice
+    data object PermissionOnceOnly : ChatNotice
     data object DeleteConflictActive : ChatNotice
 
     data class AbortFailed(val detail: String?) : ChatNotice
     data class RenameFailed(val detail: String?) : ChatNotice
     data class DeleteFailed(val detail: String?) : ChatNotice
     data class ReopenFailed(val detail: String?) : ChatNotice
+    data object NewWindowUnconfirmed : ChatNotice
     data class CancelQueuedFailed(val detail: String?) : ChatNotice
     data class SteerFailed(val detail: String?) : ChatNotice
-    data class PermissionRequestFailed(val detail: String?) : ChatNotice
+    data class PermissionRequestFailed(val notSubmitted: Boolean = false) : ChatNotice
     data class ModelsLoadFailed(val detail: String?) : ChatNotice
     data class ReadStateFailed(val detail: String?) : ChatNotice
     data class ConfigUpdateFailed(val detail: String?) : ChatNotice

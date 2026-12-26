@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
@@ -37,6 +38,7 @@ import app.hapi.protocol.chat.VisibleChatBlock
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolPermission
 import app.hapi.protocol.chat.ToolGroupingOptions
+import app.hapi.protocol.chat.UsageData
 import app.hapi.protocol.chat.buildVisibleChatBlocks
 import app.hapi.companion.feature.chat.blocks.previewToolCall
 import java.util.concurrent.atomic.AtomicLong
@@ -143,6 +145,37 @@ class ChatTranscriptTest {
 
     private fun anchor(): Pair<Any, Int> = compose.runOnIdle {
         list.layoutInfo.visibleItemsInfo.first { it.key != "chat-history-control" }.let { it.key to it.offset }
+    }
+
+    @Test fun replyDetailsFollowItsOwnStreamAndDisappearWithMissingMetadata() {
+        fun reply(usage: UsageData?) = AgentTextBlock(
+            id = "stream", localId = null, createdAt = 1, invokedAt = null,
+            model = usage?.let { "gpt-5.4" }, usage = usage, text = "Current reply", meta = null,
+        )
+        val initial = UsageData(1_234.0, 0.0, cacheReadInputTokens = 213.0, serviceTier = "standard")
+        mount(listOf(reply(initial)))
+        compose.onNodeWithText("Current reply").assertIsDisplayed()
+        compose.onNodeWithTag("chat-message-info").assertIsDisplayed().performClick()
+        compose.onNodeWithText("本条消息").assertIsDisplayed()
+        compose.onNodeWithText("standard").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("1,234").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("0").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("213").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("未上报").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            val updated = reply(initial.copy(outputTokens = 87.0, serviceTier = "priority"))
+            state.value = state.value.copy(blocks = listOf(updated), messagesVersion = 1)
+        }
+        compose.onNodeWithText("standard").assertDoesNotExist()
+        compose.onNodeWithText("priority").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("87").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.chat_message_details_close)).performClick()
+        compose.onNodeWithTag("chat-message-details").assertDoesNotExist()
+        compose.runOnIdle {
+            state.value = state.value.copy(blocks = listOf(reply(null)), messagesVersion = 2)
+        }
+        compose.onNodeWithTag("chat-message-info").assertDoesNotExist()
+        compose.onNodeWithText("Current reply").assertIsDisplayed()
     }
 
     @Test fun planUpdatesAndRecyclingPreserveTheReadingAnchor() {

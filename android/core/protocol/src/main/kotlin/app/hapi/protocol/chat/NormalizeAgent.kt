@@ -68,14 +68,13 @@ private fun normalizeThreadGoal(value: JsonElement?): JsonObject? {
 private fun normalizeCodexTokenUsage(value: JsonElement?, data: JsonObject?): UsageData? {
     val info = asObject(value) ?: return null
     val scope = data?.get("scope")?.let(::asObject)
-    // Prefer `last` (current turn) over `total` (cumulative). See TS comments.
-    val usageSource = asObject(info["last"])
+    val last = asObject(info["last"])
         ?: asObject(info["lastTokenUsage"])
         ?: asObject(info["last_token_usage"])
-        ?: asObject(info["total"])
+    val total = asObject(info["total"])
         ?: asObject(info["totalTokenUsage"])
         ?: asObject(info["total_token_usage"])
-        ?: info
+    val usageSource = last ?: total ?: info
     val inputTokens = asNumber(usageSource["inputTokens"].orNull() ?: usageSource["input_tokens"]) ?: return null
     val outputTokens = asNumber(usageSource["outputTokens"].orNull() ?: usageSource["output_tokens"]) ?: return null
 
@@ -105,6 +104,11 @@ private fun normalizeCodexTokenUsage(value: JsonElement?, data: JsonObject?): Us
                 ?: info["threadId"]
         ),
         scopeRole = asString(data?.get("scope_role").orNull() ?: data?.get("scopeRole").orNull() ?: scope?.get("role")),
+        codexSource = when {
+            last != null -> CodexUsageSource.LAST
+            total != null -> CodexUsageSource.TOTAL
+            else -> null
+        },
     )
 }
 

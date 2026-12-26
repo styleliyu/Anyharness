@@ -45,8 +45,8 @@ internal fun activityRows(
         if (requestsOnly && !record.kind.request) return@mapNotNull null
         val session = visible[record.sessionId] ?: return@mapNotNull null
         val matches = term.isEmpty() || record.kind.title.contains(term, true) ||
-            sessionShortTitle(session).contains(term, true) || session.metadata?.path?.contains(term, true) == true ||
-            agentDisplayName(session.metadata?.flavor).contains(term, true)
+            matchesSessionTitle(session, term) || session.metadata?.path?.contains(term, true) == true ||
+            matchesAgentName(session.metadata?.flavor, term)
         if (!matches) return@mapNotNull null
         val occurrence = occurrences[record] ?: 0
         occurrences[record] = occurrence + 1

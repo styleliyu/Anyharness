@@ -120,15 +120,14 @@ describe('resolveCodexSlashCommand', () => {
         });
     });
 
-    it('shows Codex fast mode status', () => {
-        expect(resolveCodexSlashCommand('/fast status', { ...state, serviceTier: 'fast' })).toEqual({
-            kind: 'handled',
-            message: 'Codex Fast mode: on'
-        });
-        expect(resolveCodexSlashCommand('/fast status', state)).toEqual({
-            kind: 'handled',
-            message: 'Codex Fast mode: off'
-        });
+    it.each([
+        ['fast', '当前会话设置为 Fast 档。'],
+        ['standard', '当前会话设置为标准档。'],
+        [undefined, '当前会话尚未上报服务档位。'],
+        [null, '暂时无法识别当前会话上报的服务档位。'],
+        ['future-tier', '暂时无法识别当前会话上报的服务档位。']
+    ] as const)('reports /fast status for %s without changing settings', (serviceTier, message) => {
+        expect(resolveCodexSlashCommand('/fast status', { ...state, serviceTier })).toEqual({ kind: 'handled', message });
     });
 
     it('rejects unknown Codex fast mode arguments', () => {

@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { updatePage } from '../updatePage'
 
 const Manifest = z.object({
     updateProtocol: z.literal(1),
@@ -15,6 +16,16 @@ const Manifest = z.object({
     builtAt: z.string().datetime().optional(),
     notes: z.string().max(500).optional()
 }).strict()
+
+function singleByteRange(value: string | undefined, size: number): { start: number, end: number } | 'unsatisfiable' | null {
+    const match = value?.match(/^bytes=(\d*)-(\d*)$/i)
+    // Ignore unknown units, malformed syntax and multi-part requests.
+    if (!match || (!match[1] && !match[2])) return null
+    const [, first, last] = match
+    const start = first ? Number(first) : Math.max(0, size - Number(last))
+    const end = first && last ? Math.min(Number(last), size - 1) : size - 1
+    return start > end ? 'unsatisfiable' : { start, end }
+}
 
 /** Deliberately outside task auth/version negotiation; the directory is computer-owned. */
 export function createUpdateRoutes(directory = process.env.ANYHARNESS_UPDATE_DIR) {
@@ -37,21 +48,48 @@ export function createUpdateRoutes(directory = process.env.ANYHARNESS_UPDATE_DIR
     app.on(['GET', 'HEAD'], '/anyharness/android.apk', async c => {
         const update = await available()
         if (!update) return c.json({ error: 'Companion APK unavailable' }, 404)
-        return new Response(c.req.method === 'HEAD' ? null : update.apk, { headers: {
+        const { size, sha256 } = update.manifest
+        const etag = `"${sha256}"`
+        const headers = {
+            'Accept-Ranges': 'bytes',
+            'ETag': etag,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff'
+        }
+        const range = c.req.header('Range')
+        const ifRange = c.req.header('If-Range')
+        const part = c.req.method === 'GET' && (ifRange === undefined || ifRange === etag)
+            ? singleByteRange(range, size)
+            : null
+        if (part === 'unsatisfiable') {
+            return new Response(null, {
+                status: 416,
+                headers: { ...headers, 'Content-Range': `bytes */${size}`, 'Content-Length': '0' }
+            })
+        }
+        const download = {
+            ...headers,
             'Content-Type': 'application/vnd.android.package-archive',
-            'Content-Length': String(update.manifest.size),
             'Content-Disposition': 'attachment; filename="AnyHarness-Android.apk"',
-            'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'
-        } })
+            'Content-Length': String(part ? part.end - part.start + 1 : size)
+        }
+        if (part) {
+            const { start, end } = part
+            return new Response(update.apk.slice(start, end + 1), {
+                status: 206,
+                headers: { ...download, 'Content-Range': `bytes ${start}-${end}/${size}` }
+            })
+        }
+        // Avoid a second native range calculation when we chose a full response.
+        const body = c.req.method === 'HEAD' ? null : range ? update.apk.stream() : update.apk
+        return new Response(body, { headers: download })
     })
-    app.get('/anyharness/update', c => {
+    app.get('/anyharness/update', async c => {
         c.header('Cache-Control', 'no-store')
-        c.header('Content-Security-Policy', "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
-        return c.html(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AnyHarness 手机更新</title><style>body{font:18px system-ui;max-width:640px;margin:48px auto;padding:24px;line-height:1.7}a{display:block;margin:24px 0}</style>
-<h1>AnyHarness 手机更新</h1><p id="status">正在读取电脑提供的配套版本…</p><a id="download" hidden href="/anyharness/android.apk">下载配套 APK</a>
-<p>此入口无需配对，任务协议不匹配时仍可使用。请确认这是你的电脑地址。安装需由你确认，且安装包必须与现有应用使用相同签名；取消安装不会更新应用。首次安装只应使用可信电脑提供的包。</p>
-<script>fetch('/.well-known/anyharness-update.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(m=>{document.getElementById('status').textContent=m.available?'配套版本 '+m.versionName+'（'+m.versionCode+'） · '+(m.buildType==='debug'?'本机测试构建':'发行构建')+' · '+Math.ceil(m.size/1024/1024)+' MB':m.reason;document.getElementById('download').hidden=!m.available}).catch(()=>document.getElementById('status').textContent='无法取得版本信息，请确认电脑连接服务仍在运行。')</script></html>`)
+        c.header('Referrer-Policy', 'no-referrer')
+        c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        const update = await available()
+        return c.html(updatePage(update?.manifest ?? null))
     })
     return app
 }

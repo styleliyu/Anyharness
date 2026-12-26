@@ -1,60 +1,98 @@
 # AnyHarness Android
 
-Android 使用 Kotlin 与 Jetpack Compose。应用 ID 为 `run.hapi.companion`，最低支持 API 26，编译和目标 API 为 36。项目使用 JDK 17 和仓库内的 Gradle Wrapper。构建参数见 [app/build.gradle.kts](app/build.gradle.kts)。
+Android 客户端使用 Kotlin 和 Jetpack Compose。应用 ID 为 `run.hapi.companion`，Kotlin 包名前缀为 `app.hapi.companion`。排查安装问题看[配对与升级](#配对与升级)，查入口看[手机操作](#手机操作)，修改代码后按[构建与测试](#构建与测试)验证。
+
+## 继续开发
+
+从[导航](app/src/main/kotlin/app/hapi/companion/Navigation.kt)定位页面。`app` 负责交互和本机状态，[core:data](core/data/src/main/kotlin/app/hapi/data/) 负责 REST、SSE、凭据和缓存，[core:protocol](core/protocol/src/main/kotlin/app/hapi/protocol/) 负责协议解析与消息合并。
+
+### 按功能找代码和用例
+
+表中应用测试可在 [JVM 测试](app/src/test/kotlin/app/hapi/companion/)和[设备测试](app/src/androidTest/kotlin/app/hapi/companion/)的同名包下查找。优先用 JVM 测试复现逻辑问题，再用设备测试核对实际交互。
+
+| 功能 | Kotlin 入口 | JVM 测试举例 | 设备测试举例 |
+| --- | --- | --- | --- |
+| 配对、设置与用量 | [pairing](app/src/main/kotlin/app/hapi/companion/feature/pairing/)、[settings](app/src/main/kotlin/app/hapi/companion/feature/settings/) | `PairingViewModelTest`、`UsageViewModelTest` | `SettingsDisclosureTest` |
+| 工作台、跟进与电脑记录 | [home](app/src/main/kotlin/app/hapi/companion/feature/home/)、[sessions](app/src/main/kotlin/app/hapi/companion/feature/sessions/) | `FollowUpStoreTest`、`ComputerActivityTest` | `WindowFollowUpsTest`、`ComputerActivityPaneTest` |
+| 快捷新建、目录和草稿 | [newsession](app/src/main/kotlin/app/hapi/companion/feature/newsession/)、[目录选择](app/src/main/kotlin/app/hapi/companion/feature/directorybrowser/)、[本机存储](app/src/main/kotlin/app/hapi/companion/di/) | `QuickLaunchApprovalTest`、`DataStoreChatDraftsTest` | `HomeScreenTest`、`NewSessionDisclosureTest` |
+| 对话、查找与工具详情 | [chat](app/src/main/kotlin/app/hapi/companion/feature/chat/)、[工具卡片](app/src/main/kotlin/app/hapi/companion/feature/chat/blocks/) | `TranscriptSearchTest`、`ChatViewModelInteractionTest` | `TranscriptSearchPanelTest`、`QuestionDetailsTest` |
+| 审批与通知 | [工作台审批](app/src/main/kotlin/app/hapi/companion/feature/home/WorkbenchApprovals.kt)、[聊天权限](app/src/main/kotlin/app/hapi/companion/feature/chat/permissions/)、[taskwatch](app/src/main/kotlin/app/hapi/companion/feature/taskwatch/) | `WorkbenchApprovalsTest`、`PermissionVerdictTest` | `DshSessionPermissionsTest`、`CompactPermissionTest`、`CapsuleRequestPanelTest` |
+| 源码与改动审阅 | [files](app/src/main/kotlin/app/hapi/companion/feature/files/)、[diff](app/src/main/kotlin/app/hapi/companion/feature/diff/) | `FileSourceIndexTest`、`DiffReviewProgressTest` | `FileSourceReaderTest`、`DiffReviewTest` |
+| 下载、校验与安装 | [update](app/src/main/kotlin/app/hapi/companion/feature/update/) | `AppUpdatePresentationTest` | `UpdateFileProviderTest` |
+
+跨模块排查时，先找出现偏差的第一层。协议字段看 [FixtureDecodingTest](core/protocol/src/test/kotlin/app/hapi/protocol/wire/FixtureDecodingTest.kt)，HTTP 请求看 [HapiApiTest](core/data/src/test/kotlin/app/hapi/data/api/HapiApiTest.kt)，断线重连看 [GlobalSsePipeTest](core/data/src/test/kotlin/app/hapi/data/sse/GlobalSsePipeTest.kt)，历史分页看 [PaginationFixtureTest](core/data/src/test/kotlin/app/hapi/data/store/PaginationFixtureTest.kt)。
+
+### 跨端约束
+
+- 改消息或接口时，同步核对 [Shared 定义](../shared/src/schemas.ts)、[共享样本](../shared/fixtures/)、[Hub 路由](../hub/src/web/routes/)和 [CLI](../cli/README.md) 的实际收发内容。REST 与 SSE 都要校验归属，更新会话时保留元数据和状态各自的版本顺序。
+- 权限选项取自[共享模式](../shared/src/modes.ts)和会话实际能力。DeepSeek Harness 可调整模型与推理强度，助手请求授权时逐次确认。不要把旧模式当作执行限制。审批提交前重新核对连接、目录和请求。
+- 切换配对、账号、电脑或工作目录时，核对草稿、跟进和审阅记录各自的归属。日志和截图隐藏令牌、地址、路径与用户内容。改备份范围时一并检查 [Manifest](app/src/main/AndroidManifest.xml)、[旧版规则](app/src/main/res/xml/backup_rules.xml)、[云备份和设备迁移规则](app/src/main/res/xml/data_extraction_rules.xml)。
+- 调整长消息展示时保留换行和 Unicode 字素边界。上限见[分页规则](app/src/main/kotlin/app/hapi/companion/feature/chat/TextPaging.kt)，复制、导出和临时文件清理见[完整内容操作](app/src/main/kotlin/app/hapi/companion/ui/components/FullTextAction.kt)。颜色和字号集中在[主题](app/src/main/kotlin/app/hapi/companion/ui/theme/)。
 
 ## 构建与测试
 
-让 `ANDROID_HOME` 指向 Android SDK，或在未纳入 Git 的 `android/local.properties` 中设置 `sdk.dir`。从仓库根目录执行以下命令。
+[应用构建配置](app/build.gradle.kts)要求 JDK 17 和 Android SDK 36，最低运行版本为 API 26。设置 `ANDROID_HOME` 或在未跟踪的 `android/local.properties` 中设置 `sdk.dir`。以下 PowerShell 命令均从仓库根目录运行，使用仓库内的 Gradle Wrapper。
+
+### 按改动选择验证范围
+
+只改应用逻辑时，先运行相关 JVM 测试。下例检查本机跟进存储。改完界面还要在[指定的测试模拟器](#指定一台测试模拟器)上复跑相应设备测试。
 
 ```powershell
-Push-Location android
-.\gradlew.bat :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest
-.\gradlew.bat :app:assembleDebug
-Pop-Location
+.\android\gradlew.bat -p android :app:testDebugUnitTest --tests 'app.hapi.companion.feature.home.FollowUpStoreTest'
 ```
 
-安装文件为 `android/app/build/outputs/apk/debug/app-debug.apk`。带 `androidTest` 的 APK 只供测试运行器使用。覆盖安装需要同一签名，签名不一致时请先确认旧版数据的保留方式。
-
-仅连接专用测试设备时，可以在 `android/` 运行更新文件测试。该任务会安装并清理测试应用。
+跨模块改动时跑三组 JVM 测试，打包时另跑 `assembleDebug`。涉及 Shared 契约或样本时，从仓库根目录再跑 `bun run test:shared` 和改动涉及的 `bun run test:hub` 或 `bun run test:cli`。改备份策略时运行 `bun test ./scripts/verify-android-backup.test.ts`。
 
 ```powershell
-.\gradlew.bat :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.class=app.hapi.companion.feature.update.UpdateFileProviderTest"
+.\android\gradlew.bat -p android :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest
+.\android\gradlew.bat -p android :app:assembleDebug
 ```
+
+安装文件是 `android/app/build/outputs/apk/debug/app-debug.apk`。`androidTest` APK 仅供测试运行器使用。
+
+### 指定一台测试模拟器
+
+将 SDK 的 `platform-tools` 加入 `PATH`。用 `adb devices -l` 找到状态为 `device` 的专用模拟器，将示例序列号换成实际值。
+
+```powershell
+$serial = 'emulator-5572'
+adb -s $serial emu avd name
+adb -s $serial shell getprop sys.boot_completed
+```
+
+确认名称查询的第一行是目标 AVD、第二行是 `OK`，启动状态为 `1`。替换下例的 AVD 名称后，构建两个 APK，再安装并运行指定的 DeepSeek Harness 审批测试。
+
+```powershell
+$avd = 'AnyHarness_Test'
+.\android\gradlew.bat -p android :app:assembleDebug :app:assembleDebugAndroidTest
+if ($LASTEXITCODE -ne 0) { throw '构建失败，请先修复后再安装' }
+bun run --silent verify:emulator --serial $serial --avd $avd --install --class 'app.hapi.companion.feature.chat.DshSessionPermissionsTest,app.hapi.companion.feature.chat.CompactPermissionTest'
+```
+
+- [验证脚本](../scripts/verify-emulator.ts)在安装每个包和启动测试前重新核对实例。`--install` 使用 `--no-streaming -r` 覆盖安装，每个包限时 10 分钟。测试可能改写数据，两个包均已是当前构建时可省略 `--install`。
+- `--class` 接受完整类名、逗号分隔的类名或带引号的 `类名#方法名`。省略该参数会跑全套设备测试。验证更新文件授权时可指定 `app.hapi.companion.feature.update.UpdateFileProviderTest`。
+- 设备测试限时 60 分钟，只有明确报告 `OK` 且用例数为正、计数一致时才算通过。零项时核对类名、方法名和已安装的两个 APK。出现失败、崩溃或超时，先确认目标模拟器恢复响应，再用首个失败用例或小组复跑。脚本隐藏原始断言，最近退出原因可能来自较早的运行。
 
 ## 配对与升级
 
-1. 在电脑的「连接与设备」启动服务。手机在同一局域网内扫描二维码，或进入「手动输入」填写电脑端提供的地址和配对信息。
-2. 配对后在「工作台」切换全部、待处理、运行中和历史。可叠加 Agent 与未读筛选。顶部电脑名称可切换配对主机，已开放的目录由电脑端管理。
-3. 检查更新时，手机读取电脑提供的 [更新清单](../hub/src/web/routes/updates.ts)。安装包和普通附件分别使用独立的 [更新文件提供程序](app/src/main/kotlin/app/hapi/companion/feature/update/UpdateFileProvider.kt) 和附件提供程序。具体授权与目录见 [Manifest](app/src/main/AndroidManifest.xml)。
+电脑「连接与设备」启动服务。首次安装或旧版无法连接时，从电脑「设置」获取安装二维码。手机安装后扫描配对二维码授权访问。已配对时，在手机「设置 → 手机应用更新」检查配套版本。详见[安装、更新和换机](../docs/anyharness/versions/v0.20.0/guides/connection.md)。
+
+- [下载页](../hub/src/web/updatePage.ts)与[更新清单](../hub/src/web/routes/updates.ts)独立于配对。首次安装先核实电脑和下载地址。浏览器中断后可按浏览器提示尝试续传，应用内需重新检查并下载。
+- [应用内更新](app/src/main/kotlin/app/hapi/companion/feature/update/AppUpdatePanel.kt)拒绝降级。版本编号相同时，只有成功取得当前 APK 的 SHA-256 且与电脑清单不同，才提供同版本修复。应用核对文件大小、SHA-256、包名、版本编号和签名，再通过[独立文件提供程序](app/src/main/kotlin/app/hapi/companion/feature/update/UpdateFileProvider.kt)交给系统安装。
+- **签名冲突时保留原应用**，确认[签名配置](#签名)后使用同签名包覆盖安装。应用已关闭系统备份并排除本机数据迁移。换机前先另存草稿和跟进备注，再到新手机重新配对。
 
 ## 手机操作
 
-- 工作台可按状态、Agent 和未读筛选，窄屏时用 Agent 菜单多选。点「更多」可筛选近 24 小时或近 7 天、把当前列表标为已读或清理历史。删除前请核对[清理范围](../docs/anyharness/MOBILE.md#清理范围)。
-- 点击聊天标题打开窗口列表，按当前目录筛选，或直达文件和最近加载的工具输出。切换窗口时会保存当前输入框草稿。若本机草稿读写失败，点「重试读取」或「重试保存」。保存成功前，新输入只在当前应用进程暂存。
-- 模型与审批模式在输入框下方切换。空间不足时，点调节图标查看两项完整设置。等待指令插入、文件上传或分享导入时，发送和插队操作暂不可用。
-- 在工作台点「核对」展开电脑、分支、实际目录和命令参数。需要解释打回原因时点「附言」。电脑离线、请求替换或目录变化时，回到原窗口查看或重新核对。
-- 聊天里，短命令与审批操作同排，长命令最多预览两行。点「查看完整输入」核对命令和附加参数。空间不足时操作移到下一行。Codex 的「中止」直接中止本轮，「⋯ → 附言中止」需再点「确认中止」。提交前会检查连接、目录和请求。若附言发送结果待核对，先在原窗口确认送达情况。
-- 请求仍有效且允许操作时，可在聊天或「详情」填写并提交回答。详情页的表单随正文滚动，失效快照只读。聊天、详情和灵动岛共用提问草稿。灵动岛按序号切换请求，点「返回对话」查看上下文。
-- 「新任务」支持从空项目启动。选中目录和 Agent 后可插入指令，草稿存放在本机。若未能确认首条消息的发送结果，先检查原窗口，避免重复派发。
-- 在「新任务」或聊天的「＋」菜单打开「常用指令」。全局短语在本机共用，当前目录的指令按配对目标、账号和机器分别保存。空项目或目录无法确认时可用全局短语。点「插入」会在光标处加入内容，保留原文、引用和附件，检查草稿后再手动发送。新建指令时可直接填入当前草稿。
-- 「动态」中的「最近动态」按最近更新时间排列，每个窗口显示一次。可在线标未读，已读操作可先在本机保存，恢复连接后同步。动态角标统计未读窗口，工作台角标统计待处理请求。
-- 在「动态 → 本机记录」按时间回看这台手机观测到的运行和请求变化，点一条记录回到对应窗口。可以搜索标题、目录、Agent 或事件名称，点「只看请求」隐藏运行变化。小屏显示「最近／未读／记录」。
-- 每台配对电脑的每个账号最多保留 200 条本机记录，只保存窗口标识、事件类型和观测时间。首次连接、重连和恢复归档不补写进展，快速切换的状态可能被跳过。
-
-## 修改入口
-
-| 模块 | 维护内容 |
-| --- | --- |
-| [app](app/src/main/kotlin/app/hapi/companion/) | 导航、工作台、配对、审批、聊天与设置 |
-| [主题](app/src/main/kotlin/app/hapi/companion/ui/theme/) | Material 颜色、扩展代码块与 Diff 颜色、字号 |
-| [core:data](core/data/) | REST 和 SSE、凭据、同步、缓存 |
-| [core:protocol](core/protocol/) | Kotlin 协议、解析、分页与 [一致性样本](../shared/fixtures/) |
-
-依赖顺序为 `:app` → `:core:data` → `:core:protocol`。只修改协议时也要检查 [Shared](../shared/src/schemas.ts)、Hub 和生产端的序列化结果。
+- **工作台与跟进**　点顶部电脑名称切换目标，按状态、助手和未读筛选。在窗口菜单或审批行书签点「稍后跟进」，再到「任务 → 待跟进 → 本机查找」按标题或备注查找。跟进中的窗口受[批量清理保护](../docs/anyharness/MOBILE.md#清理范围)。
+- **新建与草稿**　「新任务」或聊天「＋」菜单可打开[常用指令](../docs/anyharness/MOBILE.md#复用带参数的指令)，插入后由用户确认发送。点聊天标题切换窗口。若草稿保存失败，先点「重试保存」，成功前新输入仅在当前进程暂存。
+- **对话与工具**　搜索范围是已加载的消息。点工具或工具组查看输入和结果，点「最新工具」跳到新内容。详情与聊天共用 SSE 订阅，打开详情时暂停跟随新消息和加载早期历史。点文件引用可[定位源码和审阅改动](../docs/anyharness/MOBILE.md#从对话定位到一行代码)。
+- **审批与提问**　工作台点「核对」查看电脑、实际目录和命令。聊天点「查看完整输入」核对参数。提问草稿在聊天、详情和灵动岛之间共用，失效请求只读。结果不明时先查原窗口，避免重复提交。参见[审批和隐私边界](../docs/anyharness/versions/v0.20.0/guides/privacy.md)。
+- **计划与模型**　Codex 的「执行计划」提交当前提案，「继续规划」保留草稿并等待手动发送。历史提案只读。模型、推理强度和审批选项随当前助手而变化，统计口径见[模型和用量](../docs/anyharness/MOBILE.md#怎样核对模型和用量)。
+- **动态与回顾**　「本机记录」只显示手机观测到的变化。「电脑记录」可切换近 24 小时或近 7 天，查看[执行与等待时长](../docs/anyharness/MOBILE.md#怎样读执行时长)。「交接摘要」默认隐藏标题，核对后再复制。
 
 ## 签名
 
-本地交付使用调试包。正式签名可通过用户 Gradle 属性、环境变量或本机 `local.properties` 提供，密钥库和密码不要放入仓库。
+本地交付使用调试包。正式签名可通过用户 Gradle 属性、环境变量或本机 `local.properties` 配置。密钥库和密码不要放入仓库。
 
 | Gradle 属性 | 环境变量 |
 | --- | --- |
@@ -62,33 +100,3 @@ Pop-Location
 | `hapiUploadKeystorePassword` | `HAPI_UPLOAD_KEYSTORE_PASSWORD` |
 | `hapiUploadKeyAlias` | `HAPI_UPLOAD_KEY_ALIAS` |
 | `hapiUploadKeyPassword` | `HAPI_UPLOAD_KEY_PASSWORD` |
-
-<details>
-<summary>工具详情、提问与计划审批</summary>
-
-- 点工具或工具组查看详情。返回上一级会保留阅读位置，关闭则回到聊天。工具组首次定位到最新一项，后续更新时点「最新工具」跳转。Agent 进程页按需加载子项。有效的权限请求也可在工具详情或进程页处理。
-- 详情与聊天共用 SSE 订阅。打开详情会暂停跟随新消息和加载更早的历史，收起键盘。超出已加载范围的内容以只读快照保留，会话重置后关闭失效页面。
-- 预览会解析带命名空间的命令、脚本、补丁和嵌套结果，保留退出状态。文件按语言高亮，网页和 Agent 文本按 Markdown 显示，混合媒体保留 JSON。「源码」可查看原始输入和结果。文件变更工具另有「查看当前文件」。
-- `request_user_input` 优先显示当前请求的答案，也能从历史结果恢复选项、自填答案和备注。已答卡片省略重复结果，保留错误和完整原文。Codex 选择题带 `isOther: true` 时追加「以上都不是」，选中后可留空备注，提交值始终为 `None of the above`。未设置该字段的 Pi 和 MCP 表单沿用原选项。
-- `ExitPlanMode` 和 `exit_plan_mode` 默认展开完整的 `input.plan`。聊天会预加载计划的 Markdown，计划正文不受普通工具输出的分页限制。点标题可折叠正文，操作菜单仍可见。
-- 活跃的共享 Codex 会话中，`agentState.codexPlanProposalId` 与当前工具调用 ID 匹配时显示计划操作。「执行计划」调用专用接口。「继续规划」在本机收起本次操作菜单，聚焦输入框并保留草稿和计划模式，等待手动发送。新提案有独立菜单。滚动后仍保留处理中和错误状态。已撤回、历史及子任务提案只读。
-
-</details>
-
-<details>
-<summary>长消息、分页与导出</summary>
-
-[分页规则](app/src/main/kotlin/app/hapi/companion/feature/chat/TextPaging.kt)同时限制 Unicode 字素簇数和原文行数。超出任一上限时显示预览或分页，保留原文的空白、CRLF、表情和组合字符。
-
-| 内容 | 字素簇上限 | 行数上限 |
-| --- | ---: | ---: |
-| 聊天内完整显示的用户消息 | 8,000 | 120 |
-| 超长消息预览 | 2,000 | 24 |
-| 「查看完整消息」每页 | 4,000 | 80 |
-| 工具输入或输出每页 | 20,000 | 400 |
-
-翻页时只显示当前页。大段 Diff 和 Markdown 按源码分页，JSON 格式化和输出准备在后台完成。
-
-[复制完整内容](app/src/main/kotlin/app/hapi/companion/ui/components/FullTextAction.kt)最多写入 65,536 个 UTF-16 代码单元。超限或复制失败时可导出 UTF-8 文本文件，通过 FileProvider 将文件 URI 交给系统分享。下次导出时会清理超过 24 小时的临时文件。
-
-</details>

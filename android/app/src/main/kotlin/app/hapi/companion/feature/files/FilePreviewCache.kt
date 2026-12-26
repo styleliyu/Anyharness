@@ -49,6 +49,10 @@ object FilePreviewCache {
     fun buildKey(hubUrl: String, sessionId: String, path: String, mode: String, staged: Boolean?): String =
         "$hubUrl|$sessionId|$mode|${staged ?: "auto"}|$path"
 
+    fun diffKey(hubUrl: String, sessionId: String, path: String, staged: Boolean, originalPath: String?): String =
+        if (originalPath == null) buildKey(hubUrl, sessionId, path, "diff", staged)
+        else buildKey(hubUrl, sessionId, "${originalPath.length}:$originalPath$path", "rename", staged)
+
     internal fun currentMemoryBytes(): Long = synchronized(lock) { memoryBytes }
 
     private fun putMemoryLocked(key: String, entry: CachedEntry) {

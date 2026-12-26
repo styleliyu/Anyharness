@@ -3,6 +3,8 @@ package app.hapi.companion.feature.diff
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.UserTextBlock
+import app.hapi.protocol.git.GitFileChange
+import app.hapi.protocol.git.GitFileStatus
 import app.hapi.protocol.git.GitStatusParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -54,6 +56,31 @@ class SessionDiffReviewTest {
         )
         val paths = DiffScopeCollector.collectLastTurnPaths(emptyList(), basePath = "/repo", uncommitted = status)
         assertEquals(setOf("src/App.kt"), paths)
+    }
+
+    @Test
+    fun `last turn matches whole path suffixes without traversing every changed path for each miss`() {
+        val turns = (0 until 3_000).mapTo(mutableSetOf()) { "app/module-$it/Other.kt" }
+        turns += "lib/Shared.kt"
+        turns += "worker/src/Visible.kt"
+        var traversals = 0
+        val observed = object : Set<String> by turns {
+            override fun iterator(): Iterator<String> {
+                traversals++
+                return turns.iterator()
+            }
+        }
+        fun file(path: String) = GitFileStatus(
+            path.substringAfterLast('/'), path.substringBeforeLast('/', ""), path, GitFileChange.MODIFIED,
+            isStaged = false, linesAdded = 1, linesRemoved = 0,
+        )
+        val expected = listOf("app/module-5/Other.kt", "deep/lib/Shared.kt", "src/Visible.kt").map(::file)
+        val files = expected + file("otherlib/Shared.kt") + List(3_000) { file("new/$it.kt") }
+        assertEquals(
+            expected,
+            DiffScopeCollector.filterFilesForScope(files, DiffScope.LAST_TURN, observed, "/repo"),
+        )
+        assertEquals(1, traversals)
     }
 
     @Test

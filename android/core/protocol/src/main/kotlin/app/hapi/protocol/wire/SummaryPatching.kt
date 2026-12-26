@@ -137,6 +137,7 @@ object SummaryPatching {
         model = session.model,
         modelReasoningEffort = session.modelReasoningEffort,
         effort = session.effort,
+        serviceTier = session.serviceTier,
     )
 
     // ------------------------------------------------------- patch rules --
@@ -151,18 +152,10 @@ object SummaryPatching {
             updatedAt = patch.updatedAt?.let { max(current.updatedAt, it) } ?: current.updatedAt,
             lastUserMessageAt = patch.lastUserMessageAt?.let { max(current.lastUserMessageAt ?: 0, it) } ?: current.lastUserMessageAt,
             backgroundTaskCount = patch.backgroundTaskCount ?: current.backgroundTaskCount,
-            model = when (val model = patch.model) {
-                is OptionalField.Present -> model.value
-                OptionalField.Absent -> current.model
-            },
-            modelReasoningEffort = when (val value = patch.modelReasoningEffort) {
-                is OptionalField.Present -> value.value
-                OptionalField.Absent -> current.modelReasoningEffort
-            },
-            effort = when (val effort = patch.effort) {
-                is OptionalField.Present -> effort.value
-                OptionalField.Absent -> current.effort
-            },
+            model = patch.model.orCurrent(current.model),
+            modelReasoningEffort = patch.modelReasoningEffort.orCurrent(current.modelReasoningEffort),
+            effort = patch.effort.orCurrent(current.effort),
+            serviceTier = patch.serviceTier.orCurrent(current.serviceTier),
         )
 
         patch.todos?.let { todos ->
@@ -192,6 +185,11 @@ object SummaryPatching {
             }
         }
         return next
+    }
+
+    private fun OptionalField<String?>.orCurrent(current: String?): String? = when (this) {
+        OptionalField.Absent -> current
+        is OptionalField.Present -> value
     }
 
     fun sameSessionSummaryMetadata(
@@ -226,6 +224,7 @@ object SummaryPatching {
             && current.model == next.model
             && current.modelReasoningEffort == next.modelReasoningEffort
             && current.effort == next.effort
+            && current.serviceTier == next.serviceTier
             && current.pendingRequestsCount == next.pendingRequestsCount
             && current.todoProgress == next.todoProgress
             && current.pendingRequestKinds == next.pendingRequestKinds

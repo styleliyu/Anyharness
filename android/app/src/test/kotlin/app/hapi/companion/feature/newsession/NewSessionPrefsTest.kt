@@ -1,16 +1,20 @@
 package app.hapi.companion.feature.newsession
 
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import app.hapi.companion.testPreferencesDataStore
 import app.hapi.protocol.wire.HapiJson
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -23,6 +27,7 @@ import org.junit.rules.TemporaryFolder
  */
 class NewSessionPrefsTest {
 
+    private val account = LaunchAccount("owner-a", "default")
     @get:Rule
     val tmp = TemporaryFolder()
 
@@ -55,7 +60,7 @@ class NewSessionPrefsTest {
 
         val firstScope = newScope()
         try {
-            val prefs = DataStoreNewSessionPrefs(testPreferencesDataStore(firstScope, file))
+            val prefs = DataStoreNewSessionPrefs(testPreferencesDataStore(firstScope, file), account)
             prefs.writePrefs(data)
             assertEquals(data, prefs.readPrefs())
         } finally {
@@ -65,7 +70,7 @@ class NewSessionPrefsTest {
         // "Second process": a fresh DataStore over the same file.
         val secondScope = newScope()
         try {
-            val prefs = DataStoreNewSessionPrefs(testPreferencesDataStore(secondScope, file))
+            val prefs = DataStoreNewSessionPrefs(testPreferencesDataStore(secondScope, file), account)
             assertEquals(data, prefs.readPrefs())
         } finally {
             secondScope.coroutineContext[Job]?.cancelAndJoin()
@@ -73,16 +78,98 @@ class NewSessionPrefsTest {
     }
 
     @Test
-    fun `legacy blob without launch settings decodes with empty defaults`() = runTest {
+    fun `a late quick launch completion keeps the new full form permission and any newer draft`() = runTest {
+        val scope = newScope()
+        try {
+            val dataStore = testPreferencesDataStore(scope, storeFile("concurrent-launch"))
+            val full = DataStoreNewSessionPrefs(dataStore, account)
+            val quick = DataStoreNewSessionPrefs(dataStore, account)
+            val before = QuickLaunchApproval.resolve(quick.readPrefs(), "m1", "codex")
+            assertEquals("按需审批", before.description)
+            val newer = NewSessionPrefsData(launchSettings = sampleLaunchSettings())
+            val draft = NewSessionForm(machineId = "m1", directory = "/later", permissionMode = "yolo")
+            full.writePrefs(newer)
+            full.writeDraft(draft)
+            val paths = mapOf("m1" to listOf("/first"))
+            quick.updatePrefs { it.copy(recentPaths = paths) }
+            assertEquals(newer.copy(recentPaths = paths), full.readPrefs())
+            assertEquals("只读", QuickLaunchApproval.resolve(quick.readPrefs(), "m1", "codex").description)
+            assertEquals(draft, full.readDraft())
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `unassigned draft and launch defaults stay intact without being claimed by either account`() = runTest {
+        val scope = newScope()
+        try {
+            val dataStore = testPreferencesDataStore(scope, storeFile("unassigned"))
+            val oldPrefs = stringPreferencesKey("new_session_prefs")
+            val oldDraft = stringPreferencesKey("new_session_draft")
+            val config = """{"lastMachineId":"m1","recentPaths":{"m1":["/private"]}}"""
+            val draft = """{"machineId":"m1","directory":"/private","permissionMode":"yolo"}"""
+            dataStore.edit {
+                it[oldPrefs] = config
+                it[oldDraft] = draft
+            }
+            val a = DataStoreNewSessionPrefs(dataStore, account)
+            val b = DataStoreNewSessionPrefs(dataStore, LaunchAccount("owner-b", "default"))
+            assertTrue(a.hasUnassignedDraft())
+            assertNull(a.readDraft())
+            assertEquals(NewSessionPrefsData(), a.readPrefs())
+            val form = NewSessionForm(machineId = "m1", directory = "/account-a")
+            val prefs = NewSessionPrefsData(lastMachineId = "m1", launchSettings = sampleLaunchSettings())
+            a.writeDraft(form)
+            a.writePrefs(prefs)
+            assertNull(b.readDraft())
+            assertEquals(NewSessionPrefsData(), b.readPrefs())
+            b.writeDraft(form.copy(directory = "/account-b"))
+            b.clearDraft()
+            assertEquals(form, a.readDraft())
+            assertEquals(prefs, a.readPrefs())
+            a.clearDraft()
+            val stored = dataStore.data.first()
+            assertEquals(config, stored[oldPrefs])
+            assertEquals(draft, stored[oldDraft])
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a detached holder cannot clear or overwrite its draft after switching away`() = runTest {
+        val scope = newScope()
+        try {
+            val dataStore = testPreferencesDataStore(scope, storeFile("changed"))
+            var current = true
+            val owner = DataStoreNewSessionPrefs(dataStore, account) { current }
+            val draft = NewSessionForm(machineId = "one", directory = "/original")
+            owner.writeDraft(draft)
+            current = false
+            owner.writeDraft(draft.copy(directory = "/late"))
+            owner.writePrefs(NewSessionPrefsData(lastMachineId = "other"))
+            owner.updatePrefs { error("a detached account must not apply late launch settings") }
+            owner.clearDraft()
+            val restored = DataStoreNewSessionPrefs(dataStore, account)
+            assertEquals(draft, restored.readDraft())
+            assertEquals(NewSessionPrefsData(), restored.readPrefs())
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a scoped blob without launch settings decodes with empty defaults`() = runTest {
         val scope = newScope()
         try {
             val dataStore = testPreferencesDataStore(scope, storeFile("legacy"))
+            val prefs = DataStoreNewSessionPrefs(dataStore, account)
             // The pre-launch-prefs shape: no `launchSettings` field at all.
             dataStore.edit {
-                it[DataStoreNewSessionPrefs.PREFS_KEY] =
+                it[prefs.prefsKey] =
                     """{"lastMachineId":"m1","recentPaths":{"m1":["/data/github/hapi"]}}"""
             }
-            val prefs = DataStoreNewSessionPrefs(dataStore)
             assertEquals("m1", prefs.readPrefs().lastMachineId)
             assertEquals(mapOf("m1" to listOf("/data/github/hapi")), prefs.readPrefs().recentPaths)
             assertEquals(emptyMap(), prefs.readPrefs().launchSettings)
@@ -96,17 +183,18 @@ class NewSessionPrefsTest {
         val scope = newScope()
         try {
             val dataStore = testPreferencesDataStore(scope, storeFile("junk"))
+            val prefs = DataStoreNewSessionPrefs(dataStore, account)
             // Garbage JSON, and a launchSettings shape that is not a map of
             // maps — both must degrade to the empty defaults, never crash.
             dataStore.edit {
-                it[DataStoreNewSessionPrefs.PREFS_KEY] = """{"lastMachineId":"m1","launchSettings":"nope"}"""
+                it[prefs.prefsKey] = """{"lastMachineId":"m1","launchSettings":"nope"}"""
             }
-            assertEquals(NewSessionPrefsData(), DataStoreNewSessionPrefs(dataStore).readPrefs())
+            assertEquals(NewSessionPrefsData(), prefs.readPrefs())
 
             dataStore.edit {
-                it[DataStoreNewSessionPrefs.PREFS_KEY] = "not json {{{"
+                it[prefs.prefsKey] = "not json {{{"
             }
-            assertEquals(NewSessionPrefsData(), DataStoreNewSessionPrefs(dataStore).readPrefs())
+            assertEquals(NewSessionPrefsData(), prefs.readPrefs())
         } finally {
             scope.coroutineContext[Job]?.cancelAndJoin()
         }
@@ -117,14 +205,15 @@ class NewSessionPrefsTest {
         val scope = newScope()
         try {
             val dataStore = testPreferencesDataStore(scope, storeFile("entry"))
+            val prefs = DataStoreNewSessionPrefs(dataStore, account)
             // A single malformed entry (model is a number) breaks the whole
             // blob decode → full defaults, matching the DirectoryExpandPrefs
             // degrade contract.
             dataStore.edit {
-                it[DataStoreNewSessionPrefs.PREFS_KEY] =
+                it[prefs.prefsKey] =
                     """{"lastMachineId":"m1","launchSettings":{"m1":{"claude":{"model":42}}}}"""
             }
-            assertEquals(NewSessionPrefsData(), DataStoreNewSessionPrefs(dataStore).readPrefs())
+            assertEquals(NewSessionPrefsData(), prefs.readPrefs())
         } finally {
             scope.coroutineContext[Job]?.cancelAndJoin()
         }
@@ -135,7 +224,7 @@ class NewSessionPrefsTest {
         val scope = newScope()
         try {
             val dataStore = testPreferencesDataStore(scope, storeFile("fields"))
-            val prefs = DataStoreNewSessionPrefs(dataStore)
+            val prefs = DataStoreNewSessionPrefs(dataStore, account)
             prefs.writePrefs(NewSessionPrefsData(launchSettings = sampleLaunchSettings()))
             val claude = prefs.readPrefs().launchSettings.getValue("m1").getValue("claude")
             assertEquals("opus", claude.model)

@@ -51,9 +51,9 @@ internal object AnyHarnessColors {
 }
 
 internal fun agentDisplayName(flavor: String?): String = when (flavor?.lowercase()) {
-    "agy" -> "AGY"
+    "agy" -> "Antigravity"
     "codex" -> "Codex"
-    "dsh" -> "DSH"
+    "dsh" -> "DeepSeek"
     null, "" -> "Agent"
     else -> flavor.replaceFirstChar { it.uppercase() }
 }
@@ -83,11 +83,25 @@ internal fun sessionDisplayStatus(session: SessionSummary, offline: Boolean = fa
     else -> SessionDisplayStatus("已停止", AnyHarnessColors.MutedSlate, 3)
 }
 
-internal fun sessionShortTitle(session: SessionSummary): String =
+private fun recordedTitle(session: SessionSummary): String? =
     session.metadata?.name?.takeIf { it.isNotBlank() }
         ?: session.metadata?.summary?.text?.takeIf { it.isNotBlank() }
         ?: sessionDirectoryName(session)
-        ?: session.id.take(8)
+
+internal fun sessionShortTitle(session: SessionSummary): String = recordedTitle(session) ?: "未命名窗口"
+
+// Keep the same identifying information in explicit destructive confirmations.
+internal fun confirmationTitle(session: SessionSummary): String =
+    recordedTitle(session) ?: "未命名窗口（编号 ${session.id.take(8)}）"
+
+internal fun matchesSessionTitle(session: SessionSummary, query: String): Boolean {
+    val title = recordedTitle(session)
+    return title?.contains(query, true)
+        ?: ("未命名窗口".contains(query, true) || session.id.take(8).contains(query, true))
+}
+
+internal fun matchesAgentName(flavor: String?, query: String): Boolean =
+    agentDisplayName(flavor).contains(query, true) || flavor?.contains(query, true) == true
 
 internal fun sessionDirectoryPath(session: SessionSummary): String? {
     val raw = session.metadata?.worktree?.basePath?.trim()?.takeIf { it.isNotEmpty() }

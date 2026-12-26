@@ -1,6 +1,128 @@
 import { expect, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import type { WindowsProcessTable } from '../cli/src/utils/windowsProcessStop'
-import { ownedWindowsDescendants, remainingWindowsDescendants } from './verify-anyharness'
+import {
+    desktopReviewFixture, electronTestEnvironment, ownedWindowsDescendants, remainingWindowsDescendants, verificationRoots, withVerificationRuntime
+} from './verify-anyharness'
+
+test.skipIf(process.platform !== 'win32')('verification prefers the project drive over system TEMP and honors custom locations', () => {
+    const project = 'D:\\work\\project'
+    const local = 'C:\\Users\\demo\\AppData\\Local'
+    const temp = join(local, 'Temp')
+    const env = { LOCALAPPDATA: local, SystemDrive: 'C:', SystemRoot: 'C:\\Windows', TEMP: temp, TMP: temp }
+    expect(verificationRoots(env, project)).toEqual(['D:\\Tools\\AnyHarnessBuildCache', temp])
+    expect(verificationRoots(env, 'C:\\work\\project')[0]).toBe(temp)
+    for (const custom of ['D:\\acceptance', 'E:\\work-tmp', 'C:\\explicit']) {
+        expect(verificationRoots({ ...env, TEMP: custom }, project)[0]).toBe(custom)
+        expect(verificationRoots({ ...env, TMPDIR: custom }, project)[0]).toBe(custom)
+    }
+})
+
+async function withTestRoot(run: (parent: string) => Promise<void>): Promise<void> {
+    const base = realpathSync(tmpdir())
+    const parent = mkdtempSync(join(base, 'verification-storage-test-'))
+    try {
+        await run(parent)
+    } finally {
+        expect(dirname(realpathSync(parent))).toBe(base)
+        rmSync(parent, { recursive: true, force: true })
+    }
+}
+
+test('all verifier children inherit a real private temporary directory and independent data paths', () =>
+    withTestRoot(async parent => {
+        const inherited = {
+            ...process.env, TEMP: parent, TMP: parent, TMPDIR: parent, Tmp: 'stale', HAPI_HOME: 'external',
+            db_path: 'external', DB_PATH: 'external', ANYHARNESS_DESKTOP_HOME: 'external',
+            cli_api_token: 'unused', Telegram_Bot_Token: 'unused', HAPI_MANAGER_PORT: '1456', HAPI_ANDROID_PUSH: 'auto',
+            CODEx_HOME: 'outside', USERPROFILE: 'outside', ELECTRON_RUN_AS_NODE: '1'
+        }
+        const stale = join(parent, 'verify-anyharness-existing')
+        mkdirSync(stale)
+        await withVerificationRuntime(async ({ env, scratch }) => {
+            expect(dirname(scratch)).toBe(parent)
+            expect(readdirSync(scratch).sort()).toEqual(['desktop', 'hub', 'tmp'])
+            expect(env.Tmp).toBeUndefined()
+            expect(env.db_path).toBeUndefined()
+            expect(env.TEMP).toBe(join(scratch, 'tmp'))
+            expect(env.TMP).toBe(env.TEMP)
+            expect(env.TMPDIR).toBe(env.TEMP)
+            expect(env.HAPI_HOME).toBe(join(scratch, 'hub'))
+            expect(env.DB_PATH).toBe(join(scratch, 'hub/hapi.db'))
+            expect(env.ANYHARNESS_DESKTOP_HOME).toBe(join(scratch, 'desktop'))
+            expect(env.cli_api_token).toBeUndefined()
+            expect(env.Telegram_Bot_Token).toBeUndefined()
+            expect(env.HAPI_MANAGER_PORT).toBeUndefined()
+            expect(env.HAPI_ANDROID_PUSH).toBe('off')
+            expect(env.HAPI_IOS_PUSH).toBe('off')
+            const app = electronTestEnvironment({ env, scratch })
+            expect(app.HOME).toBe(join(scratch, 'profile'))
+            expect(app.USERPROFILE).toBe(app.HOME)
+            expect(app.CODEX_HOME).toBe(join(scratch, 'profile', '.codex'))
+            expect(app.CODEx_HOME).toBeUndefined()
+            expect(app.APPDATA).toBe(join(scratch, 'profile', 'roaming'))
+            expect(app.LOCALAPPDATA).toBe(join(scratch, 'profile', 'local'))
+            expect(app.ELECTRON_RUN_AS_NODE).toBeUndefined()
+            expect(app.TEMP).toBe(env.TEMP)
+            expect(env.USERPROFILE).toBe('outside')
+            const child = Bun.spawnSync(['node', '-e',
+                'process.stdout.write(JSON.stringify([require("node:os").tmpdir(), process.env.DB_PATH]))'
+            ], { cwd: scratch, env })
+            expect(child.exitCode).toBe(0)
+            expect(JSON.parse(child.stdout.toString())).toEqual([env.TEMP, env.DB_PATH])
+        }, inherited)
+        expect(inherited.DB_PATH).toBe('external')
+        expect(readdirSync(parent)).toEqual(['verify-anyharness-existing'])
+    }))
+
+test('an unusable first location falls back and failure cleans only the active verification directory', () =>
+    withTestRoot(async parent => {
+        const blocked = join(parent, 'unavailable')
+        writeFileSync(blocked, 'keep')
+        await withVerificationRuntime(async outer => {
+            await expect(withVerificationRuntime(async inner => {
+                expect(dirname(inner.scratch)).toBe(parent)
+                expect(inner.scratch).not.toBe(outer.scratch)
+                writeFileSync(join(inner.scratch, 'tmp/partial'), 'test')
+                throw new Error('interrupted check')
+            }, {}, [blocked, parent])).rejects.toThrow('interrupted check')
+            expect(existsSync(outer.scratch)).toBe(true)
+        }, {}, [parent])
+        expect(readdirSync(parent)).toEqual(['unavailable'])
+        expect(readFileSync(blocked, 'utf8')).toBe('keep')
+    }))
+
+test('verification refuses to delete a replacement at its former path', () =>
+    withTestRoot(async parent => {
+        let marker = ''
+        await expect(withVerificationRuntime(async ({ scratch }) => {
+            expect(dirname(realpathSync(scratch))).toBe(parent)
+            renameSync(scratch, join(parent, 'moved'))
+            mkdirSync(scratch)
+            marker = join(scratch, 'keep')
+            writeFileSync(marker, 'unrelated')
+        }, {}, [parent])).rejects.toThrow(/replaced/)
+        expect(readFileSync(marker, 'utf8')).toBe('unrelated')
+    }))
+
+test('the desktop review smoke input uses the shared week with merged waits and a live turn', () => {
+    expect(desktopReviewFixture()).toMatchObject({
+        offline: false,
+        totals: { activeMs: 6_000, waitMs: 4_000, turnCount: 3 },
+        sessions: [
+            {
+                id: 'session-1', path: 'D:/demo', activeMs: 4_000, waitMs: 4_000,
+                turns: [
+                    { open: true, activeMs: 2_000, waitMs: 1_000 },
+                    { open: false, activeMs: 2_000, waitMs: 3_000 }
+                ]
+            },
+            { id: 'session-2', open: false, turnCount: 1, waitMs: 0 }
+        ]
+    })
+})
 
 const child = { pid: 10, exitCode: null, signalCode: null, killed: false }
 const start = '2026-12-25T12:00:00.0000000Z'

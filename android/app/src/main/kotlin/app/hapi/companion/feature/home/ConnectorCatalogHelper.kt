@@ -36,6 +36,11 @@ fun rememberDynamicFilterFlavors(
         sessions.mapNotNull { it.metadata?.flavor?.trim()?.lowercase() }.distinct()
     }
     return remember(manifests, observed) {
-        BuiltinConnectors.buildFilterChips(manifests, observed)
+        BuiltinConnectors.buildFilterChips(manifests, observed).map { (id, label) ->
+            id to agentFilterLabel(id, label)
+        }
     }
 }
+
+internal fun agentFilterLabel(id: String?, label: String): String =
+    if ((id == "agy" || id == "dsh") && label.equals(id, ignoreCase = true)) agentDisplayName(id) else label

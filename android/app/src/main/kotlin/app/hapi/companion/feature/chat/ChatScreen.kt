@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -31,16 +30,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -80,6 +76,7 @@ import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.settings.PromptLibrarySheet
 import app.hapi.companion.feature.settings.promptScope
 import app.hapi.companion.feature.diff.fetchSessionGitChanges
+import app.hapi.companion.feature.files.rememberFileWorkspace
 import app.hapi.companion.feature.home.taskStatusLabel
 import app.hapi.companion.feature.taskwatch.HarnessPrefsRuntime
 import app.hapi.companion.feature.taskwatch.TaskWatchDialog
@@ -99,7 +96,17 @@ import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.wire.HarnessTask
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private class GitPanelState {
+    var changes by mutableStateOf<GitStatusFiles?>(null)
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var refresh by mutableStateOf(0)
+}
 
 /** Pending camera capture across rotation/process death: uri + scratch path. */
 private val CameraCaptureSaver = listSaver<CameraCapture?, String>(
@@ -141,17 +148,18 @@ internal fun ChatScreen(
     val toolbarHeight = maxOf(60.dp, with(LocalDensity.current) { 22.sp.toDp() + 16.sp.toDp() } + 14.dp)
     var configSheetSection by remember { mutableStateOf<ConfigSheetSection?>(null) }
     var windowPopoverOpen by remember { mutableStateOf(false) }
+    val inspector = LocalChatInspection.current
+    val inspectionReset by viewModel.inspection.reset.collectAsState()
+    var agentRunsOpen by remember(viewModel, inspectionReset) { mutableStateOf(false) }
     var renameDialogOpen by remember { mutableStateOf(false) }
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var archiveConfirmOpen by remember { mutableStateOf(false) }
-    var chatSearchOpen by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
-    var chatSearchQuery by rememberSaveable(viewModel.sessionId) { mutableStateOf("") }
-    var chatSearchCursor by remember(viewModel.sessionId, chatSearchQuery) { mutableStateOf(0) }
+    var chatSearch by rememberSaveable(viewModel) { mutableStateOf(TranscriptSearchMode.CLOSED) }
     var watchDialogOpen by remember { mutableStateOf(false) }
     var projectTasksOpen by remember { mutableStateOf(false) }
-    var switchingWindow by remember(viewModel.sessionId) { mutableStateOf(false) }
-    var newInDirectory by remember(viewModel.sessionId) { mutableStateOf<app.hapi.companion.feature.home.DirectoryCandidate?>(null) }
-    var resultsOpen by remember { mutableStateOf(false) }
+    var switchingWindow by remember(viewModel) { mutableStateOf(false) }
+    var newInDirectory by remember(viewModel) { mutableStateOf<app.hapi.companion.feature.home.DirectoryCandidate?>(null) }
+    var resultsOpen by remember(viewModel) { mutableStateOf(false) }
     var cooldownDialogOpen by remember { mutableStateOf(false) }
     var projectFilePickerOpen by remember { mutableStateOf(false) }
     var inlineImagePreview by remember(viewModel.sessionId) {
@@ -163,33 +171,31 @@ internal fun ChatScreen(
         }
     }
     var showChangesTab by rememberSaveable(viewModel.sessionId) { mutableStateOf(false) }
-    // Intercept system back inside Changes/Diff or in-chat search so it returns to conversation first (B14).
-    BackHandler(enabled = showChangesTab || chatSearchOpen) {
-        if (showChangesTab) {
-            showChangesTab = false
-        } else if (chatSearchOpen) {
-            chatSearchOpen = false
-            chatSearchQuery = ""
+    LaunchedEffect(viewModel) {
+        viewModel.fileReferencePending.collect { pending ->
+            if (pending && viewModel.consumeFileReference()) {
+                showChangesTab = false
+                chatSearch = TranscriptSearchMode.CLOSED
+                snackbarHostState.showSnackbar("文件位置已插入草稿")
+            }
         }
     }
-    var gitChanges by remember(viewModel.sessionId) { mutableStateOf<GitStatusFiles?>(null) }
-    var gitChangesLoading by remember(viewModel.sessionId) { mutableStateOf(false) }
-    var gitChangesError by remember(viewModel.sessionId) { mutableStateOf<String?>(null) }
-    var gitRefreshTick by remember(viewModel.sessionId) { mutableStateOf(0) }
+    // Intercept system back inside Changes/Diff or in-chat search so it returns to conversation first (B14).
+    BackHandler(enabled = showChangesTab || chatSearch != TranscriptSearchMode.CLOSED) {
+        if (showChangesTab) showChangesTab = false else chatSearch = TranscriptSearchMode.CLOSED
+    }
     val agyBridgeOffline by viewModel.agyBridgeOffline.collectAsState()
     var agyRelaunchConfirmOpen by remember { mutableStateOf(false) }
     val appGraph = LocalAppGraph.current
     val activeHubGraph by appGraph.activeHubGraph.collectAsState()
-    val chatSearchMatches = remember(state.blocks, chatSearchQuery, chatSearchOpen) {
-        if (!chatSearchOpen || chatSearchQuery.isBlank()) emptyList()
-        else TranscriptExporter.findMatchingBlockIndices(state.blocks, chatSearchQuery)
-    }
     val pendingApprovalIndex = remember(state.blocks, state.permissionOverrides) {
         TranscriptExporter.findFirstPendingApprovalIndex(state.blocks, state.permissionOverrides)
     }
     val effectiveHub = hub ?: activeHubGraph
+    val workspace = effectiveHub?.let { rememberFileWorkspace(it, viewModel.sessionId) }
+    val gitState = remember(effectiveHub, viewModel, workspace, state.basePath) { GitPanelState() }
     var promptsOpen by remember(effectiveHub, viewModel) { mutableStateOf(false) }
-    var cachedUsageSummary by remember(effectiveHub?.hubUrl) {
+    var cachedUsageSummary by remember(effectiveHub) {
         mutableStateOf<Pair<Long, app.hapi.protocol.wire.UsageSummaryResponse>?>(null)
     }
     LaunchedEffect(windowPopoverOpen, effectiveHub) {
@@ -209,21 +215,21 @@ internal fun ChatScreen(
     }
     val islandEnabled by HarnessPrefsRuntime.islandEnabled.collectAsState()
     val watchTarget by TaskWatchRuntime.target.collectAsState()
-    val isWatchedOnIsland = islandEnabled && activeHubGraph != null &&
-        watchTarget?.hubUrl == activeHubGraph?.hubUrl &&
+    val isWatchedOnIsland = islandEnabled && effectiveHub != null && effectiveHub === activeHubGraph &&
+        watchTarget?.hubUrl == effectiveHub.hubUrl &&
         watchTarget?.sessionId == viewModel.sessionId
-    LaunchedEffect(effectiveHub, viewModel.sessionId, showChangesTab, gitRefreshTick) {
+    LaunchedEffect(gitState, showChangesTab, gitState.refresh) {
         val currentHub = effectiveHub ?: return@LaunchedEffect
-        // Never fire a git-status RPC on initial chat open; fetch lazily only when viewing the Changes tab.
         if (!showChangesTab) return@LaunchedEffect
-        if (gitChanges != null && gitRefreshTick == 0) return@LaunchedEffect
-        gitChangesLoading = true
-        val (status, err) = fetchSessionGitChanges(currentHub, viewModel.sessionId)
-        gitChanges = status
-        gitChangesError = err
-        gitChangesLoading = false
+        gitState.loading = true
+        val (status, error) = withContext(Dispatchers.Default) {
+            fetchSessionGitChanges(currentHub, viewModel.sessionId)
+        }
+        gitState.changes = status
+        gitState.error = error
+        gitState.loading = false
     }
-    if (watchDialogOpen) activeHubGraph?.let { active ->
+    if (watchDialogOpen) effectiveHub?.takeIf { appGraph.isCurrentHub(it) }?.let { active ->
         TaskWatchDialog(active.hubUrl, viewModel.sessionId, task?.taskId) { watchDialogOpen = false }
     }
 
@@ -247,7 +253,10 @@ internal fun ChatScreen(
 
     /** Read + policy-apply one pick, then hand it to the upload tray. */
     suspend fun ingestUri(uri: Uri) {
-        when (val result = preparer.prepare(uri)) {
+        if (effectiveHub != null && !appGraph.isCurrentHub(effectiveHub)) return
+        val result = preparer.prepare(uri)
+        if (effectiveHub != null && !appGraph.isCurrentHub(effectiveHub)) return
+        when (result) {
             is PrepareResult.Ready -> viewModel.attachments.add(result.attachment)
             is PrepareResult.TooLarge -> snackbarHostState.showSnackbar(
                 context.getString(R.string.chat_notice_attachment_too_large, result.filename),
@@ -285,12 +294,16 @@ internal fun ChatScreen(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            ingestUri(capture.uri)
-            capture.discard()
+            try {
+                ingestUri(capture.uri)
+            } finally {
+                capture.discard()
+            }
         }
     }
 
     fun launchCamera() {
+        if (effectiveHub != null && !appGraph.isCurrentHub(effectiveHub)) return
         val capture = preparer.newCameraCapture()
         pendingCapture = capture
         takePictureLauncher.launch(capture.uri)
@@ -330,6 +343,7 @@ internal fun ChatScreen(
         )
     }
 
+    val gitChanges = gitState.changes
     val changeCount = (gitChanges?.totalStaged ?: 0) + (gitChanges?.totalUnstaged ?: 0)
     fun copyToClipboard(label: String, text: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -355,7 +369,7 @@ internal fun ChatScreen(
     }
 
     fun toggleWatchOnIsland(enabled: Boolean) {
-        val active = activeHubGraph ?: return
+        val active = effectiveHub?.takeIf { appGraph.isCurrentHub(it) } ?: return
         if (!enabled || !islandEnabled) {
             TaskWatchService.stop(context)
             return
@@ -365,7 +379,6 @@ internal fun ChatScreen(
         if (canOverlay && canNotify) {
             runCatching {
                 TaskWatchService.start(context, active.hubUrl, viewModel.sessionId, overlay = true, taskId = task?.taskId)
-                Toast.makeText(context, "灵动岛已开启，切到后台自动浮现", Toast.LENGTH_SHORT).show()
             }.onFailure {
                 watchDialogOpen = true
             }
@@ -389,10 +402,7 @@ internal fun ChatScreen(
                         onClick = {
                             when {
                                 showChangesTab -> showChangesTab = false
-                                chatSearchOpen -> {
-                                    chatSearchOpen = false
-                                    chatSearchQuery = ""
-                                }
+                                chatSearch != TranscriptSearchMode.CLOSED -> chatSearch = TranscriptSearchMode.CLOSED
                                 else -> onBack()
                             }
                         },
@@ -412,7 +422,6 @@ internal fun ChatScreen(
                             selected = showChangesTab,
                             onClick = {
                                 showChangesTab = !showChangesTab
-                                if (showChangesTab) gitRefreshTick++
                             },
                         )
                         Spacer(Modifier.width(4.dp))
@@ -456,8 +465,15 @@ internal fun ChatScreen(
                             onOpenChatSearch = {
                                 windowPopoverOpen = false
                                 showChangesTab = false
-                                chatSearchOpen = true
+                                chatSearch = TranscriptSearchMode.RESULTS
                             },
+                            onOpenAgentRuns = if (inspector != null && (state.flavor == "codex" ||
+                                (windowPopoverOpen && viewModel.inspection.currentAgentTools().isNotEmpty()))) {
+                                {
+                                    windowPopoverOpen = false
+                                    agentRunsOpen = true
+                                }
+                            } else null,
                             onJumpToTop = {
                                 windowPopoverOpen = false
                                 showChangesTab = false
@@ -546,72 +562,17 @@ internal fun ChatScreen(
                     .padding(padding),
             ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                if (chatSearchOpen && !showChangesTab) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = chatSearchQuery,
-                                onValueChange = {
-                                    chatSearchQuery = it
-                                    chatSearchCursor = 0
-                                },
-                                singleLine = true,
-                                placeholder = { Text("搜索当前对话…", style = MaterialTheme.typography.bodySmall) },
-                                textStyle = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            val countText = if (chatSearchMatches.isEmpty()) "0/0"
-                            else "${(chatSearchCursor.coerceIn(0, chatSearchMatches.lastIndex)) + 1}/${chatSearchMatches.size}"
-                            Text(
-                                text = countText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                            IconButton(
-                                enabled = chatSearchMatches.isNotEmpty(),
-                                onClick = {
-                                    val next = if (chatSearchCursor <= 0) chatSearchMatches.lastIndex
-                                        else (chatSearchCursor - 1).coerceAtMost(chatSearchMatches.lastIndex)
-                                    chatSearchCursor = next
-                                    readingState.followsTail = false
-                                    scope.launch { runCatching { transcriptList.animateScrollToItem(transcriptItemIndex(chatSearchMatches[next])) } }
-                                },
-                            ) {
-                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上一条匹配")
-                            }
-                            IconButton(
-                                enabled = chatSearchMatches.isNotEmpty(),
-                                onClick = {
-                                    val next = if (chatSearchCursor >= chatSearchMatches.lastIndex) 0 else chatSearchCursor + 1
-                                    chatSearchCursor = next
-                                    readingState.followsTail = false
-                                    scope.launch { runCatching { transcriptList.animateScrollToItem(transcriptItemIndex(chatSearchMatches[next])) } }
-                                },
-                            ) {
-                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下一条匹配")
-                            }
-                            IconButton(
-                                onClick = {
-                                    chatSearchOpen = false
-                                    chatSearchQuery = ""
-                                },
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "关闭搜索")
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                if (chatSearch != TranscriptSearchMode.CLOSED) {
+                    val jumpingLatest by viewModel.jumpingLatest.collectAsState()
+                    TranscriptSearchPanel(
+                        mode = if (showChangesTab) TranscriptSearchMode.CLOSED else chatSearch,
+                        onMode = { chatSearch = it },
+                        blocks = state.blocks,
+                        inspection = viewModel.inspection,
+                        transcript = transcriptList,
+                        reading = readingState,
+                        jumpingLatest = jumpingLatest,
+                    )
                 }
                 ChatTranscriptPane(
                     viewModel = viewModel,
@@ -620,10 +581,14 @@ internal fun ChatScreen(
                     transcriptList = transcriptList,
                     readingState = readingState,
                     diffHub = effectiveHub.takeIf { showChangesTab },
+                    workspace = workspace,
                     gitChanges = gitChanges,
-                    gitChangesLoading = gitChangesLoading,
-                    gitChangesError = gitChangesError,
-                    onRefreshChanges = { gitRefreshTick++ },
+                    gitChangesLoading = gitState.loading,
+                    gitChangesError = gitState.error,
+                    onRefreshChanges = {
+                        gitState.loading = true
+                        gitState.refresh++
+                    },
                     onCloseChanges = { showChangesTab = false },
                     onOpenFiles = onOpenFiles,
                     onOpenFile = onOpenFile,
@@ -672,7 +637,7 @@ internal fun ChatScreen(
                 if (id != viewModel.sessionId) onSwitchSession(id)
             },
             onFiles = { switchingWindow = false; onOpenFiles() },
-            onChanges = { switchingWindow = false; showChangesTab = true; gitRefreshTick++ },
+            onChanges = { switchingWindow = false; showChangesTab = true },
             onResults = { switchingWindow = false; resultsOpen = true },
             onNew = { row ->
                 val meta = row.metadata
@@ -701,8 +666,17 @@ internal fun ChatScreen(
             onOpenProjectTask(item)
         }
     }
+    if (agentRunsOpen && inspector != null) {
+        AgentRunBrowser(viewModel.inspection, inspectionReset, inspector, onDismiss = { agentRunsOpen = false })
+    }
     if (resultsOpen) {
         val inspection = LocalChatInspection.current
+        val members = task?.members.orEmpty()
+        val requests = task?.status?.requests.orEmpty()
+        val workerNumbers = (members.filter { it.role == "worker" }.map { it.memberId } +
+            requests.filter { it.role == "worker" }.map { it.memberId })
+            .distinct().withIndex().associate { (index, id) -> id to index + 1 }
+        fun memberLabel(role: String, id: String) = if (role == "worker") "协作成员 ${workerNumbers.getValue(id)}" else "主成员"
         val tools = state.blocks.flatMap { block -> when (block) {
             is ToolCallBlock -> listOf(block)
             is ToolGroupBlock -> block.tools
@@ -723,21 +697,28 @@ internal fun ChatScreen(
                         Text(block.tool.description ?: block.tool.nativeTitle ?: block.tool.name, maxLines = 2)
                     }
                 }
-                val requests = task?.status?.requests
-                if (!requests.isNullOrEmpty()) item { Text("待处理请求", Modifier.padding(top = 12.dp)) }
-                items(requests.orEmpty(), key = { it.sessionId + ":" + it.requestId }) { request ->
+                if (requests.isNotEmpty()) item { Text("待处理请求", Modifier.padding(top = 12.dp)) }
+                items(requests, key = { it.sessionId + ":" + it.requestId }) { request ->
                     TextButton(onClick = {
                         resultsOpen = false
                         if (request.sessionId != viewModel.sessionId) onOpenRequestSession(request.sessionId)
                         else tools.find { it.tool.permission?.id == request.requestId || it.tool.id == request.requestId }
                             ?.let { inspection?.openTool(it.id) }
                     }) {
-                        Text((if (request.role == "worker") "协作成员 ${request.memberId.take(8)}" else "主成员") +
+                        Text(memberLabel(request.role, request.memberId) +
                             (if (request.kind == "permission") " · 审批" else " · 问题"))
                     }
                 }
-                items(task?.members.orEmpty().filter { it.outcome == "failed" }, key = { it.memberId }) { member ->
-                    Text(member.result?.take(500) ?: "成员 ${member.memberId.take(8)} 的执行失败", Modifier.padding(top = 8.dp))
+                items(members.filter { it.outcome == "failed" }, key = { "failure:" + it.memberId }) { member ->
+                    val description = member.result?.takeIf { it.isNotBlank() }
+                    var expanded by remember(member.memberId, description) { mutableStateOf(false) }
+                    Text("${memberLabel(member.role, member.memberId)} · 执行失败", Modifier.padding(top = 8.dp))
+                    if (description != null) {
+                        TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起结果" else "查看结果")
+                        }
+                        if (expanded) Text(description.take(500), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -752,14 +733,24 @@ internal fun ChatScreen(
                     onClick = {
                         archiveConfirmOpen = false
                         scope.launch {
-                            runCatching {
+                            if (!appGraph.isCurrentHub(effectiveHub)) return@launch
+                            try {
                                 effectiveHub.sessionStore.archiveSession(viewModel.sessionId)
-                                runCatching { effectiveHub.sessionStore.refresh() }
-                            }.onSuccess {
-                                onBack()
-                            }.onFailure { failure ->
-                                snackbarHostState.showSnackbar(failure.message ?: "归档失败")
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                snackbarHostState.showSnackbar("暂时无法确认归档结果，请刷新工作台后核对。")
+                                return@launch
                             }
+                            if (!appGraph.isCurrentHub(effectiveHub)) return@launch
+                            try {
+                                effectiveHub.sessionStore.refresh()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // The archive was acknowledged. The list can refresh on re-entry.
+                            }
+                            if (appGraph.isCurrentHub(effectiveHub)) onBack()
                         }
                     },
                 ) {
@@ -772,13 +763,12 @@ internal fun ChatScreen(
         )
     }
     if (agyRelaunchConfirmOpen && agyBridgeOffline != null) {
-        val offline = agyBridgeOffline!!
         AlertDialog(
             onDismissRequest = { agyRelaunchConfirmOpen = false },
-            title = { Text("在电脑上重挂调试端口（${offline.port}）？") },
+            title = { Text("重启电脑上的 Antigravity？") },
             text = {
                 Text(
-                    "将尝试先正常关闭电脑端 Antigravity（不强制杀进程），并仅在 127.0.0.1:${offline.port} 挂载调试端口重启，随后即可继续在原桌面会话中对话。其它应用不受影响。",
+                    "请先在电脑上保存工作。将尝试正常退出并重启 Antigravity，开启仅限这台电脑访问的调试连接，以便继续原对话。",
                 )
             },
             confirmButton = {
@@ -788,7 +778,7 @@ internal fun ChatScreen(
                         viewModel.relaunchAgyBridge(forceHungTray = false)
                     },
                 ) {
-                    Text("确认重挂", color = MaterialTheme.colorScheme.primary)
+                    Text("确认重启", color = MaterialTheme.colorScheme.primary)
                 }
             },
             dismissButton = {
@@ -797,21 +787,17 @@ internal fun ChatScreen(
         )
     }
     if (agyBridgeOffline?.requiresForceConfirm == true) {
-        val offline = agyBridgeOffline!!
         AlertDialog(
             onDismissRequest = { viewModel.dismissAgyBridgeOffline() },
-            title = { Text("优雅退出超时，是否强制清理托盘进程？") },
+            title = { Text("强制关闭并重启 Antigravity？") },
             text = {
-                Text(
-                    offline.statusHint
-                        ?: "Antigravity 仍在系统托盘驻留且超过 6 秒未退出。仅在确认没有未保存操作时点击「强制清理并重启」。",
-                )
+                Text("Antigravity 未能正常退出。强制关闭可能导致未保存的内容丢失。请确认电脑上的工作已保存，再继续。")
             },
             confirmButton = {
                 TextButton(
                     onClick = { viewModel.relaunchAgyBridge(forceHungTray = true) },
                 ) {
-                    Text("强制清理并重启", color = MaterialTheme.colorScheme.error)
+                    Text("强制关闭并重启", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -858,7 +844,7 @@ internal fun ChatScreen(
                     val row = graph.sessionStore.sessions.value.firstOrNull { it.id == sessionId }
                     graph.sessionStore.currentDetail(sessionId)?.promptScope(graph.hubUrl, graph.namespace.value, row)
                 }
-                if (latest == directory) viewModel.insertSavedPrompt(body)
+            if (effectiveHub != null && appGraph.isCurrentHub(effectiveHub) && latest == directory) viewModel.insertSavedPrompt(body)
                 else scope.launch { snackbarHostState.showSnackbar("目录已变化，请重新选择指令。") }
             },
             onDismiss = { promptsOpen = false },

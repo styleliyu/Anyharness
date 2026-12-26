@@ -36,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.feature.home.agentDisplayName
 import app.hapi.protocol.wire.DshBillingSnapshot
 import app.hapi.protocol.wire.UsageSummaryBucket
 import app.hapi.protocol.wire.UsageSummaryResponse
@@ -60,7 +61,7 @@ fun UsageScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.settings_usage)) },
+                title = { Text("模型用量") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -92,7 +93,6 @@ fun UsageScreen(
 
                 is UsageUiState.Error -> DashboardError(
                     isForbidden = current.isForbidden,
-                    message = current.message,
                     onRetry = viewModel::retry,
                 )
 
@@ -135,25 +135,28 @@ internal fun UsageSummaryContent(
     dailyBars: List<UsageMath.DailyBar>,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "已聚合电脑原生 + 手机端真实用量（直接读取 AGY / Codex / DSH 原生账本）",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        }
+        Text(
+            text = if (summary.sourceMode == "native") {
+                "根据电脑上的助手记录汇总，仅包含有用量记录的会话。"
+            } else {
+                "仅统计有用量记录的会话。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         summary.quotaWindows?.takeIf { it.isNotEmpty() }?.let { windows ->
             QuotaWindowsCard(windows = windows)
         }
 
         summary.dshBilling?.let { billing ->
-            DshBillingCard(billing = billing)
+            SettingsDisclosure(
+                title = "DeepSeek 账户",
+                subtitle = "查看最近记录的余额和今日花费",
+                resetKey = billing,
+            ) {
+                DshBillingCard(billing = billing)
+            }
         }
 
         UsageStatTiles(summary = summary)
@@ -169,8 +172,12 @@ internal fun UsageSummaryContent(
             }
         }
 
-        UsageSection(title = stringResource(R.string.settings_usage_by_agent)) {
-            UsageBarList(rows = summary.byAgent, unreportedAgents = summary.unreportedAgents.orEmpty())
+        UsageSection(title = "按助手") {
+            UsageBarList(
+                rows = summary.byAgent,
+                unreportedAgents = summary.unreportedAgents.orEmpty(),
+                rowLabel = { agentDisplayName(it) },
+            )
         }
         UsageSection(title = stringResource(R.string.settings_usage_by_model)) {
             UsageBarList(rows = summary.byModel)
@@ -199,14 +206,14 @@ private fun DshBillingCard(billing: DshBillingSnapshot) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "DSH 账户余额与今日花费",
+                text = "来自电脑上的 DeepSeek 账单记录",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "当前可用余额",
+                        text = "上次记录的余额",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -231,7 +238,7 @@ private fun DshBillingCard(billing: DshBillingSnapshot) {
             }
             if (billing.totalInputTokens > 0L || billing.totalOutputTokens > 0L) {
                 Text(
-                    text = "DSH 累计输入 ${UsageMath.formatTokens(billing.totalInputTokens)} · 输出 ${UsageMath.formatTokens(billing.totalOutputTokens)}",
+                    text = "累计输入 ${UsageMath.formatTokens(billing.totalInputTokens)} · 输出 ${UsageMath.formatTokens(billing.totalOutputTokens)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -259,7 +266,7 @@ private fun QuotaWindowsCard(windows: List<app.hapi.protocol.wire.QuotaWindowSna
         ) {
             val planSuffix = windows.firstOrNull()?.planType?.uppercase()?.let { " · $it" }.orEmpty()
             Text(
-                text = "Codex 额度窗口$planSuffix",
+                text = "Codex 额度$planSuffix",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -403,6 +410,7 @@ private fun EmptyHint() {
 internal fun UsageBarList(
     rows: List<UsageSummaryBucket>,
     unreportedAgents: List<String> = emptyList(),
+    rowLabel: (String) -> String = { it },
 ) {
     if (rows.isEmpty() && unreportedAgents.isEmpty()) {
         EmptyHint()
@@ -414,7 +422,7 @@ internal fun UsageBarList(
             Column(modifier = Modifier.padding(vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = row.key,
+                        text = rowLabel(row.key),
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

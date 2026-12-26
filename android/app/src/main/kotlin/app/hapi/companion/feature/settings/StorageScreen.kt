@@ -74,7 +74,7 @@ fun StorageScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "对话与用量均以电脑原生 Agent 文件为准；此页面仅管理控制面数据库与旧版冗余历史缓存。",
+                text = "完整对话保存在电脑上。这里可以查看存储占用，清理旧版本留下的缓存。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -88,7 +88,6 @@ fun StorageScreen(
 
                 is StorageUiState.Error -> DashboardError(
                     isForbidden = current.isForbidden,
-                    message = current.message,
                     onRetry = viewModel::refresh,
                 )
 
@@ -134,7 +133,7 @@ private fun PhonePreviewCacheCard() {
                 style = MaterialTheme.typography.titleSmall,
             )
             Text(
-                text = "手机端仅保留最近打开会话的轻量窗口预览，用于断网回看与秒开；完整会话记录始终留在电脑原生目录中。",
+                text = "手机会保留最近打开的部分对话，方便离线查看。可以在设置中清理本地缓存。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -150,7 +149,6 @@ private fun PhonePreviewCacheCard() {
 @Composable
 internal fun DashboardError(
     isForbidden: Boolean,
-    message: String?,
     onRetry: () -> Unit,
 ) {
     Surface(
@@ -169,13 +167,6 @@ internal fun DashboardError(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            if (!isForbidden && !message.isNullOrBlank()) {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             if (!isForbidden) {
                 Button(onClick = onRetry) { Text(stringResource(R.string.settings_retry)) }
             }
@@ -199,19 +190,19 @@ internal fun StorageUsageCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "电脑控制面与旧版冗余历史缓存",
+                text = "电脑存储空间",
                 style = MaterialTheme.typography.titleSmall,
             )
             LabeledValueRow(
-                label = "控制面数据库总占用",
+                label = "数据库占用",
                 value = UsageMath.formatBytes(usage.totalBytes),
             )
             LabeledValueRow(
-                label = "旧版冗余历史消息",
+                label = "旧版消息缓存",
                 value = "${usage.legacyMessageCount} 条",
             )
             Text(
-                text = "一键清理会移除旧版本复制进控制面数据库的历史对话，但严格保留所有待发送排队消息与 5 小时定时恢复任务。",
+                text = "仅清理旧版本保存的消息副本，保留原始对话、待发送消息和定时任务。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -223,9 +214,9 @@ internal fun StorageUsageCard(
                 ) {
                     Text(
                         when {
-                            isPurging -> "正在清理旧版冗余历史…"
-                            usage.legacyMessageCount > 0L -> "清理旧版冗余历史缓存（${usage.legacyMessageCount} 条）"
-                            else -> "旧版冗余历史已清空"
+                            isPurging -> "正在清理…"
+                            usage.legacyMessageCount > 0L -> "清理旧版缓存（${usage.legacyMessageCount} 条）"
+                            else -> "没有旧版缓存"
                         },
                     )
                 }
@@ -237,18 +228,15 @@ internal fun StorageUsageCard(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column {
-                Text(
-                    text = "控制面数据文件",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = usage.path,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
+            if (usage.path.isNotBlank()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingsDisclosure(title = "存储详情", subtitle = "查看电脑上的文件位置", resetKey = usage.path) {
+                    Text(
+                        text = usage.path,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
             }
         }
     }

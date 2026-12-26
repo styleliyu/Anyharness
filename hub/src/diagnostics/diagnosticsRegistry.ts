@@ -81,12 +81,11 @@ export class DiagnosticsRegistry {
     }
 
     snapshot(nowMs: number = Date.now()): DiagnosticsSnapshot {
-        const mem = process.memoryUsage()
         return {
             generatedAt: nowMs,
             process: {
                 uptimeSec: Math.max(0, Math.floor((nowMs - this.startedAtMs) / 1000)),
-                rssBytes: mem.rss
+                rssBytes: process.memoryUsage.rss()
             },
             sse: {
                 activeConnections: this.activeConnections,

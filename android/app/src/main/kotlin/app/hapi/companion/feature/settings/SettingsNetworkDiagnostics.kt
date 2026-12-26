@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -27,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.feature.home.AnyHarnessColors
 import app.hapi.data.net.EndpointChannel
@@ -75,11 +76,14 @@ internal fun NetworkDiagnosticsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("双通道网络诊断", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
+        title = { Text("网络诊断", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    text = "当前通道：${if (currentRoute.channel == EndpointChannel.LAN) "局域网直连" else "公网中继"}",
+                    text = "正在使用${if (currentRoute.channel == EndpointChannel.LAN) "局域网直连" else "公网中继"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary,
                     fontWeight = FontWeight.SemiBold,
@@ -91,7 +95,7 @@ internal fun NetworkDiagnosticsDialog(
                         modifier = Modifier.padding(vertical = 8.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("正在并行探测局域网与公网延迟…", style = MaterialTheme.typography.bodySmall)
+                        Text("正在测试连接…", style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
                     if (router.lanUrl != null) {
@@ -102,13 +106,13 @@ internal fun NetworkDiagnosticsDialog(
                         )
                     } else {
                         Text(
-                            text = "局域网直连：未配置局域网地址",
+                            text = "未配置局域网地址",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     ProbeResultRow(
-                        label = "主连接 / 公网中继",
+                        label = "主连接",
                         endpoint = router.primaryUrl,
                         result = publicResult,
                     )
@@ -137,7 +141,7 @@ internal fun NetworkDiagnosticsDialog(
                     }
                 },
             ) {
-                Text("重新竞速切换")
+                Text("自动选择连接")
             }
         },
         dismissButton = {
@@ -161,26 +165,21 @@ private fun ProbeResultRow(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Text(
-                    text = endpoint,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(
+                text = connectionAddress(endpoint),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             val rtt = result?.rttMs
             val statusText = when {
                 result == null -> "—"
-                result.ok && rtt != null -> "${rtt}ms · ${rttQualityLabel(rtt)}"
+                result.ok && rtt != null -> "${rtt} ms · ${rttQualityLabel(rtt)}"
                 result.ok -> "可达"
                 else -> "不可达"
             }

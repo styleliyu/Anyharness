@@ -153,7 +153,7 @@ describe('archived fork workspace preflight', () => {
             }
             expect(await forkArchivedCodex(request, async () => preflight !== 'policy')).toEqual({
                 error: preflight === 'policy' ? 'Directory is outside workspace roots'
-                    : 'Thread belongs to another Codex runtime. Use hapi resume source.', rollbackSafe: kind === 'fresh'
+                    : 'Thread belongs to another Codex runtime. Open the existing window in the AnyHarness workbench.', rollbackSafe: kind === 'fresh'
             })
             expect(connect).not.toHaveBeenCalled()
             if (kind !== 'fresh') expect(JSON.parse(await readFile(target, 'utf8'))).toEqual(journal)

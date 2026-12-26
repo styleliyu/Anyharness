@@ -99,6 +99,7 @@ export class AcpStdioTransport {
     private emittedModelRejection = false;
     private nextId = 1;
     private protocolError: Error | null = null;
+    private childStop: Promise<boolean> | null = null;
     private guardReleased = false;
     private closed = false;
     private closeError: Error | null = null;
@@ -456,10 +457,21 @@ export class AcpStdioTransport {
     }
 
     async close(): Promise<void> {
-        this.process.stdin.end();
-        await killProcessByChildProcess(this.process);
+        await this.stopChild();
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
+    }
+
+    private stopChild(): Promise<boolean> {
+        // A protocol error and the caller's cleanup can race. Share the tree
+        // check, but allow another attempt if termination was not confirmed.
+        if (this.childStop) return this.childStop;
+        if (!this.process.stdin.writableEnded) this.process.stdin.end();
+        const attempt = killProcessByChildProcess(this.process);
+        this.childStop = attempt;
+        const allowRetry = () => { this.childStop = null; };
+        void attempt.then(confirmed => { if (!confirmed) allowRetry(); }, allowRetry);
+        return attempt;
     }
 
     private formatExitAttribution(code: number | null, signal: NodeJS.Signals | null): string {
@@ -537,8 +549,7 @@ export class AcpStdioTransport {
             this.protocolError = protocolError;
             logger.debug('[ACP] Failed to parse JSON-RPC line', { line, error });
             this.markClosed(protocolError);
-            this.process.stdin.end();
-            void killProcessByChildProcess(this.process);
+            void this.stopChild();
             return;
         }
 

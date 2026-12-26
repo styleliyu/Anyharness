@@ -45,15 +45,15 @@ object NumstatParser {
         var deletionsTotal = 0
         var changesTotal = 0
 
-        for (line in numStatOutput.trim().split("\n").filter { it.isNotEmpty() }) {
+        for (line in numStatOutput.lineSequence()) {
             val match = NUMSTAT_LINE.find(line) ?: continue
             val insertionsStr = match.groupValues[1]
             val deletionsStr = match.groupValues[2]
             val file = match.groupValues[3]
 
             val isBinary = insertionsStr == "-" || deletionsStr == "-"
-            val insertions = if (isBinary) 0 else insertionsStr.toInt()
-            val deletions = if (isBinary) 0 else deletionsStr.toInt()
+            val insertions = if (isBinary) 0 else insertionsStr.toIntOrNull() ?: continue
+            val deletions = if (isBinary) 0 else deletionsStr.toIntOrNull() ?: continue
             val changes = insertions + deletions
 
             files += DiffFileStat(
@@ -118,10 +118,10 @@ object NumstatParser {
             val oldPath = parts.firstOrNull()?.trim()
             val newPath = parts.lastOrNull()?.trim()
             if (!newPath.isNullOrEmpty()) {
-                return NormalizedPaths(newPath = newPath, oldPath = oldPath)
+                return NormalizedPaths(newPath = decodeGitPath(newPath), oldPath = oldPath?.let(::decodeGitPath))
             }
         }
 
-        return NormalizedPaths(newPath = trimmed)
+        return NormalizedPaths(newPath = decodeGitPath(trimmed))
     }
 }

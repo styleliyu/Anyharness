@@ -1,11 +1,13 @@
 package app.hapi.companion.feature.files
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.DiffView
+import app.hapi.protocol.git.DiffChangeKind
+import app.hapi.companion.ui.components.FullTextAction
 import app.hapi.companion.ui.markdown.CodeBlock
 import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.theme.hapi
@@ -62,24 +69,23 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Single-file viewer (`chat/{sessionId}/file`), the Android take on web
- * `file.tsx`: diff mode (parsed unified diff in [DiffView], staged/unstaged
- * toggle) ⇄ full mode ([CodeBlock] with its 400-line highlight cap and copy
- * button; markdown gets a Source/Preview toggle over the shared [Markdown]
- * renderer; images decode to a bitmap). Top bar shows the file name with the
- * middle-ellipsized path and a copy-path action.
- *
- * Chat citations may carry a line number; per-line highlighting inside the
- * single-`Text` [CodeBlock] isn't cheap, so the viewer shows a "Line N" hint
- * chip instead of scrolling/highlighting (noted B-M4c trade-off).
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileViewerScreen(
     viewModel: FileViewerViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onCite: ((String) -> Boolean)? = null,
+) = key(viewModel) {
+    FileViewer(viewModel, onBack, modifier, onCite)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FileViewer(
+    viewModel: FileViewerViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier,
+    onCite: ((String) -> Boolean)?,
 ) {
     DisposableEffect(viewModel) {
         viewModel.start()
@@ -91,10 +97,21 @@ fun FileViewerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val source = state.content as? FileContentUiState.Text
+    var findOpen by remember { mutableStateOf<Boolean?>(null) }
+    val largeSource = source?.preferReader == true && state.mode == ViewerMode.FILE &&
+        !(source.isMarkdown && state.markdownPreview)
+    val citation = state.focusLine != null && state.mode == ViewerMode.FILE && !largeSource
+    val finding = source != null && (findOpen ?: citation)
+    val closeOnBack = finding && findOpen == true
+    val normalScroll = rememberScrollState()
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    BackHandler(enabled = closeOnBack) { findOpen = false }
     val saveDocumentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
-        val bytes = state.rawBytes
+        val bytes = viewModel.takeSaveBytes()
         if (uri == null || bytes == null) return@rememberLauncherForActivityResult
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
@@ -107,11 +124,22 @@ fun FileViewerScreen(
             }
             snackbarHostState.showSnackbar(
                 if (saved.isSuccess) "已保存到手机：${state.fileName}"
-                else "保存失败：${saved.exceptionOrNull()?.message ?: "未知错误"}",
+                else "未能保存文件，请检查手机存储空间和写入权限后重试。",
             )
         }
     }
-    val canSave = state.rawBytes != null && (state.sizeBytes ?: state.rawBytes!!.size.toLong()) <= 10L * 1024 * 1024
+    fun saveFile() {
+        if (!viewModel.beginSave(state)) {
+            scope.launch { snackbarHostState.showSnackbar("当前内容已变更，请重新另存") }
+            return
+        }
+        try {
+            saveDocumentLauncher.launch(state.fileName)
+        } catch (_: Exception) {
+            viewModel.takeSaveBytes()
+            scope.launch { snackbarHostState.showSnackbar("无法打开系统文件选择器") }
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -119,7 +147,7 @@ fun FileViewerScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (closeOnBack) findOpen = false else onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.files_back))
                     }
                 },
@@ -131,7 +159,7 @@ fun FileViewerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = formatFileMetadata(state.sizeBytes, state.modifiedAt) ?: state.path,
+                            text = if (finding) state.path else formatFileMetadata(state.sizeBytes, state.modifiedAt) ?: state.path,
                             fontSize = 11.sp,
                             color = colors.hint,
                             maxLines = 1,
@@ -140,8 +168,18 @@ fun FileViewerScreen(
                     }
                 },
                 actions = {
-                    if (canSave) {
-                        TextButton(onClick = { saveDocumentLauncher.launch(state.fileName) }) {
+                    if (source != null) {
+                        if (largeSource && !finding) {
+                            FullTextAction(source.text, compact = true)
+                        } else {
+                            IconButton(onClick = { findOpen = !finding }) {
+                                if (finding) Icon(Icons.Default.Close, "关闭源码查找")
+                                else Icon(Icons.Default.Search, "查找源码或跳行")
+                            }
+                        }
+                    }
+                    if (state.canSave) {
+                        TextButton(onClick = ::saveFile) {
                             Text("另存")
                         }
                     }
@@ -157,13 +195,25 @@ fun FileViewerScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            PathRow(path = state.path)
-            ModeToggleRow(state, viewModel)
+            if (!finding) {
+                PathRow(path = state.path)
+                ModeToggleRow(state, viewModel)
+            }
+            if (source != null && (finding || largeSource)) {
+                FileSourceReader(source, state.path, state.focusLine, onCite) { location ->
+                    val copied = runCatching { clipboard.setText(AnnotatedString(location)) }.isSuccess
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(if (copied) "已复制文件路径和行号" else "复制位置失败")
+                    }
+                }
+                return@Column
+            }
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(normalScroll)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -171,7 +221,7 @@ fun FileViewerScreen(
                     ViewerMode.DIFF -> DiffContent(state)
                     ViewerMode.FILE -> FileContent(
                         state = state,
-                        onSaveToDevice = if (canSave) { { saveDocumentLauncher.launch(state.fileName) } } else null,
+                        onSaveToDevice = if (state.canSave) ::saveFile else null,
                     )
                 }
             }
@@ -225,13 +275,14 @@ private fun PathRow(path: String) {
 
 @Composable
 private fun ModeToggleRow(state: FileViewerUiState, viewModel: FileViewerViewModel) {
-    val hasDiff = state.diff is DiffUiState.Ready
+    val hasDiff = state.diff is DiffUiState.Ready || state.mode == ViewerMode.DIFF || state.staged
     val isMarkdownFile = (state.content as? FileContentUiState.Text)?.isMarkdown == true
-    if (!hasDiff && !isMarkdownFile && state.focusLine == null) return
+    if (!hasDiff && !isMarkdownFile) return
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -249,14 +300,6 @@ private fun ModeToggleRow(state: FileViewerUiState, viewModel: FileViewerViewMod
             if (hasDiff) Text("·", color = MaterialTheme.hapi.hint)
             ModeChip(stringResource(R.string.files_viewer_source), !state.markdownPreview) { viewModel.setMarkdownPreview(false) }
             ModeChip(stringResource(R.string.files_viewer_preview), state.markdownPreview) { viewModel.setMarkdownPreview(true) }
-        }
-        state.focusLine?.let { line ->
-            Text(
-                text = stringResource(R.string.files_viewer_line, line),
-                fontSize = 11.sp,
-                color = MaterialTheme.hapi.hint,
-                modifier = Modifier.padding(start = 4.dp),
-            )
         }
     }
 }
@@ -289,6 +332,11 @@ private fun DiffContent(state: FileViewerUiState) {
         is DiffUiState.Failed -> HintBlock(diff.message)
         is DiffUiState.Ready -> diff.files.forEach { file ->
             DiffView(file = file, compact = false, modifier = Modifier.fillMaxWidth())
+            if (file.changeKind == DiffChangeKind.RENAME && file.similarity == 100 &&
+                file.hunks.isEmpty() && !file.isBinary
+            ) {
+                HintBlock("文件已重命名，内容未变")
+            }
         }
     }
 }
@@ -311,7 +359,7 @@ private fun FileContent(state: FileViewerUiState, onSaveToDevice: (() -> Unit)? 
                 }
             }
         }
-        is FileContentUiState.Image -> ImageContent(content, state.fileName)
+        is FileContentUiState.Image -> key(content) { ImageContent(content, state.fileName) }
         is FileContentUiState.Text ->
             if (content.isMarkdown && state.markdownPreview) {
                 Markdown(text = content.text, modifier = Modifier.fillMaxWidth())

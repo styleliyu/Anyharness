@@ -7,8 +7,72 @@ import { SharedCodexProjection, inputText } from './projection';
 import { codexPlanProposalId } from './plan';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { asyncQuestionsForItem } from './asyncQuestions';
+import spawnRequests from '../../../../shared/fixtures/sessions/spawn-requests.json';
+import failures from '../../../../shared/fixtures/sessions/agent-failures.json';
 
 describe('shared history projection', () => {
+    it('projects only recognized failure categories, keeps replay IDs and never forwards provider diagnostics', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const diagnostic = 'usageLimitExceeded Bearer synthetic-secret\n    at test (C:/private.ts:9)';
+        const ids = new Set<string>();
+        for (const entry of failures.cases) {
+            for (const codexErrorInfo of entry.codex) {
+                const turn = { id: 'turn', status: 'failed', error: { codexErrorInfo, message: diagnostic } };
+                const before = send.mock.calls.length;
+                await projection.notification('turn/completed', { threadId: 'thread', turn });
+                await projection.notification('turn/completed', { threadId: 'thread', turn });
+                expect(send.mock.calls).toHaveLength(before + 1);
+                const [body, localId] = send.mock.calls[before];
+                expect(localId).toMatch(/^codex:thread:turn:[a-f0-9]{64}:task_failed$/);
+                expect(ids.has(localId)).toBe(false);
+                ids.add(localId);
+                expect(body).toEqual({ type: 'error', message: entry.message, turn_id: 'turn', id: localId });
+            }
+        }
+        expect(JSON.stringify(send.mock.calls)).not.toMatch(/synthetic-secret|private\.ts|Bearer/);
+    });
+
+    it('keeps child failure scope and suppresses retries without classifying ordinary text', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'child', async () => {}, 'parent');
+        const notice = { threadId: 'child', turnId: 'turn', error: {
+            message: 'unauthorized Bearer synthetic-secret',
+            codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502, reason: 'synthetic-detail' } }
+        } };
+        await projection.notification('error', { ...notice, willRetry: true });
+        expect(send).not.toHaveBeenCalled();
+        await projection.notification('error', { ...notice, willRetry: false });
+        expect(send).toHaveBeenCalledOnce();
+        const [trace, id] = send.mock.calls[0];
+        expect(trace).toMatchObject({
+            type: 'agent-run-trace', agentId: 'child', id,
+            message: { id, type: 'error', turn_id: 'turn', message: '网络连接中断，请检查网络后重试。' }
+        });
+        await projection.notification('error', { ...notice, error: { message: notice.error.message } });
+        expect(send.mock.calls[1][0].message).toMatchObject({ type: 'error', message: '操作未能完成，请在电脑上检查会话状态。' });
+        expect(JSON.stringify(send.mock.calls)).not.toMatch(/synthetic-secret|synthetic-detail|Bearer/);
+        const text = 'Codex error: contextWindowExceeded 示例';
+        await projection.notification('item/completed', {
+            threadId: 'child', turnId: 'turn', item: { type: 'agentMessage', id: 'answer', text }
+        });
+        expect(send.mock.calls.at(-1)?.[0].message).toMatchObject({ type: 'message', message: text });
+    });
+
+    it('does not interpret user-authored diagnostic examples as failures', async () => {
+        const sendUserMessage = vi.fn();
+        const sendAgentMessage = vi.fn();
+        const session = { getMetadata: () => ({}), updateMetadata: vi.fn(), sendUserMessage, sendAgentMessage } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const text = 'Codex error: unauthorized\n如何理解 task_failed？';
+        const item = { type: 'userMessage', id: 'prompt', content: [{ type: 'text', text }] };
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
+        expect(sendUserMessage).toHaveBeenCalledWith(text, undefined, 'codex:thread:user:prompt');
+        expect(sendAgentMessage).not.toHaveBeenCalled();
+    });
+
     it('displays async answers as readable user messages while preserving native IDs', async () => {
         const sendUserMessage = vi.fn(); const committed = vi.fn(async () => {});
         const observe = vi.fn();
@@ -164,6 +228,271 @@ describe('shared history projection', () => {
         await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item: { id: 'plan', type: 'plan', text: 'final' } });
         expect(send.mock.calls[0][0]).toMatchObject({ input: { plan: 'final' } });
         expect(send.mock.calls[1][0]).toMatchObject({ output: null });
+    });
+
+    it.each([undefined, 'root'])('keeps requested spawn settings distinct from the parent in live calls and history (parent: %s)', async parentThreadId => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {}, parentThreadId);
+        const items = [
+            { id: 'explicit', type: 'collabAgentToolCall', tool: 'spawnAgent', model: 'child-model', reasoningEffort: 'high' },
+            { id: 'implicit', type: 'collabAgentToolCall', tool: 'spawnAgent', forkContext: true }
+        ];
+        const calls = () => send.mock.calls.map(([body]) => parentThreadId ? body.message : body)
+            .filter(body => body.type === 'tool-call').map(body => [body.callId, body.input]);
+        const expected = [
+            ['explicit', { model: 'child-model', reasoning_effort: 'high' }],
+            ['implicit', { fork_context: true }]
+        ];
+        for (const item of items) {
+            await projection.notification('item/started', { threadId: 'thread', turnId: 'turn', item }, 'parent-model');
+        }
+        expect(calls()).toEqual(expected);
+        projection.reset(); send.mockClear();
+        await projection.history({ turns: [{ id: 'turn', status: 'completed', items }] });
+        expect(calls()).toEqual(expected);
+    });
+
+    it('keeps explicit settings through duplicate spawn events and a sparse history replay of the same call', async () => {
+        const send = vi.fn();
+        const session = { sessionId: 'session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const item = { id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent' };
+        const requested = { model: 'requested-model', reasoning_effort: 'medium' };
+        const params = { threadId: 'thread', turnId: 'turn', item };
+        await projection.notification('item/started', {
+            ...params, item: { ...item, ...requested, prompt: 'original prompt' }
+        });
+        await projection.notification('item/started', params);
+        await projection.notification('item/completed', { ...params, item: { ...item, model: 'result-only' } });
+        await projection.notification('item/completed', params);
+        expect(send).toHaveBeenCalledTimes(2);
+        projection.reset(); send.mockClear();
+        await projection.history({ id: 'thread', turns: [
+            { id: 'turn', status: 'completed', items: [item] },
+            { id: 'other-turn', status: 'completed', items: [item] }
+        ] });
+        const calls = send.mock.calls.map(([body]) => body).filter(body => body.type === 'tool-call');
+        expect(calls.map(body => body.input)).toEqual([requested, {}]);
+    });
+
+    it('never restores spawn settings across ambiguous identities, cleared sessions or explicit nulls', async () => {
+        const send = vi.fn();
+        let sessionId: string | undefined = 'session';
+        const session = { get sessionId() { return sessionId; }, getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const item = { id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent' };
+        const request = (source: Record<string, unknown> = {}) => projection.notification('item/started', {
+            threadId: 'thread', turnId: 'turn', item: { ...item, model: 'requested', reasoningEffort: 'low' }, ...source
+        });
+        const replay = async (threadId: string | undefined, turnId: string | undefined, extra: Record<string, unknown> = {}) => {
+            projection.reset(); send.mockClear();
+            await projection.history({ id: threadId, turns: [{ id: turnId, status: 'completed', items: [{ ...item, ...extra }] }] });
+            return send.mock.calls.find(([body]) => body.type === 'tool-call')?.[0].input;
+        };
+        await request({ threadId: undefined });
+        await request({ turnId: undefined });
+        expect(await replay('thread', 'turn')).toEqual({});
+        await request();
+        expect(await replay(undefined, 'turn')).toEqual({});
+        expect(await replay('wrong-thread', 'turn')).toEqual({});
+        expect(await replay('thread', undefined)).toEqual({});
+        expect(await replay('thread', 'turn', { id: 'different-call' })).toEqual({});
+        expect(await replay('thread', 'turn', { model: null })).toEqual({});
+        expect(await replay('thread', 'turn')).toEqual({});
+        await request();
+        expect(await replay('thread', 'turn', { reasoningEffort: null })).toEqual({});
+        await request();
+        expect(await replay('thread', 'turn', { model: 'other' })).toEqual({ model: 'other' });
+        expect(await replay('thread', 'turn')).toEqual({});
+        await request();
+        sessionId = undefined;
+        expect(await replay('thread', 'turn')).toEqual({});
+        sessionId = 'session';
+        expect(await replay('thread', 'turn')).toEqual({});
+        await request();
+        sessionId = 'different-session';
+        expect(await replay('thread', 'turn')).toEqual({});
+    });
+
+    it('bounds remembered spawn settings and excludes oversized values from sparse replay', async () => {
+        const send = vi.fn();
+        const session = { sessionId: 'session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const spawn = (id: string) => ({ id, type: 'collabAgentToolCall', tool: 'spawnAgent' });
+        const request = (id: string, model: string, reasoningEffort: string) => projection.notification('item/started', {
+            threadId: 'thread', turnId: 'turn', item: { ...spawn(id), model, reasoningEffort }
+        });
+        for (let i = 0; i < 65; i++) await request(String(i), 'child-model', 'low');
+        await request('long-model', 'm'.repeat(161), 'high');
+        await request('long-effort', 'child-model', 'e'.repeat(33));
+        await request('structured', '{"not":"a model"}', 'medium');
+        projection.reset(); send.mockClear();
+        await projection.history({ id: 'thread', turns: [
+            { id: 'turn', status: 'completed', items: ['0', '64', 'long-model', 'long-effort', 'structured'].map(spawn) }
+        ] });
+        const calls = send.mock.calls.map(([body]) => body).filter(body => body.type === 'tool-call');
+        expect(calls.map(body => body.input)).toEqual([{}, { model: 'child-model', reasoning_effort: 'low' }, {}, {}, {}]);
+    });
+
+    it('projects the shared V1 and V2 spawn fixture with reverse-order V2 completion', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const spawn = { id: 'c1', type: 'collabAgentToolCall', tool: 'spawnAgent' };
+        await projection.notification('item/started', {
+            threadId: 'thread', turnId: 'turn',
+            item: { ...spawn, agentType: 'explorer', forkContext: false, model: 'child-demo', reasoningEffort: 'high' }
+        });
+        await projection.notification('item/completed', {
+            threadId: 'thread', turnId: 'turn',
+            item: { ...spawn, status: 'completed', receiverThreadIds: ['a1'] }
+        });
+        const emit = (item: unknown) => projection.notification('rawResponseItem/completed', {
+            threadId: 'thread', turnId: 'turn', item
+        }, 'parent-model');
+        for (const name of ['review', 'edit']) {
+            await emit({
+                type: 'function_call', namespace: 'collaboration', name: 'spawn_agent', call_id: name,
+                arguments: JSON.stringify(name === 'review' ? { task_name: name, model: 'review-model', reasoning_effort: 'low' } : { task_name: name })
+            });
+        }
+        for (const name of ['edit', 'review']) {
+            await emit({ type: 'function_call_output', call_id: name, output: JSON.stringify({ agent_id: name }) });
+        }
+        expect(send.mock.calls.map(([body]) => body)).toEqual(spawnRequests.events);
+        expect(send.mock.calls.map(([, id]) => id)).toEqual(spawnRequests.events.map(event => event.id));
+    });
+
+    describe('native collaboration run state', () => {
+        function fixture(parentThreadId?: string) {
+            const send = vi.fn();
+            const session = { sessionId: 'session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const projection = new SharedCodexProjection(session, 'thread', async () => {}, parentThreadId);
+            const emit = (fields: Record<string, unknown>, threadId = 'thread') => projection.notification('item/completed', {
+                threadId, turnId: 'turn', item: { type: 'collabAgentToolCall', id: 'call', tool: 'spawnAgent', ...fields }
+            }, 'parent-model');
+            const messages = () => send.mock.calls.map(([body]) => body);
+            const updates = () => messages().filter(body => body.type === 'agent-run-update');
+            const updateIds = () => send.mock.calls.filter(([body]) => body.type === 'agent-run-update').map(([, id]) => id);
+            return { emit, messages, updates, updateIds, projection };
+        }
+
+        it.each([
+            ['pendingInit', 'pending'], ['pending_init', 'pending'], ['pending', 'pending'], ['running', 'running'],
+            ['completed', 'completed'], ['complete', 'completed'], ['done', 'completed'],
+            ['errored', 'failed'], ['failed', 'failed'], ['error', 'failed'],
+            ['cancelled', 'canceled'], ['canceled', 'canceled'], ['interrupted', 'canceled'], ['shutdown', 'canceled'],
+            ['notFound', 'notFound'], ['not_found', 'notFound']
+        ])('maps %s to %s without editing the native result or borrowing the parent model', async (status, expected) => {
+            const { emit, messages, updates } = fixture();
+            const agentsStates = { child: { status, message: 'native' } };
+            const item = { agentsStates, status: 'completed', model: 'child-model', reasoningEffort: 'high', receiverThreadIds: ['child'] };
+            await emit(item);
+            await emit(item);
+            expect(messages()[0]).toMatchObject({
+                type: 'tool-call-result', callId: 'call', output: { agent_id: 'child', status: 'completed', agentsStates }
+            });
+            expect(updates()).toHaveLength(1);
+            expect(updates()[0]).toMatchObject({
+                agentId: 'child', cardId: 'codex-agent:child', status: expected, activityKind: 'spawn_agent',
+                summary: 'native', input: item, scope: { role: 'child', threadId: 'child', parentThreadId: 'thread' },
+                thread_id: 'child', scope_role: 'child', turn_id: 'turn'
+            });
+            expect(JSON.stringify(updates())).not.toContain('parent-model');
+        });
+
+        it('retains tool output but never fabricates a lifecycle from missing or unknown child status', async () => {
+            const { emit, messages, updates } = fixture();
+            const agentsStates = {
+                absent: {}, null: null, scalar: 'running', malformed: { status: { value: 'completed' } },
+                unknown: { status: 'completedLater' }, large: { status: ' '.repeat(300) + 'running' },
+                inherited: { status: 'constructor' }, hint: { message: 'done' }, boolean: { completed: true }
+            };
+            await emit({ status: 'completed', agentsStates });
+            expect(messages()[0]).toMatchObject({ type: 'tool-call-result', output: { agentsStates } });
+            expect(updates()).toEqual([]);
+        });
+
+        it('preserves all known wait results with snake case input and no receiver list', async () => {
+            const { emit, messages, updates } = fixture();
+            await emit({ tool: 'wait', status: 'timedOut', agents_states: {
+                a: { status: 'pendingInit' }, b: { state: 'done', message: 'finished' },
+                c: { status: 'not_found' }, d: { status: 'unknown' }
+            } });
+            expect(messages()[0]).toMatchObject({
+                type: 'tool-call-result', output: { timed_out: true, status: {
+                    a: { status: 'pendingInit' }, b: { completed: 'finished' }, c: { status: 'not_found' }, d: { status: 'unknown' }
+                } }
+            });
+            expect(updates().map(body => [body.agentId, body.status, body.activityKind])).toEqual([
+                ['a', 'pending', 'wait_agent'], ['b', 'completed', 'wait_agent'], ['c', 'notFound', 'wait_agent']
+            ]);
+        });
+
+        it('uses the native pending state during an active replay and keeps stable IDs through resets', async () => {
+            const { projection, updates } = fixture();
+            const item = {
+                id: 'native', type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: [],
+                agentsStates: { child: { status: 'pendingInit' } }, agents_states: { stale: { status: 'running' } }
+            };
+            const history = { id: 'thread', turns: [{ id: 'turn', status: 'inProgress', items: [item] }] };
+            await projection.history(history);
+            await projection.history(history);
+            expect(updates()).toEqual([expect.objectContaining({
+                agentId: 'child', status: 'pending', activityKind: 'spawn_agent',
+                id: 'codex:thread:agent:child:native:item/started:{"status":"pendingInit"}'
+            })]);
+            projection.reset();
+            await projection.history(history);
+            expect(updates()[1]).toEqual(updates()[0]);
+        });
+
+        it('preserves existing local IDs across long status replays while distinguishing changed results', async () => {
+            const { emit, updates, updateIds, messages, projection } = fixture();
+            const text = 'long-output-'.repeat(700);
+            const report = (message: string) => emit({ tool: 'waitAgent', agentsStates: { child: { status: 'completed', message } } });
+            const expected = [text, text + '!'].map(message =>
+                'codex:thread:agent:child:call:item/completed:' + JSON.stringify({ status: 'completed', message }));
+            for (const message of [text, text, text + '!']) await report(message);
+            expect(messages()[0].output.status.child.completed).toBe(text);
+            expect(updates().map(body => body.summary)).toEqual([text, text + '!']);
+            expect(updates().map(body => body.id)).toEqual(expected);
+            expect(updateIds()).toEqual(expected);
+            projection.reset();
+            await report(text);
+            expect(updateIds()).toEqual([...expected, expected[0]]);
+        });
+
+        it.each([
+            ['waitAgent', 'wait_agent'], ['close_agent', 'close_agent'],
+            ['sendInput', 'send_input'], ['resumeAgent', 'resume_agent']
+        ])('attaches the normalized %s activity without converting cleanup reports into fresh runs', async (tool, kind) => {
+            const { emit, updates } = fixture();
+            await emit({ tool, receiver_thread_ids: ['a', 'b'], agentsStates: {
+                a: { status: 'running' }, b: { status: 'shutdown' }
+            } });
+            expect(updates().map(body => [body.agentId, body.status, body.activityKind])).toEqual([
+                ['a', 'running', kind], ['b', 'canceled', kind]
+            ]);
+        });
+
+        it('keeps child updates on the owning thread and never adopts foreign or invalid identities', async () => {
+            const { emit, updates, projection } = fixture('root');
+            const state = { status: 'completed' };
+            const agentsStates = {
+                valid: state, root: state, thread: state, ' ': state, ['x'.repeat(257)]: state, unrelated: state
+            };
+            await emit({ id: 'wrong-source', agentsStates }, 'foreign');
+            await emit({ id: 'wrong-sender', sender_thread_id: 'foreign', agentsStates });
+            await projection.history({ id: 'foreign', turns: [{ id: 'turn', status: 'completed', items: [{
+                type: 'collabAgentToolCall', id: 'old', tool: 'spawnAgent', agentsStates
+            }] }] });
+            expect(updates()).toEqual([]);
+            await emit({ senderThreadId: 'thread', receiverThreadIds: ['valid', 'root', 'thread', ' ', 'x'.repeat(257)], agentsStates });
+            expect(updates().map(body => body.agentId)).toEqual(['valid']);
+            expect(updates()[0].scope.parentThreadId).toBe('thread');
+        });
     });
 
     it.each([undefined, 'root'])('emits canonical error flags for tools (parent: %s)', async parentThreadId => {

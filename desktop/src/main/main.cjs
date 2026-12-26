@@ -4,6 +4,10 @@ const fs = require('node:fs');
 const { Controller } = require('../controller.cjs');
 const { TrayManager } = require('./tray.cjs');
 const { registerIpcHandlers } = require('./ipc.cjs');
+const { exitStartupFailure } = require('./startupFailure.cjs');
+const { cancelActivityReview } = require('../services/activity-review.cjs');
+
+const hiddenTest = process.argv.includes('--hidden-test');
 
 app.setName('AnyHarness');
 if (process.env.ANYHARNESS_DESKTOP_HOME) app.setPath('userData', path.join(process.env.ANYHARNESS_DESKTOP_HOME, 'browser'));
@@ -89,18 +93,12 @@ function createMainWindow(show = true) {
         }
         // Destroy the BrowserWindow when tucked into tray so Renderer/GPU memory is released (#29).
         event.preventDefault();
-        if (!controller.config.trayHintShown) {
+        if (trayManager?.showCloseHint()) {
             controller.config = { ...controller.config, trayHintShown: true };
             try {
                 const { writeJson } = require('../config.cjs');
                 writeJson(path.join(workbenchHome, 'desktop.json'), controller.config);
             } catch { /* ignore */ }
-            try {
-                trayManager?.tray?.displayBalloon?.({
-                    title: 'AnyHarness 已缩至系统托盘',
-                    content: '连接服务与托管 Agent 将继续在后台运行，双击托盘图标可重新打开主界面。'
-                });
-            } catch { /* non-Windows or unsupported */ }
         }
         try { win.hide(); } catch { /* ignore */ }
         if (main === win) main = null;
@@ -155,7 +153,7 @@ app.whenReady().then(async () => {
         : path.join(__dirname, '..', '..', '..', 'cli', 'dist-exe', 'bun-windows-x64', 'hapi.exe');
     controller = new Controller(home, backend, app.isPackaged ? process.resourcesPath : undefined);
     controller.attachElectronPower({ powerSaveBlocker, powerMonitor });
-    const startHidden = process.argv.includes('--hidden-test') || process.argv.includes('--hidden');
+    const startHidden = hiddenTest || process.argv.includes('--hidden');
 
     main = createMainWindow(!startHidden);
 
@@ -166,6 +164,7 @@ app.whenReady().then(async () => {
     });
 
     const showPairing = () => {
+        cancelActivityReview(controller);
         reveal();
         const sendNav = () => {
             if (main && !main.isDestroyed() && main.webContents) {
@@ -192,7 +191,7 @@ app.whenReady().then(async () => {
     });
 
     await trayManager.init();
-    if (process.argv.includes('--hidden-test')) {
+    if (hiddenTest) {
         setTimeout(() => app.exit(0), 800);
         return;
     }
@@ -200,15 +199,11 @@ app.whenReady().then(async () => {
         controller.start()
             .catch(error => {
                 controller.error = error.message;
-                trayManager?.sendToast('hub:start-error', 'AnyHarness 启动异常', error?.message || '连接服务启动失败，请检查日志');
+                trayManager?.notifyStartFailure();
             })
             .finally(() => trayManager.refresh());
     }
-}).catch(error => {
-    if (process.argv.includes('--hidden-test')) console.error(error.message);
-    else dialog.showErrorBox('AnyHarness 无法启动', error.message);
-    app.exit(1);
-});
+}).catch(error => exitStartupFailure(error, { app, dialog, hiddenTest }));
 
 app.on('before-quit', event => {
     if (quitting) return;

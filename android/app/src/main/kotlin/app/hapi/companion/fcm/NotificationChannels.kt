@@ -70,7 +70,7 @@ object NotificationChannels {
                     "温和横幅（无声无震动）",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
-                    description = "默认提醒级别：顶部温和展示横幅，关闭提示音与震动"
+                    description = "用横幅提醒，不播放声音或震动"
                     setSound(null, null)
                     enableVibration(false)
                 },

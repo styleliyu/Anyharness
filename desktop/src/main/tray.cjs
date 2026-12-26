@@ -1,19 +1,44 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { Tray, Menu, Notification, clipboard } = require('electron');
 
 const GIT_BRANCH_TTL_MS = 15_000;
 const TOAST_THROTTLE_MS = 30_000;
 
+function connectionOrigin(value, local) {
+    if (typeof value !== 'string' || !value || value.length > 2048) return '';
+    try {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) return '';
+        return url.href === url.origin + '/' ? url.origin : '';
+    } catch {
+        return '';
+    }
+}
+
+function trayConnection(controller) {
+    if (controller.phase !== 'running' || controller.hostSupervisor?.isAlive?.() === false) return null;
+    const publicUrl = controller.publicUrl || controller.ingress?.getPublicUrl?.(controller.config);
+    const remote = connectionOrigin(publicUrl, false);
+    const lan = connectionOrigin(controller.ingress?.getLanUrl?.(), true);
+    if (!remote && !lan) return null;
+    return {
+        key: JSON.stringify([controller.startedAt, controller.hostSupervisor?.pid, controller.origin, controller.port, remote, lan]),
+        address: remote || lan,
+        remote: Boolean(remote)
+    };
+}
+
 class TrayManager {
-    constructor({ app, controller, reveal, showPairing }) {
+    constructor({ app, controller, reveal, showPairing, electron = require('electron') }) {
         this.app = app;
+        this.electron = electron;
         this.controller = controller;
         this.reveal = reveal;
         this.showPairing = showPairing || reveal;
         this.tray = null;
         this.counts = { workspaces: 0, sessions: 0, running: 0, pendingApprovals: 0 };
         this.lastSignature = '';
+        this.connection = null;
         this.gitBranchCache = new Map();
         this.prevSessionSnapshot = new Map();
         this.seededSessions = false;
@@ -21,11 +46,12 @@ class TrayManager {
     }
 
     async init() {
-        this.tray = new Tray(await this.app.getFileIcon(process.execPath));
+        this.tray = new this.electron.Tray(await this.app.getFileIcon(process.execPath));
         this.refresh();
         // Single-click and double-click both reveal the workbench on Windows (FR-2)
         this.tray.on('click', this.reveal);
         this.tray.on('double-click', this.reveal);
+        this.tray.on('right-click', () => this.refresh());
     }
 
     clearGitBranchCache() {
@@ -67,6 +93,7 @@ class TrayManager {
 
     sendToast(key, title, body) {
         if (this.controller?.config?.desktopNotifications === false) return false;
+        const { Notification } = this.electron;
         if (typeof Notification?.isSupported === 'function' && !Notification.isSupported()) return false;
         const now = Date.now();
         const prev = this.sentToastKeys.get(key);
@@ -83,6 +110,42 @@ class TrayManager {
             return true;
         } catch {
             return false;
+        }
+    }
+
+    notifyStartFailure() {
+        this.sendToast('hub:start-error', 'AnyHarness · 连接服务未启动', '点击打开 AnyHarness 重试，或在设置中查看诊断信息。');
+    }
+
+    showCloseHint() {
+        const { desktopNotifications, trayHintShown } = this.controller.config;
+        if (desktopNotifications === false || trayHintShown || !this.tray?.displayBalloon) return false;
+        try {
+            this.tray.displayBalloon({
+                title: 'AnyHarness 已缩至系统托盘',
+                content: '双击托盘图标可重新打开主窗口。需要退出时，请右击图标并选择退出。'
+            });
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    copyConnection(expected) {
+        if (!expected) return;
+        const current = trayConnection(this.controller);
+        // A native menu can remain open across a host restart or a network change.
+        if (expected !== this.connection || current?.key !== expected.key) {
+            this.refresh();
+            this.sendToast('copy:changed', 'AnyHarness · 连接已变化', '未复制地址。请重新打开托盘菜单，或在「连接与设备」中核对。');
+            return;
+        }
+        try {
+            this.electron.clipboard.writeText(current.address);
+            this.sendToast(current.remote ? 'copy:remote' : 'copy:lan', '已复制连接地址', current.remote
+                ? '请在手机上粘贴远程地址。' : '请在同一网络的手机上粘贴局域网地址。');
+        } catch {
+            this.sendToast('copy:failed', 'AnyHarness · 未能复制地址', '请在「连接与设备」中展开「查看连接地址」后手动复制。');
         }
     }
 
@@ -115,13 +178,13 @@ class TrayManager {
                 this.sendToast(
                     `approval:${item.id}:${curPending}`,
                     'AnyHarness · 新的待处理请求',
-                    `${item.title || 'Agent 会话'} 需要你回应（待处理 ${curPending} 项）`
+                    `有 ${curPending} 项请求需要回应。点击打开 AnyHarness 核对。`
                 );
             } else if (item.active && prev?.thinking && !curThinking && curPending === 0) {
                 this.sendToast(
                     `done:${item.id}:${item.updatedAt || ''}`,
-                    'AnyHarness · 任务已完成',
-                    `${item.title || 'Agent 会话'} 已完成当前回合`
+                    'AnyHarness · 本轮执行已结束',
+                    '点击打开 AnyHarness 查看结果。'
                 );
             }
             nextMap.set(item.id, { thinking: curThinking, pendingCount: curPending });
@@ -141,45 +204,44 @@ class TrayManager {
     refresh() {
         if (!this.tray || !this.controller) return;
         const running = this.controller.phase === 'running';
-        const portText = this.controller.port ? `:${this.controller.port}` : '';
         const pendingSuffix = this.counts.pendingApprovals > 0
             ? ` · ${this.counts.pendingApprovals} 待处理`
             : this.counts.running > 0
                 ? ` · ${this.counts.running} 运行中`
                 : '';
         const statusLabel = running
-            ? `● 运行中 (${portText}) · ${this.controller.config.workspaceRoots.length} 目录 / ${this.counts.sessions} 窗口${pendingSuffix}`
+            ? `● 运行中 · ${this.controller.config.workspaceRoots.length} 个目录 · ${this.counts.sessions} 个窗口${pendingSuffix}`
             : this.controller.phase === 'starting'
                 ? '◐ 正在启动连接服务…'
-                : '○ 连接服务已停止';
+                : this.controller.phase === 'error'
+                    ? '○ 连接服务异常，请打开主界面重试'
+                    : '○ 连接服务已停止';
         const preventSleep = this.controller.config.preventSleep !== false;
         const powerBlocking = Boolean(this.controller.powerGuard?.isBlocking?.());
-        const connectUrl = this.controller.publicUrl || this.controller.ingress?.getLanUrl?.() || '';
-        const signature = `${running ? '1' : '0'}|${preventSleep ? '1' : '0'}|${powerBlocking ? '1' : '0'}|${connectUrl}|${statusLabel}`;
-        if (signature === this.lastSignature) return;
+        const next = trayConnection(this.controller);
+        const signature = `${preventSleep}|${powerBlocking}|${statusLabel}`;
+        const changed = next?.key !== this.connection?.key;
+        if (signature === this.lastSignature && !changed) return;
+        if (changed) this.connection = next;
+        const connection = this.connection;
         this.lastSignature = signature;
         this.tray.setToolTip(`AnyHarness · ${statusLabel}`);
-        this.tray.setContextMenu(Menu.buildFromTemplate([
+        this.tray.setContextMenu(this.electron.Menu.buildFromTemplate([
             { label: statusLabel, enabled: false },
-            ...(this.counts.pendingApprovals > 0
+            ...(running && this.counts.pendingApprovals > 0
                 ? [{ label: `待处理请求：${this.counts.pendingApprovals} 项（点击查看）`, click: this.reveal }]
                 : []),
             { type: 'separator' },
             { label: '打开 AnyHarness 主界面', click: this.reveal },
-            { label: '显示配对二维码', click: this.showPairing },
+            { label: '打开手机配对页', click: this.showPairing },
             {
                 label: '复制连接地址',
-                enabled: Boolean(connectUrl),
-                click: () => {
-                    if (connectUrl) {
-                        clipboard.writeText(connectUrl);
-                        this.sendToast(`copy:${connectUrl}`, '已复制连接地址', connectUrl);
-                    }
-                }
+                enabled: Boolean(connection),
+                click: () => this.copyConnection(connection)
             },
             { type: 'separator' },
             {
-                label: '重启 Runner（平滑重载目录）',
+                label: '重新加载工作目录和工具设置',
                 enabled: running,
                 click: () => {
                     void Promise.resolve(this.controller.reloadRunner(this.controller.config))
@@ -189,7 +251,14 @@ class TrayManager {
             },
             running
                 ? { label: '停止连接服务', click: () => { void this.controller.stop().finally(() => this.refresh()); } }
-                : { label: '启动连接服务', click: () => { void this.controller.start().catch(() => {}).finally(() => this.refresh()); } },
+                : {
+                    label: '启动连接服务',
+                    click: async () => {
+                        try { await this.controller.start(); }
+                        catch { this.notifyStartFailure(); }
+                        finally { this.refresh(); }
+                    }
+                },
             {
                 label: powerBlocking ? '活跃任务防休眠（已生效）' : '活跃任务自动防休眠',
                 type: 'checkbox',
@@ -200,7 +269,7 @@ class TrayManager {
                 }
             },
             { type: 'separator' },
-            { label: '退出底座（Agent 进程保持独立运行）', click: () => this.app.quit() }
+            { label: '退出 AnyHarness 并停止连接服务', click: () => this.app.quit() }
         ]));
     }
 }

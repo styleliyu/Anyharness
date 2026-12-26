@@ -1,7 +1,6 @@
 package app.hapi.companion.feature.chat
 
 import app.hapi.protocol.catalog.PermissionMode
-import app.hapi.protocol.catalog.PermissionModes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -25,7 +24,6 @@ class PermissionModeChipTest {
 
     @Test fun nonDefaultModeShowsWhenTheFlavorOffersIt() {
         assertEquals(PermissionMode.ReadOnly, PermissionModeChipRule.displayMode("read-only", "codex"))
-        assertEquals(PermissionMode.Plan, PermissionModeChipRule.displayMode("plan", "dsh"))
         assertEquals(PermissionMode.AlwaysProceed, PermissionModeChipRule.displayMode("always-proceed", "agy"))
     }
 
@@ -35,12 +33,11 @@ class PermissionModeChipTest {
         assertNull(PermissionModeChipRule.displayMode("plan", null))
     }
 
-    @Test fun dshMirrorsTheCatalog() {
-        val dshOffersYolo = PermissionModes.forFlavor("dsh").contains(PermissionMode.Yolo)
-        assertEquals(
-            PermissionMode.Yolo.takeIf { dshOffersYolo },
-            PermissionModeChipRule.displayMode("yolo", "dsh"),
-        )
+    @Test fun dshNeverPresentsStoredModesAsActivePermissions() {
+        for (mode in listOf(null, "", "default", "plan", "auto", "yolo", "future")) {
+            assertNull(PermissionModeChipRule.currentMode(mode, "dsh"))
+            assertNull(PermissionModeChipRule.displayMode(mode, "dsh"))
+        }
     }
 
     @Test fun unknownWireIdAndNullModeHide() {

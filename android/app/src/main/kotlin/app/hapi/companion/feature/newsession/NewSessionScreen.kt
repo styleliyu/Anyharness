@@ -119,7 +119,7 @@ fun NewSessionScreen(
     }
     if (directoryBrowser.open) {
         RemoteDirectoryBrowserSheet(
-            state = directoryBrowser,
+            state = directoryBrowser.copy(error = directoryBrowser.error?.let { stringResource(R.string.new_session_error_browse) }),
             onDismiss = viewModel.directoryBrowser::close,
             onNavigate = viewModel.directoryBrowser::navigate,
             onNavigateEntry = viewModel.directoryBrowser::navigateEntry,
@@ -162,7 +162,23 @@ internal fun NewSessionContent(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (state.unassignedDraftHidden) {
+            Text(
+                "旧版草稿未记录所属配对，无法自动恢复。原数据仍保留在本机。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         MachineSection(state, onMachineSelected)
+        if (state.machineUnavailable) {
+            Text(
+                "已保留原电脑和目录。请等待原电脑重新上线，或改选电脑后重新核对目录。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            return@Column
+        }
+        if (form.machineId == null) return@Column
         DirectorySection(
             state = state,
             onDirectoryChange = onDirectoryChange,
@@ -263,28 +279,40 @@ internal fun NewSessionContent(
 @Composable
 private fun MachineSection(state: NewSessionUiState, onMachineSelected: (String) -> Unit) {
     val selected = state.machines.firstOrNull { it.id == state.form.machineId }
+    val counts = state.machines.groupingBy { it.label }.eachCount()
+    val options = state.machines.mapIndexed { index, machine ->
+        val label = when {
+            machine.label.isBlank() -> stringResource(R.string.new_session_machine_unnamed, index + 1)
+            counts[machine.label] != 1 -> "${machine.label} · ${index + 1}"
+            else -> machine.label
+        }
+        OptionItem(machine.id, label)
+    }
     OptionDropdown(
         label = stringResource(R.string.new_session_machine),
-        options = state.machines.map { OptionItem(it.id, it.label) },
+        options = options,
         selected = state.form.machineId.orEmpty(),
         selectedLabelFallback = when {
             state.machinesLoading -> stringResource(R.string.new_session_machines_loading)
+            state.machineUnavailable -> "原电脑暂不可用"
             state.machines.isEmpty() -> stringResource(R.string.new_session_no_machines)
             else -> ""
         },
         enabled = !state.isSpawning && state.machines.isNotEmpty(),
         onSelect = onMachineSelected,
     )
-    selected?.healthLabel?.let { health ->
-        Text(
-            text = health,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    if (selected != null && (selected.label.isBlank() || counts[selected.label] != 1)) {
+        var showIdentifier by remember(selected.id) { mutableStateOf(false) }
+        TextButton(onClick = { showIdentifier = !showIdentifier }) {
+            Text(stringResource(if (showIdentifier) R.string.new_session_hide_machine_id else R.string.new_session_check_machine_id))
+        }
+        if (showIdentifier) {
+            Text(selected.id, style = MaterialTheme.typography.bodySmall)
+        }
     }
-    state.runnerSpawnError?.let { error ->
+    if (state.previousLaunchFailed) {
         Text(
-            text = stringResource(R.string.new_session_runner_spawn_error, error),
+            text = stringResource(R.string.new_session_runner_spawn_error),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
@@ -639,11 +667,11 @@ private fun OptionDropdown(
 private fun previewState(form: NewSessionForm): NewSessionUiState = NewSessionUiState(
     form = form,
     machines = listOf(
-        MachineOptionUi("m1", "devbox (linux) · CLI 0.42.0", "CPU 12% · Mem 45%"),
-        MachineOptionUi("m2", "mac-mini (darwin) · CLI 0.42.0", null),
+        MachineOptionUi("m1", "工作电脑"),
+        MachineOptionUi("m2", "家里的电脑"),
     ),
     machinesLoading = false,
-    runnerSpawnError = null,
+    previousLaunchFailed = false,
     suggestions = listOf("/data/github/hapi", "/data/github/hub"),
     recentPaths = listOf("/data/github/hapi", "/home/dev/scratch"),
     directoryStatus = DirectoryStatusUi(
@@ -651,9 +679,9 @@ private fun previewState(form: NewSessionForm): NewSessionUiState = NewSessionUi
         isError = false,
     ),
     agents = listOf(
-        OptionItem("claude", "Claude"),
+        OptionItem("agy", "Antigravity"),
         OptionItem("codex", "Codex"),
-        OptionItem("grok", "Grok Build"),
+        OptionItem("dsh", "DeepSeek Harness"),
     ),
     agentAvailabilityLoading = false,
     agentAvailabilityError = null,

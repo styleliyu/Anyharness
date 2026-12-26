@@ -33,11 +33,31 @@ import kotlinx.coroutines.launch
 
 /** Sessions whose metadata carries no machine id group under this filter id. */
 const val UNKNOWN_MACHINE_ID: String = "__unknown__"
+private const val UNTITLED_WINDOW = "未命名窗口"
+
+// Resolve collisions before filtering. Activity changes should never swap two labels.
+private fun distinctLabels(labels: Map<String, String>, reserved: Set<String> = emptySet()): Map<String, String> {
+    val groups = labels.keys.groupBy { labels.getValue(it).lowercase() }
+    val occupied = (groups.keys + reserved).toMutableSet()
+    val result = labels.toMutableMap()
+    for ((name, ids) in groups) {
+        if (ids.size == 1 && name !in reserved) continue
+        var number = 1
+        for (id in ids.sorted()) {
+            var candidate: String
+            do {
+                candidate = "${labels.getValue(id)}（${number++}）"
+            } while (!occupied.add(candidate.lowercase()))
+            result[id] = candidate
+        }
+    }
+    return result
+}
 
 /** One rendered list row: the summary plus everything derived for display. */
 data class SessionRowUi(
     val summary: SessionSummary,
-    /** `getSessionTitle` port: name → summary text → path tail → id prefix. */
+    /** Name, summary or project name, with a readable fallback for untitled windows. */
     val title: String,
     /** Secondary line: summary text, only when it is not already the title. */
     val subtitle: String?,
@@ -267,8 +287,8 @@ class SessionListViewModel(
                     machineStore.refresh()
                 } catch (cancellation: CancellationException) {
                     throw cancellation
-                } catch (error: Exception) {
-                    _errors.tryEmit(SessionListError.MachinesRefreshFailed(error.message))
+                } catch (_: Exception) {
+                    _errors.tryEmit(SessionListError.MachinesRefreshFailed("电脑列表刷新失败，请检查连接。"))
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -331,8 +351,8 @@ class SessionListViewModel(
                 lastSeenStore.markSeen(summary.id, summary.contentRevision ?: 0, summary.readState)
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (error: Exception) {
-                _errors.tryEmit(SessionListError.MarkReadFailed(sessionId, error.message))
+            } catch (_: Exception) {
+                _errors.tryEmit(SessionListError.MarkReadFailed(sessionId, "未能标为已读，请刷新后重试。"))
             }
         }
     }
@@ -344,8 +364,8 @@ class SessionListViewModel(
                 sessionStore.setPinMode(sessionId, mode.wire)
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (error: Exception) {
-                _errors.tryEmit(SessionListError.PinFailed(sessionId, error.message))
+            } catch (_: Exception) {
+                _errors.tryEmit(SessionListError.PinFailed(sessionId, "未能确认置顶状态，请刷新后核对。"))
             }
         }
     }
@@ -357,8 +377,8 @@ class SessionListViewModel(
                 sessionStore.archiveSession(sessionId)
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (error: Exception) {
-                _errors.tryEmit(SessionListError.ArchiveFailed(sessionId, error.message))
+            } catch (_: Exception) {
+                _errors.tryEmit(SessionListError.ArchiveFailed(sessionId, "未能确认归档结果，请刷新后核对。"))
             }
         }
     }
@@ -372,8 +392,8 @@ class SessionListViewModel(
                 sessionStore.renameSession(sessionId, trimmed)
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (error: Exception) {
-                _errors.tryEmit(SessionListError.RenameFailed(sessionId, error.message))
+            } catch (_: Exception) {
+                _errors.tryEmit(SessionListError.RenameFailed(sessionId, "未能确认新名称，请刷新后核对。"))
             }
         }
     }
@@ -390,7 +410,7 @@ class SessionListViewModel(
                 _errors.tryEmit(
                     SessionListError.DeleteFailed(
                         sessionId = sessionId,
-                        message = if (stillActive) null else error.message,
+                        message = if (stillActive) null else "未能确认删除结果，请刷新后核对。",
                         stillActive = stillActive,
                     ),
                 )
@@ -437,23 +457,16 @@ class SessionListViewModel(
                 ?: metadata.host.trim().takeIf { it.isNotEmpty() }
             name?.let { machine.id to it }
         }.toMap()
-        val sessionMachineIds = sessions.map { it.metadata?.machineId ?: UNKNOWN_MACHINE_ID }.toSet()
-        val nameCounts = names.filterKeys { it in sessionMachineIds }.values.groupingBy { it.lowercase(java.util.Locale.ROOT) }.eachCount()
-        val shortIds = sessionMachineIds.associateWith { id ->
-            var length = minOf(8, id.length)
-            while (length < id.length && sessionMachineIds.any { it != id && it.take(length) == id.take(length) }) length++
-            id.take(length)
-        }
-
         // Derive choices before filtering so the selection cannot hide alternatives.
-        val filters = sessions
-            .groupBy { it.metadata?.machineId ?: UNKNOWN_MACHINE_ID }
+        val byMachine = sessions.groupBy { it.metadata?.machineId ?: UNKNOWN_MACHINE_ID }
+        val labels = distinctLabels(byMachine.keys.associateWith { id ->
+            names[id] ?: if (id == UNKNOWN_MACHINE_ID) "未知电脑" else "未命名电脑"
+        })
+        val filters = byMachine
             .map { (id, group) ->
                 MachineFilterUi(
                     id = id,
-                    label = names[id]?.let { name ->
-                        if (nameCounts[name.lowercase(java.util.Locale.ROOT)]!! > 1) "$name · ${shortIds.getValue(id)}" else name
-                    } ?: shortIds.getValue(id),
+                    label = labels.getValue(id),
                     sessionCount = group.size,
                     unnamed = id !in names,
                 )
@@ -471,6 +484,11 @@ class SessionListViewModel(
         // pinned/active order after dedup regroups the rows.
         val prepared = sortSessionSummaries(
             SessionListFilters.prepareSidebarSessions(sessions, selectedSessionId),
+        )
+        val titles = prepared.associate { it.id to recordedTitle(it) }
+        val untitled = titles.filterValues { it == null }.mapValues { UNTITLED_WINDOW }
+        val fallbacks = if (untitled.isEmpty()) emptyMap() else distinctLabels(
+            untitled, titles.values.filterNotNull().filter { it.startsWith(UNTITLED_WINDOW) }.toSet(),
         )
 
         // Calendar hints derive from the full sidebar corpus, before date,
@@ -496,9 +514,11 @@ class SessionListViewModel(
         val searched = if (searchQuery.isBlank()) {
             visible
         } else {
-            val machineLabels = filters.associate { it.id to it.label }
-            val index = SessionListSearch.buildSessionSearchScoreIndex(visible, searchQuery) { machineId ->
-                machineLabels[machineId ?: UNKNOWN_MACHINE_ID] ?: ""
+            val index = SessionListSearch.buildSessionSearchScoreIndex(visible, searchQuery, fallbacks) { machineId ->
+                val id = machineId ?: UNKNOWN_MACHINE_ID
+                val label = labels.getValue(id)
+                // Formerly unnamed or ambiguous machines could be found by their ID prefix.
+                if (id != UNKNOWN_MACHINE_ID && label != names[id]) "$label $id" else label
             }
             SessionListSearch.sortSessionsBySearchRelevancePreservingPins(
                 visible.filter { it.id in index.matchedIds },
@@ -511,7 +531,7 @@ class SessionListViewModel(
         val showMachine = filters.size >= 2 && activeFilter == null
 
         val rows = searched.map { summary ->
-            val title = sessionTitle(summary)
+            val title = titles[summary.id] ?: fallbacks.getValue(summary.id)
             val summaryText = summary.metadata?.summary?.text?.takeIf { it.isNotBlank() }
             SessionRowUi(
                 summary = summary,
@@ -586,16 +606,14 @@ class SessionListViewModel(
     }
 
     companion object {
-        /** `getSessionTitle` (`web/src/lib/sessionTitle.ts`). */
-        fun sessionTitle(summary: SessionSummary): String {
-            val metadata = summary.metadata
-            metadata?.name?.takeIf { it.isNotEmpty() }?.let { return it }
-            metadata?.summary?.text?.takeIf { it.isNotEmpty() }?.let { return it }
-            metadata?.path?.let { path ->
-                val tail = path.split('/').lastOrNull { it.isNotEmpty() }
-                if (tail != null) return tail
-            }
-            return summary.id.take(8)
+        fun sessionTitle(summary: SessionSummary): String = recordedTitle(summary) ?: UNTITLED_WINDOW
+
+        private fun recordedTitle(summary: SessionSummary): String? {
+            val metadata = summary.metadata ?: return null
+            metadata.name?.takeIf(String::isNotBlank)?.let { return it }
+            metadata.summary?.text?.takeIf(String::isNotBlank)?.let { return it }
+            val path = metadata.path.takeIf(String::isNotBlank) ?: metadata.worktree?.basePath ?: return null
+            return path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').takeIf(String::isNotBlank)
         }
 
         /**

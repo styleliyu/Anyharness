@@ -40,7 +40,7 @@ private data class FlavorCapabilityProfile(
     val usesReasoningEffort: Boolean = false,
     val defersOptimisticConfig: Boolean = false,
     val remembersPerModelEffort: Boolean = false,
-    val hidesPermissionModes: Boolean = false,
+    val requestScopedPermissions: Boolean = false,
     val blocksTerminalPermissionSwitch: Boolean = false,
     val fetchesRemoteModels: Boolean = false,
 )
@@ -58,10 +58,16 @@ private val FLAVOR_CAPABILITY_PROFILES: Map<String, FlavorCapabilityProfile> = m
     "dsh" to FlavorCapabilityProfile(
         defersOptimisticConfig = true,
         remembersPerModelEffort = true,
-        hidesPermissionModes = false,
+        requestScopedPermissions = true,
         fetchesRemoteModels = true,
     ),
 )
+
+private fun profileOf(flavor: String?): FlavorCapabilityProfile =
+    flavor?.let { FLAVOR_CAPABILITY_PROFILES[it.lowercase()] } ?: DEFAULT_FLAVOR_PROFILE
+
+internal fun usesRequestScopedPermissions(flavor: String?): Boolean =
+    profileOf(flavor).requestScopedPermissions
 
 private object ModelCatalogProcessCache {
     private val cache = java.util.concurrent.ConcurrentHashMap<String, RemoteModelCatalogState.Loaded>()
@@ -127,15 +133,14 @@ internal class SessionCapabilityController(
         ),
     )
 
-    private fun profileOf(flavor: String?): FlavorCapabilityProfile =
-        if (flavor == null) DEFAULT_FLAVOR_PROFILE
-        else FLAVOR_CAPABILITY_PROFILES[flavor] ?: DEFAULT_FLAVOR_PROFILE
-
     fun currentDetail(): Session? = sessionStore.currentDetail(sessionId)
 
     fun currentFlavor(): String? =
         currentDetail()?.metadata?.flavor
             ?: sessionStore.sessions.value.firstOrNull { it.id == sessionId }?.metadata?.flavor
+
+    fun resumePermissionMode(): String? =
+        if (usesRequestScopedPermissions(currentFlavor())) null else currentDetail()?.permissionMode
 
     fun terminalControlled(detail: Session?): Boolean =
         detail?.agentState?.controlledByUser == true &&
@@ -153,6 +158,7 @@ internal class SessionCapabilityController(
 
     fun setPermissionMode(mode: PermissionMode) {
         val profile = profileOf(currentFlavor())
+        if (profile.requestScopedPermissions) return
         if (profile.blocksTerminalPermissionSwitch && terminalControlled(currentDetail())) return
         runConfigChange(
             optimistic = { it.copy(permissionMode = mode.wireId) },
@@ -203,6 +209,7 @@ internal class SessionCapabilityController(
 
     fun setExecutionMode(mode: String) {
         val flavor = currentFlavor()
+        if (usesRequestScopedPermissions(flavor)) return
         runConfigChange(
             optimistic = { session ->
                 when (flavor) {
@@ -216,6 +223,7 @@ internal class SessionCapabilityController(
     }
 
     fun setSandbox(enabled: Boolean) {
+        if (usesRequestScopedPermissions(currentFlavor())) return
         runConfigChange(
             optimistic = { session ->
                 session.metadata?.let { session.copy(metadata = it.copy(agySandbox = enabled)) } ?: session
@@ -450,8 +458,9 @@ internal class SessionCapabilityController(
                 detail?.metadata?.sessionOrigin == "local-gui" ||
                 summary?.metadata?.sessionOrigin == "local-gui"
             )
-        // AGY desktop-bridged sessions do not expose CLI-only executionModes or sandbox (#16).
-        val executionModes = if (isAgyDesktopBridged) {
+        // Older DSH hosts echoed session modes in metadata without enforcing them.
+        val hideExecutionControls = isAgyDesktopBridged || profile.requestScopedPermissions
+        val executionModes = if (hideExecutionControls) {
             emptyList()
         } else {
             loadedCatalog?.executionModes
@@ -469,21 +478,22 @@ internal class SessionCapabilityController(
                     else -> emptyList()
                 }
         }
-        val executionMode = when (flavor) {
+        val executionMode = if (profile.requestScopedPermissions) null else when (flavor) {
             "agy" -> detail?.metadata?.agyExecutionMode ?: loadedCatalog?.currentExecutionMode ?: "accept-edits"
             "codex" -> detail?.collaborationMode ?: loadedCatalog?.currentExecutionMode ?: "default"
             else -> loadedCatalog?.currentExecutionMode
         }
-        val sandboxSupported = if (isAgyDesktopBridged) false else (loadedCatalog?.sandboxSupported ?: (flavor == "agy"))
-        val sandboxEnabled = detail?.metadata?.agySandbox ?: loadedCatalog?.sandboxEnabled ?: false
+        val sandboxSupported = !hideExecutionControls && (loadedCatalog?.sandboxSupported ?: (flavor == "agy"))
+        val sandboxEnabled = !profile.requestScopedPermissions &&
+            (detail?.metadata?.agySandbox ?: loadedCatalog?.sandboxEnabled ?: false)
         val supportsSteer = loadedCatalog?.supportsSteer ?: SteeringSupport.isSupported(detail?.metadata)
 
         return SessionConfigUi(
             flavor = flavor,
             active = detail?.active ?: summary?.active ?: false,
             controlledByUser = terminalControlled(detail),
-            permissionMode = detail?.permissionMode,
-            permissionModes = if (profile.hidesPermissionModes) emptyList() else PermissionModes.forFlavor(flavor),
+            permissionMode = if (profile.requestScopedPermissions) null else detail?.permissionMode,
+            permissionModes = if (profile.requestScopedPermissions) emptyList() else PermissionModes.forFlavor(flavor),
             model = model,
             modelOptions = modelOptions,
             modelOptionsLoading = modelOptionsLoading,

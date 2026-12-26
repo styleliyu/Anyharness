@@ -93,11 +93,12 @@ export async function withThreadOwnership<T>(home: string, threadId: string, own
                 if (owner.pendingCreations?.length && runtimeMayBeAlive(owner)) {
                     throw new Error(`Codex runtime ${owner.id} has an unconfirmed creation. Inspect/stop that runtime before cold resume; its thread ID may be unknown.`);
                 }
-                const match = Object.entries(owner.sessions).find(([, session]) => session.threadId === threadId && session.active);
-                if (!match) continue;
+                if (!Object.values(owner.sessions).some(session => session.threadId === threadId && session.active)) continue;
                 const orphanAlive = owner.serverPid && generationMayBeAlive(owner.serverPid, owner.serverMarker);
                 if (generationMayBeAlive(owner.pid, owner.marker) || orphanAlive) {
-                    throw new Error(`Thread belongs to another Codex runtime. Use hapi resume ${match[0]}.${orphanAlive && !runtimeAlive(owner) ? ' Its wrapper exited; stop the orphaned runtime before recovery.' : ''}`);
+                    throw new Error(orphanAlive && !runtimeAlive(owner)
+                        ? 'Thread belongs to another Codex runtime. Its wrapper exited; stop the orphaned runtime before recovery.'
+                        : 'Thread belongs to another Codex runtime. Open the existing window in the AnyHarness workbench.');
                 }
             }
         } catch (error) {

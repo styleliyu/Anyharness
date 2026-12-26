@@ -24,11 +24,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.feature.settings.MobileUpdateEntry
+import app.hapi.data.auth.HubUrls
 
 /**
  * Pairing landing: explains the self-hosted model, offers Scan QR / Manual
@@ -99,7 +105,7 @@ fun PairingScreen(
             }
 
             PairingStatus(state = state, onDismissError = onDismissError)
-            if (prefill != null) app.hapi.companion.feature.update.AppUpdatePanel(prefill.hubUrl)
+            if (prefill != null) MobileUpdateEntry(prefill.hubUrl)
 
             Button(
                 onClick = onScanQr,
@@ -158,8 +164,27 @@ internal fun PairingStatus(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(text = pairingErrorText(state.error), style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = onDismissError, modifier = Modifier.align(Alignment.End)) {
-                        Text(stringResource(R.string.pairing_error_dismiss))
+                    val details = when (val error = state.error) {
+                        is PairingError.Unreachable -> HubUrls.normalizeAllowedHubUrl(error.hubUrl)
+                        is PairingError.NotAHub -> HubUrls.normalizeAllowedHubUrl(error.hubUrl)
+                        is PairingError.ProtocolMismatch -> "连接协议  电脑 v${error.hubVersion} · 手机 v${error.supportedVersion}"
+                        is PairingError.AuthFailed -> "HTTP ${error.httpStatus}"
+                        else -> null
+                    }
+                    var expanded by remember(state.error) { mutableStateOf(false) }
+                    if (expanded && details != null) {
+                        Text(details, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (details != null) {
+                            TextButton(onClick = { expanded = !expanded }) {
+                                Text(if (expanded) "收起详情" else "查看详情")
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onDismissError) {
+                            Text(stringResource(R.string.pairing_error_dismiss))
+                        }
                     }
                 }
             }
@@ -206,6 +231,14 @@ private fun PrefillConfirmCard(
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
+            prefill.lanUrl?.takeIf { it != prefill.hubUrl }?.let { lan ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "同一网络下可直连 $lan",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (prefill.alreadyPaired) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -239,21 +272,19 @@ private fun PrefillConfirmCard(
 @Composable
 internal fun pairingErrorText(error: PairingError): String = when (error) {
     PairingError.InvalidUrl -> stringResource(R.string.pairing_error_invalid_url)
-    PairingError.InvalidLanUrl -> "请输入有效的局域网直连地址，例如 http://192.168.1.10:62546 或 http://127.0.0.1:62546。"
+    PairingError.InvalidLanUrl -> "局域网地址无效，请从电脑上重新复制，或留空后重试。"
     PairingError.EmptyToken -> stringResource(R.string.pairing_error_empty_token)
     PairingError.TokenRejected -> stringResource(R.string.pairing_error_token_rejected)
     PairingError.SaveFailed -> "未能保存电脑连接。请检查手机存储空间后重试。"
     PairingError.HubGone -> stringResource(R.string.pairing_error_hub_gone)
-    is PairingError.Unreachable -> stringResource(R.string.pairing_error_unreachable, error.hubUrl)
-    is PairingError.NotAHub -> stringResource(R.string.pairing_error_not_a_hub, error.hubUrl)
+    is PairingError.Unreachable -> stringResource(R.string.pairing_error_unreachable)
+    is PairingError.NotAHub -> stringResource(R.string.pairing_error_not_a_hub)
     is PairingError.ProtocolMismatch -> stringResource(
         if (error.hubVersion > error.supportedVersion) {
             R.string.pairing_error_protocol_update_app
         } else {
             R.string.pairing_error_protocol_update_hub
         },
-        error.hubVersion,
-        error.supportedVersion,
     )
-    is PairingError.AuthFailed -> stringResource(R.string.pairing_error_auth_failed, error.httpStatus)
+    is PairingError.AuthFailed -> stringResource(R.string.pairing_error_auth_failed)
 }

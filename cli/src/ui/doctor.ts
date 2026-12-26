@@ -8,11 +8,9 @@
 import chalk from 'chalk'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
-import { checkIfRunnerRunningAndCleanupStaleState } from '@/runner/controlClient'
-import { findRunawayHappyProcesses, findAllHappyProcesses } from '@/runner/doctor'
-import { readRunnerState } from '@/persistence'
+import { readRunnerStatus } from './runnerStatusQuery'
+import { findAllHappyProcesses } from '@/runner/doctor'
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isBunCompiled, projectPath, runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
@@ -32,7 +30,6 @@ export function getEnvironmentInfo(): Record<string, any> {
         NODE_ENV: process.env.NODE_ENV,
         DEBUG: process.env.DEBUG,
         workingDirectory: getInvokedCwd(),
-        processArgv: process.argv,
         happyDir: configuration?.happyHomeDir,
         apiUrl: configuration?.apiUrl,
         logsDir: configuration?.logsDir,
@@ -81,13 +78,8 @@ export async function runDoctorRunner(): Promise<void> {
     return runDoctorCommand('runner');
 }
 
-export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void> {
-    // Default to 'all' if no filter specified
-    if (!filter) {
-        filter = 'all';
-    }
-    
-    console.log(chalk.bold.cyan('\n🩺 hapi CLI Doctor\n'));
+export async function runDoctorCommand(filter: 'all' | 'runner' = 'all', details = filter === 'all'): Promise<void> {
+    if (filter === 'all') console.log(chalk.bold.cyan('\n🩺 hapi CLI Doctor\n'));
 
     // For 'all' filter, show everything. For 'runner', only show runner-related info
     if (filter === 'all') {
@@ -152,36 +144,33 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
             console.log(chalk.green(`✓ CLI_API_TOKEN is set (from ${tokenSource})`));
         } else {
             console.log(chalk.red('❌ CLI_API_TOKEN is not set'));
-            console.log(chalk.gray('  Run `hapi auth login` to configure or set CLI_API_TOKEN env var'));
+            console.log(chalk.gray('  Set CLI_API_TOKEN in the environment or configure it when prompted in an interactive terminal.'));
         }
 
     }
 
     // Runner status - shown for both 'all' and 'runner' filters
-    console.log(chalk.bold('\n🤖 Runner Status'));
+    if (filter === 'all') console.log(chalk.bold('\n🤖 Runner Status'));
     try {
-        const isRunning = await checkIfRunnerRunningAndCleanupStaleState();
-        const state = await readRunnerState();
+        const state = await readRunnerStatus(details);
 
-        if (isRunning && state) {
+        if (state.status === 'running') {
             console.log(chalk.green('✓ Runner is running'));
-            console.log(`  PID: ${state.pid}`);
-            console.log(`  Started: ${new Date(state.startTime).toLocaleString()}`);
-            console.log(`  CLI Version: ${state.startedWithCliVersion}`);
-            if (state.httpPort) {
-                console.log(`  HTTP Port: ${state.httpPort}`);
+            if (state.startedAt) console.log(`  Started: ${new Date(state.startedAt).toLocaleString()}`);
+            if (details) {
+                if (state.pid) console.log(`  PID: ${state.pid}`);
+                if (state.cliVersion) console.log(`  CLI Version: ${state.cliVersion}`);
+                if (state.httpPort) console.log(`  HTTP Port: ${state.httpPort}`);
             }
-        } else if (state && !isRunning) {
-            console.log(chalk.yellow('⚠️  Runner state exists but process not running (stale)'));
+        } else if (state.status === 'unknown') {
+            console.log(chalk.yellow('⚠️  Could not confirm runner status. Try again.'));
         } else {
             console.log(chalk.red('❌ Runner is not running'));
         }
 
-        // Show runner state file
-        if (state) {
-            console.log(chalk.bold('\n📄 Runner State:'));
-            console.log(chalk.blue(`Location: ${configuration.runnerStateFile}`));
-            console.log(chalk.gray(JSON.stringify(state, null, 2)));
+        if (!details) {
+            console.log(chalk.gray('For technical details, run hapi runner status --details.'));
+            return;
         }
 
         // All hapi processes
@@ -205,6 +194,7 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
                     'runner-spawned-session': '🔗 Runner-Spawned Sessions',
                     'user-session': '👤 User Sessions',
                     'dev-runner': '🛠️  Dev Runner',
+                    'dev-runner-spawned': '🛠️  Dev Runner-Spawned Sessions',
                     'dev-runner-version-check': '🛠️  Dev Runner Version Check (stuck)',
                     'dev-session': '🛠️  Dev Sessions',
                     'dev-doctor': '🛠️  Dev Doctor',
@@ -213,12 +203,12 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
                     'unknown': '❓ Unknown'
                 };
 
-                console.log(chalk.blue(`\n${typeLabels[type] || type}:`));
-                processes.forEach(({ pid, command }) => {
+                console.log(chalk.blue(`\n${typeLabels[type] || typeLabels.unknown}:`));
+                processes.forEach(({ pid }) => {
                     const color = type === 'current' ? chalk.green :
                         type.startsWith('dev') ? chalk.cyan :
                             type.includes('runner') ? chalk.blue : chalk.gray;
-                    console.log(`  ${color(`PID ${pid}`)}: ${chalk.gray(command)}`);
+                    console.log(`  ${color(`PID ${pid}`)}`);
                 });
             });
         } else {
@@ -227,9 +217,9 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
 
         if (filter === 'all' && allProcesses.length > 1) { // More than just current process
             console.log(chalk.bold('\n💡 Process Management'));
-            console.log(chalk.gray('To clean up runaway processes: hapi doctor clean'));
+            console.log(chalk.gray('Review active sessions with hapi runner list before using hapi runner stop-session <id>.'));
         }
-    } catch (error) {
+    } catch {
         console.log(chalk.red('❌ Error checking runner status'));
     }
 
@@ -286,5 +276,5 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
         console.log(`Documentation: ${chalk.blue(pkg.homepage ?? 'See project README')}`);
     }
 
-    console.log(chalk.green('\n✅ Doctor diagnosis complete!\n'));
+    if (filter === 'all') console.log(chalk.green('\n✅ Doctor diagnosis complete!\n'));
 }

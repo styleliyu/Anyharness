@@ -37,12 +37,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import app.hapi.companion.feature.settings.SettingsDisclosure
 import app.hapi.data.auth.HubUrls
 import java.io.File
 import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
+import javax.net.ssl.SSLException
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -58,7 +60,6 @@ private data class Update(
     val size: Long,
     val sha: String,
     val debug: Boolean,
-    val builtAt: String? = null,
     val notes: String? = null,
     val isSameVersionHotfix: Boolean = false,
 )
@@ -68,6 +69,40 @@ internal data class UpdateEvaluation(
     val isSameVersionHotfix: Boolean,
     val reason: String? = null,
 )
+
+internal enum class UpdateStage(val retryHint: String) {
+    CHECK("未能检查更新。请确认电脑服务已启动，网络正常后重试。"),
+    DOWNLOAD("下载未完成。请检查网络与手机存储空间，再重新下载。"),
+    INSTALL("未能打开系统安装界面。请检查安装权限，或重新下载安装包。"),
+    BROWSER("未能打开下载页面。请检查默认浏览器，或直接在这里检查更新。"),
+}
+
+private class UpdateProblem(val hint: String) : Exception()
+
+private fun checkUpdate(condition: Boolean, hint: String) {
+    if (!condition) throw UpdateProblem(hint)
+}
+
+internal fun updateFailureHint(stage: UpdateStage, failure: Exception): String = when {
+    failure is UpdateProblem -> failure.hint
+    failure is SSLException -> "无法确认电脑的连接安全。请核对电脑地址和手机时间，再重试。"
+    stage == UpdateStage.CHECK && failure is org.json.JSONException ->
+        "电脑提供的更新信息不完整。请先在电脑上更新 AnyHarness，再重试。"
+    else -> stage.retryHint
+}
+
+private val versionPattern = Regex("""[0-9]+(?:\.[0-9]+){1,3}(?:[-+][a-zA-Z0-9._+-]+)?""")
+
+internal fun updateVersionLabel(raw: String?): String {
+    val version = raw?.trim()?.removePrefix("v")
+    return if (version != null && version.length <= 80 && version.matches(versionPattern)) "v$version" else "版本未知"
+}
+
+internal fun availableUpdateLabel(version: String, bytes: Long, sameVersion: Boolean): String {
+    val size = String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    val kind = if (sameVersion) "同版本修复" else "新版本"
+    return "$kind ${updateVersionLabel(version)} · $size"
+}
 
 /**
  * Pure, unit-testable Android OTA origin & fingerprint security policy (v0.14.0 · FR-3.2 / RL-5).
@@ -118,19 +153,19 @@ internal object AppUpdatePolicy {
     ): UpdateEvaluation {
         val normalizedCandidateSha = candidateSha256.trim().lowercase()
         if (!SHA256_REGEX.matches(normalizedCandidateSha)) {
-            return UpdateEvaluation(false, false, "更新包 SHA-256 指纹格式无效")
+            return UpdateEvaluation(false, false, "安装包校验信息无效，请在电脑上检查安装包。")
         }
         if (candidateCode < currentCode) {
-            return UpdateEvaluation(false, false, "电脑提供的安装包版本低于当前应用，已拒绝降级")
+            return UpdateEvaluation(false, false, "电脑上的版本较旧，无法降级。请先更新电脑端。")
         }
         if (candidateCode > currentCode) {
             return UpdateEvaluation(true, false, null)
         }
         val normalizedCurrentSha = currentSha256?.trim()?.lowercase()?.takeIf { SHA256_REGEX.matches(it) }
-        return if (normalizedCurrentSha != null && normalizedCurrentSha != normalizedCandidateSha) {
-            UpdateEvaluation(true, true, null)
-        } else {
-            UpdateEvaluation(false, false, "电脑提供的版本与当前安装包指纹一致，无需更新")
+        return when (normalizedCurrentSha) {
+            null -> UpdateEvaluation(false, false, "无法核对当前安装包，暂不能安装同版本修复。请稍后重试。")
+            normalizedCandidateSha -> UpdateEvaluation(false, false, "与电脑提供的安装包一致，无需更新。")
+            else -> UpdateEvaluation(true, true, null)
         }
     }
 
@@ -144,13 +179,13 @@ internal object AppUpdatePolicy {
         expectedCode: Long,
     ): String? {
         if (apkPackageName != currentPackageName || apkCode != expectedCode) {
-            return "包名或版本号与清单不匹配，不能安装"
+            return "安装包与电脑提供的版本不符。请重新检查版本后下载。"
         }
         if (apkCode < currentCode) {
-            return "安装包版本低于当前应用，已拒绝降级安装"
+            return "安装包版本较旧，无法降级。请先更新电脑端。"
         }
         if (apkSigners.isEmpty() || apkSigners != currentSigners) {
-            return "签名与当前应用不同，不能覆盖安装；请在电脑确认配套构建"
+            return "安装包签名与当前应用不同，无法覆盖安装。请在电脑上核对安装包来源。"
         }
         return null
     }
@@ -235,7 +270,7 @@ private suspend fun download(
     val target = File(directory, "android.apk")
     val http = connection("$base/anyharness/android.apk")
     try {
-        check(http.responseCode == 200) { "下载失败：HTTP ${http.responseCode}" }
+        checkUpdate(http.responseCode == 200, "电脑暂未提供安装包。请确认电脑服务已启动，再重新检查版本。")
         val hash = MessageDigest.getInstance("SHA-256")
         var size = 0L
         var lastReported = 0L
@@ -248,7 +283,7 @@ private suspend fun download(
                     val count = input.read(buffer)
                     if (count < 0) break
                     size += count
-                    check(size <= update.size) { "安装包大小不符，请重新检查版本" }
+                    checkUpdate(size <= update.size, "安装包大小不符，请重新检查版本后下载。")
                     hash.update(buffer, 0, count)
                     output.write(buffer, 0, count)
                     if (size - lastReported >= 64 * 1024 || size == update.size) {
@@ -259,12 +294,12 @@ private suspend fun download(
             }
         }
         val actualSha = hash.digest().joinToString("") { "%02x".format(it) }
-        check(size == update.size && actualSha == update.sha) { "安装包校验失败，请重新下载" }
+        checkUpdate(size == update.size && actualSha == update.sha, "安装包校验失败。请重新检查版本后下载。")
         @Suppress("DEPRECATION")
         val apk = context.packageManager.getPackageArchiveInfo(
             partial.absolutePath,
             if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES,
-        ) ?: error("无法读取安装包")
+        ) ?: throw UpdateProblem("手机无法识别这个安装包。请在电脑上核对安装包后重新下载。")
         val current = installed(context)
         val archiveError = AppUpdatePolicy.verifyDownloadedArchive(
             currentPackageName = context.packageName,
@@ -275,9 +310,9 @@ private suspend fun download(
             apkSigners = signers(apk),
             expectedCode = update.code,
         )
-        check(archiveError == null) { archiveError ?: "安装包校验不通过" }
-        check(!target.exists() || target.delete()) { "无法替换旧下载文件" }
-        check(partial.renameTo(target)) { "无法保存安装包" }
+        if (archiveError != null) throw UpdateProblem(archiveError)
+        checkUpdate(!target.exists() || target.delete(), "无法替换旧安装包，请检查手机存储空间后重试。")
+        checkUpdate(partial.renameTo(target), "无法保存安装包，请检查手机存储空间后重试。")
         return target
     } finally {
         http.disconnect()
@@ -322,48 +357,58 @@ fun AppUpdatePanel(
 
     var update by remember(effectiveHubUrl) { mutableStateOf<Update?>(null) }
     var downloaded by remember(effectiveHubUrl) { mutableStateOf<File?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var downloading by remember { mutableStateOf(false) }
+    var running by remember { mutableStateOf<UpdateStage?>(null) }
+    val busy = running != null
+    val downloading = running == UpdateStage.DOWNLOAD
     var downloadedBytes by remember { mutableStateOf(0L) }
     var totalBytes by remember { mutableStateOf(0L) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var localSha by remember { mutableStateOf<String?>(null) }
 
-    fun installationStatus(currentSha: String? = localSha): String {
-        val current = installed(context)
+    var installedInfo by remember(context) { mutableStateOf(installed(context)) }
+    var status by remember(effectiveHubUrl) { mutableStateOf<String?>(null) }
+    var requestingPermission by remember { mutableStateOf(false) }
+
+    fun installationStatus(current: PackageInfo, currentSha: String?): String? {
         val expectedCode = preferences.getLong("expectedVersion", 0L)
         val expectedSha = preferences.getString("expectedSha256", null)
         val shaMatched = !expectedSha.isNullOrBlank() && currentSha.equals(expectedSha, ignoreCase = true)
-        return "当前安装：v${current.versionName}（${code(current)}）" + when {
-            expectedCode == 0L -> ""
-            code(current) > expectedCode || (code(current) == expectedCode && (expectedSha.isNullOrBlank() || shaMatched)) -> "；已确认安装更新"
-            else -> "；上次安装尚未完成或已取消"
+        return when {
+            expectedCode == 0L -> null
+            code(current) > expectedCode || (code(current) == expectedCode && (expectedSha.isNullOrBlank() || shaMatched)) ->
+                "已确认安装更新。"
+            else -> "上次安装尚未确认，请检查配套版本。"
         }
     }
 
-    var status by remember { mutableStateOf(installationStatus()) }
-
     LaunchedEffect(context) {
-        val current = installed(context)
+        val current = installedInfo
         localSha = runCatching { installedApkSha256(context, preferences, current) }.getOrNull()
-        status = installationStatus(localSha)
+        if (running == null && status == null && update == null) status = installationStatus(current, localSha)
         cleanupInstalledApkIfConfirmed(context, preferences, current, localSha)
     }
 
     val installer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         scope.launch {
             val current = installed(context)
+            installedInfo = current
             localSha = runCatching { installedApkSha256(context, preferences, current) }.getOrNull()
-            status = installationStatus(localSha)
+            status = if (requestingPermission) {
+                requestingPermission = false
+                val allowed = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+                if (allowed) "已允许安装，请再点一次「交给系统安装」。"
+                else "还未允许安装。可再次点「交给系统安装」查看系统设置。"
+            } else {
+                installationStatus(current, localSha)
+            }
             cleanupInstalledApkIfConfirmed(context, preferences, current, localSha)
         }
     }
 
-    fun execute(isDownload: Boolean = false, block: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        downloading = isDownload
-        if (isDownload) {
+    fun execute(stage: UpdateStage, block: suspend () -> Unit) {
+        if (running != null) return
+        running = stage
+        if (stage == UpdateStage.DOWNLOAD) {
             downloadedBytes = 0L
             totalBytes = update?.size ?: 0L
         }
@@ -371,12 +416,11 @@ fun AppUpdatePanel(
             try {
                 block()
             } catch (_: CancellationException) {
-                if (isDownload) status = "已取消下载"
+                if (stage == UpdateStage.DOWNLOAD) status = "已取消下载"
             } catch (error: Exception) {
-                status = error.message ?: "更新操作失败"
+                status = updateFailureHint(stage, error)
             } finally {
-                busy = false
-                downloading = false
+                running = null
                 activeJob = null
             }
         }
@@ -389,14 +433,17 @@ fun AppUpdatePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("手机应用更新", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(
+                "手机应用更新", modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+            )
             if (effectiveHubUrl.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Text(
-                        text = if (viaLan) "局域网直连 OTA" else "公网 HTTPS OTA",
+                        text = if (viaLan) "局域网直连" else "远程连接",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.tertiary,
                         fontWeight = FontWeight.Medium,
@@ -407,17 +454,24 @@ fun AppUpdatePanel(
         }
 
         Text(
-            text = status,
+            text = "当前安装 ${updateVersionLabel(installedInfo.versionName)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        update?.notes?.let { notes ->
+        update?.let { candidate ->
             Text(
-                text = "更新说明：$notes",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.tertiary,
+                text = availableUpdateLabel(candidate.version, candidate.size, candidate.isSameVersionHotfix),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
             )
+            candidate.notes?.let { notes ->
+                Text("更新说明", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                Text(notes, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        status?.let { message ->
+            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         if (downloading && totalBytes > 0L) {
@@ -445,22 +499,21 @@ fun AppUpdatePanel(
             }
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             androidx.compose.material3.OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
                 enabled = !busy && effectiveHubUrl.isNotBlank(),
                 shape = RoundedCornerShape(10.dp),
                 onClick = {
-                    execute {
+                    execute(UpdateStage.CHECK) {
+                        status = null
                         update = null
                         downloaded = null
                         val originUrl = AppUpdatePolicy.resolveUpdateOrigin(effectiveHubUrl)
                         val manifest = withContext(Dispatchers.IO) {
                             val http = connection("$originUrl/.well-known/anyharness-update.json")
                             try {
-                                check(http.responseCode == 200) { "电脑未提供独立更新入口（HTTP ${http.responseCode}）" }
+                                checkUpdate(http.responseCode == 200, "电脑未提供更新信息。请确认电脑服务已启动并检查配套版本。")
                                 val bytes = http.inputStream.use { input ->
                                     val output = java.io.ByteArrayOutputStream()
                                     val buffer = ByteArray(1024)
@@ -471,30 +524,31 @@ fun AppUpdatePanel(
                                     }
                                     output.toByteArray()
                                 }
-                                check(bytes.size <= 16 * 1024) { "更新信息过大" }
+                                checkUpdate(bytes.size <= 16 * 1024, "更新信息过大。请在电脑上检查安装包和更新说明。")
                                 JSONObject(String(bytes, Charsets.UTF_8))
                             } finally {
                                 http.disconnect()
                             }
                         }
-                        check(manifest.getInt("updateProtocol") == 1) { "暂不支持此更新协议，请从电脑 APK 入口下载" }
-                        check(manifest.optBoolean("available")) { manifest.optString("reason", "暂无配套安装包") }
-                        check(
+                        checkUpdate(manifest.getInt("updateProtocol") == 1, "暂不支持电脑上的更新格式。请在浏览器打开下载页面。")
+                        checkUpdate(manifest.optBoolean("available"), "电脑暂无可下载的安装包。请在电脑上检查手机安装包。")
+                        checkUpdate(
                             manifest.getString("packageName") == context.packageName &&
                                 manifest.getString("apkPath") == "/anyharness/android.apk",
-                        ) { "更新包目标不匹配" }
+                            "安装包与当前应用不匹配。请在电脑上核对手机安装包。",
+                        )
                         val candidateBase = Update(
                             version = manifest.getString("versionName"),
                             code = manifest.getLong("versionCode"),
                             size = manifest.getLong("size"),
                             sha = manifest.getString("sha256").trim().lowercase(),
                             debug = manifest.getString("buildType") == "debug",
-                            builtAt = manifest.optString("builtAt").takeIf { it.isNotBlank() },
-                            notes = manifest.optString("notes").takeIf { it.isNotBlank() },
+                            notes = (manifest.opt("notes") as? String)?.trim()?.takeIf { it.isNotBlank() },
                         )
-                        check(candidateBase.size in 1..512L * 1024 * 1024 && candidateBase.sha.matches(Regex("[a-f0-9]{64}"))) {
-                            "更新信息无效"
-                        }
+                        checkUpdate(
+                            candidateBase.size in 1..512L * 1024 * 1024 && candidateBase.sha.matches(Regex("[a-f0-9]{64}")),
+                            "安装包信息无效，请在电脑上重新准备手机安装包。",
+                        )
                         val current = installed(context)
                         val currentSha = localSha ?: runCatching { installedApkSha256(context, preferences, current) }.getOrNull().also {
                             localSha = it
@@ -506,29 +560,26 @@ fun AppUpdatePanel(
                             candidateSha256 = candidateBase.sha,
                         )
                         if (!eval.canUpdate) {
-                            status = installationStatus(currentSha) + "；" + (eval.reason ?: "无需更新")
+                            status = eval.reason ?: "无需更新。"
                         } else {
-                            val candidate = candidateBase.copy(isSameVersionHotfix = eval.isSameVersionHotfix)
-                            update = candidate
-                            val kindTag = if (candidate.isSameVersionHotfix) "同版本热更（指纹已变化）" else "新版本"
-                            val buildTag = if (candidate.debug) " · 测试构建" else ""
-                            val sizeMb = String.format("%.1f MB", candidate.size / (1024.0 * 1024.0))
-                            status = "发现$kindTag：v${candidate.version}（${candidate.code}）· $sizeMb$buildTag"
+                            update = candidateBase.copy(isSameVersionHotfix = eval.isSameVersionHotfix)
+                            status = if (eval.isSameVersionHotfix) "版本号相同，但电脑提供的安装包已更新。" else null
                         }
                     }
                 },
             ) {
-                Text(if (busy && !downloading) "检查中…" else "检查配套版本")
+                Text(if (running == UpdateStage.CHECK) "检查中…" else "检查配套版本")
             }
 
             val candidate = update
             if (candidate != null && downloaded == null && !downloading) {
                 Button(
+                    modifier = Modifier.fillMaxWidth(),
                     enabled = !busy,
                     onClick = {
-                        execute(isDownload = true) {
+                        execute(UpdateStage.DOWNLOAD) {
                             val originUrl = AppUpdatePolicy.resolveUpdateOrigin(effectiveHubUrl)
-                            status = if (viaLan) "正在经局域网高速下载并校验安装包…" else "正在下载并校验安装包…"
+                            status = "正在下载并校验安装包…"
                             downloaded = withContext(Dispatchers.IO) {
                                 download(context, originUrl, candidate) { dl, total ->
                                     scope.launch(Dispatchers.Main) {
@@ -537,18 +588,19 @@ fun AppUpdatePanel(
                                     }
                                 }
                             }
-                            status = "下载、SHA-256 指纹与签名核对完成，尚未安装"
+                            status = "安装包和签名已核对，尚未安装。"
                         }
                     },
                 ) {
-                    Text(if (candidate.isSameVersionHotfix) "下载热更" else "下载更新")
+                    Text(if (candidate.isSameVersionHotfix) "下载同版本修复" else "下载更新")
                 }
             }
             if (downloaded != null && candidate != null) {
                 Button(
+                    modifier = Modifier.fillMaxWidth(),
                     enabled = !busy,
                     onClick = {
-                        execute {
+                        execute(UpdateStage.INSTALL) {
                             if (!context.packageManager.canRequestPackageInstalls()) {
                                 installer.launch(
                                     Intent(
@@ -556,8 +608,10 @@ fun AppUpdatePanel(
                                         Uri.parse("package:${context.packageName}"),
                                     ),
                                 )
-                                status = "请允许此应用安装更新，返回后再次点击安装"
+                                requestingPermission = true
+                                status = "请在系统设置中允许安装更新，返回后再点「交给系统安装」。"
                             } else {
+                                requestingPermission = false
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", downloaded!!)
                                 installer.launch(
                                     Intent(Intent.ACTION_VIEW)
@@ -568,7 +622,7 @@ fun AppUpdatePanel(
                                     .putLong("expectedVersion", candidate.code)
                                     .putString("expectedSha256", candidate.sha)
                                     .apply()
-                                status = "已交给系统安装；实际版本与指纹将在返回后重新核对"
+                                status = "已交给系统安装，返回后会核对安装结果。"
                             }
                         }
                     },
@@ -578,17 +632,29 @@ fun AppUpdatePanel(
             }
         }
 
-        androidx.compose.material3.OutlinedButton(
-            enabled = effectiveHubUrl.isNotBlank() && !downloading,
-            shape = RoundedCornerShape(10.dp),
+        TextButton(
+            enabled = effectiveHubUrl.isNotBlank() && !busy,
             onClick = {
-                execute {
+                execute(UpdateStage.BROWSER) {
                     val originUrl = AppUpdatePolicy.resolveUpdateOrigin(effectiveHubUrl)
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$originUrl/anyharness/update")))
                 }
             },
         ) {
-            Text("在浏览器打开电脑 APK 入口")
+            Text("在浏览器打开下载页面")
+        }
+        SettingsDisclosure(
+            title = "版本详情",
+            subtitle = if (update == null) "查看手机版本编号" else "查看版本编号和安装包类型",
+            resetKey = update,
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("手机版本编号 ${code(installedInfo)}", style = MaterialTheme.typography.bodySmall)
+                update?.let { candidate ->
+                    val type = if (candidate.debug) "测试版" else "发行版"
+                    Text("电脑提供的版本编号 ${candidate.code} · $type", style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
     }
 }

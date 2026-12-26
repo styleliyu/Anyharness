@@ -3,22 +3,15 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { PROTOCOL_VERSION } from '../../shared/src/index'
+import { publishAndroidUpdate } from './android-update'
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const {
     sha256File,
     atomicCopyFile,
-    atomicPublishAndroidUpdate,
 } = require('../src/services/hotSwapBackend.cjs') as {
     sha256File: (filePath: string) => { size: number; sha256: string }
     atomicCopyFile: (src: string, dest: string) => void
-    atomicPublishAndroidUpdate: (opts: {
-        targetUpdatesDir: string
-        apkPath: string
-        taskProtocol: number
-        notes?: string
-    }) => Record<string, unknown>
 }
 
 const root = resolve(import.meta.dir, '../..')
@@ -137,14 +130,8 @@ async function syncUi(targetDir: string) {
 
 function syncApk(targetDir: string, notes: string) {
     const started = Date.now()
-    const apkPath = resolve(process.env.ANYHARNESS_ANDROID_APK ?? join(root, 'android/app/build/outputs/apk/debug/app-debug.apk'))
     const updatesDir = join(targetDir, 'resources', 'updates')
-    const manifest = atomicPublishAndroidUpdate({
-        targetUpdatesDir: updatesDir,
-        apkPath,
-        taskProtocol: PROTOCOL_VERSION,
-        notes,
-    })
+    const manifest = publishAndroidUpdate(updatesDir, notes)
     console.log(
         `[hot-sync] Android APK & manifest updated in ${((Date.now() - started) / 1000).toFixed(1)}s -> ${updatesDir} `
         + `(v${manifest.versionName} code=${manifest.versionCode} sha256=${String(manifest.sha256).slice(0, 12)})`

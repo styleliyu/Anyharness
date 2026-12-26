@@ -3,8 +3,34 @@ const path = require('node:path');
 const { discoverAgentWorkspaces, normalizeWorkspacePath, workspaceKeyFor } = require('./projects.cjs');
 const { validateConfig } = require('../config.cjs');
 const { sameRoots } = require('../runtime/host-supervisor.cjs');
+const { redactLogLine } = require('../runtime/process-runner.cjs');
 
 const WORKSPACES_CACHE_TTL_MS = 30_000;
+const MODEL_LABEL = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._()+:/-]*$/u;
+const OPTION_ID = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}._+-]*$/u;
+const CREDENTIAL_LIKE = /token|passw(?:or)?d|api[_ -]?key|secret|bearer|密码|令牌|密钥|私钥|[a-z0-9]{24,}/i;
+const CREDENTIAL_PREFIX = /(?:\b|_)(?:[sp]k[-_]|gh[pousr]_|github_pat_|xox[a-z]-|hf_|ah[dp]\.|eyJ|AKIA[a-z0-9]{12}|basic |authorization[: ])/i;
+
+function configLabel(value, pattern, maxLength, secrets) {
+    if (typeof value !== 'string' || value.length > maxLength || /[\u0000-\u001f\u007f]/.test(value)) return null;
+    const text = value.trim();
+    if (!pattern.test(text) || CREDENTIAL_LIKE.test(text) || CREDENTIAL_PREFIX.test(text)) return null;
+    if (/:\/|\/\/|\/\.\.?(?:\/|$)|\bwww\./i.test(text)) return null;
+    return redactLogLine(text, secrets) === text ? text : null;
+}
+
+function modelLabel(raw, secrets) {
+    if (typeof raw !== 'string' || raw.length > 512) return null;
+    let model = raw;
+    if (raw.trimStart().startsWith('[')) {
+        // DeepSeek can report [provider, model]. Keep the provider out of the renderer.
+        let tuple;
+        try { tuple = JSON.parse(raw); } catch { return null; }
+        if (!Array.isArray(tuple) || tuple.length !== 2 || !tuple.every(value => typeof value === 'string')) return null;
+        model = tuple[1];
+    }
+    return configLabel(model, MODEL_LABEL, 128, secrets);
+}
 
 function isSubpath(root, target) {
     const a = process.platform === 'win32' ? root.toLowerCase() : root;
@@ -14,14 +40,17 @@ function isSubpath(root, target) {
 }
 
 class WorkspaceService {
-    constructor({ home, getConfig, isRunning, hasAuth, api, getMachineId }) {
+    constructor({ home, getConfig, getSecrets = () => [], isRunning, hasAuth, api, getMachineId = () => null, getHubSource = () => [] }) {
         this.home = home;
         this.getConfig = getConfig;
+        this.getSecrets = getSecrets;
         this.isRunning = isRunning;
         this.hasAuth = hasAuth;
         this.api = api;
         this.getMachineId = getMachineId;
+        this.getHubSource = getHubSource;
         this._cache = null;
+        this.sessionsInFlight = null;
     }
 
     invalidateCache() {
@@ -154,16 +183,36 @@ class WorkspaceService {
         })).values()];
     }
 
-    async fetchHubProjects(visibility = 'visible') {
+    captureReadSource() {
         const machineId = this.getMachineId();
-        if (!this.hasAuth() || !machineId) return { items: [], offline: true };
+        // Keep process and credential references private. JWT renewal alone
+        // leaves the same Hub and machine connected.
+        const source = this.getHubSource();
+        const current = () => {
+            if (!this.isRunning() || !this.hasAuth() || this.getMachineId() !== machineId) return false;
+            const now = this.getHubSource();
+            return source.length === now.length && source.every((value, i) => value === now[i]);
+        };
+        return { machineId, current };
+    }
+
+    async fetchHubProjects(visibility = 'visible', read = this.captureReadSource()) {
+        const { machineId, current } = read;
+        if (!machineId || !current()) return { items: [], offline: true };
         const items = [];
         let cursor;
         do {
             const query = new URLSearchParams({ machineId });
             if (visibility && visibility !== 'visible') query.set('visibility', visibility);
             if (cursor) query.set('cursor', cursor);
-            const page = await this.api(`/api/projects?${query}`);
+            let page;
+            try {
+                page = await this.api(`/api/projects?${query}`);
+            } catch (error) {
+                if (!current()) return { items: [], offline: true };
+                throw error;
+            }
+            if (!current()) return { items: [], offline: true };
             items.push(...page.items);
             cursor = page.nextCursor;
         } while (cursor);
@@ -180,7 +229,9 @@ class WorkspaceService {
         }
         const key = workspaceKeyFor(targetPath);
         if (!key) return { synced: false, reason: 'invalid_path' };
-        const hubProjects = await this.fetchHubProjects('all');
+        const read = this.captureReadSource();
+        const hubProjects = await this.fetchHubProjects('all', read);
+        if (hubProjects.offline || !read.current()) return { synced: false, reason: 'offline' };
         const matched = (hubProjects.items ?? []).find(proj => workspaceKeyFor(proj.path) === key);
         if (!visible) {
             if (!matched || matched.visibility === 'removed') {
@@ -234,13 +285,13 @@ class WorkspaceService {
     }
 
     async listWorkspaces(discoveryOptions = {}) {
-        const config = this.getConfig();
         const discovered = this.discoverWorkspaces(discoveryOptions);
-        const hubProjects = this.isRunning() && this.hasAuth() && this.getMachineId()
-            ? await this.fetchHubProjects().catch(() => ({ items: [], offline: true }))
-            : { items: [], offline: true };
+        const read = this.captureReadSource();
+        const hubProjects = await this.fetchHubProjects('visible', read).catch(() => null);
+        const projects = read.current() ? hubProjects?.items ?? [] : [];
+        const config = this.getConfig();
         const projectByKey = new Map();
-        for (const proj of hubProjects.items ?? []) {
+        for (const proj of projects) {
             const key = workspaceKeyFor(proj.path);
             if (key) projectByKey.set(key, proj);
         }
@@ -276,7 +327,7 @@ class WorkspaceService {
         for (const p of config.workspaceRoots ?? []) upsert(p);
         for (const p of config.manualWorkspaces ?? []) upsert(p, { manual: true });
         for (const p of config.hiddenWorkspaces ?? []) upsert(p);
-        for (const proj of hubProjects.items ?? []) upsert(proj.path, { project: proj });
+        for (const proj of projects) upsert(proj.path, { project: proj });
 
         return Array.from(byKey.values()).sort((a, b) => {
             if (a.visible !== b.visible) return a.visible ? -1 : 1;
@@ -286,15 +337,31 @@ class WorkspaceService {
     }
 
     async activeSessions() {
-        if (!this.isRunning() || !this.hasAuth()) return { items: [], offline: true };
-        if (!this.sessionsInFlight) {
-            this.sessionsInFlight = this.fetchSessions().finally(() => { this.sessionsInFlight = null; });
+        if (!this.isRunning() || !this.hasAuth()) {
+            this.sessionsInFlight = null;
+            return { items: [], offline: true };
         }
-        return this.sessionsInFlight;
+        if (this.sessionsInFlight?.current()) return this.sessionsInFlight.promise;
+        const read = this.captureReadSource();
+        this.sessionsInFlight = read;
+        read.promise = this.fetchSessions(() => this.sessionsInFlight === read && read.current()).finally(() => {
+            if (this.sessionsInFlight === read) this.sessionsInFlight = null;
+        });
+        return read.promise;
     }
 
-    async fetchSessions() {
-        const payload = await this.api('/api/sessions');
+    async fetchSessions(current) {
+        const before = this.getSecrets();
+        let payload;
+        try {
+            payload = await this.api('/api/sessions');
+        } catch (error) {
+            if (!current()) return { items: [], offline: true };
+            throw error;
+        }
+        if (!current()) return { items: [], offline: true };
+        // A 401 retry can rotate the JWT while the summary is in flight.
+        const secrets = [...new Set([...before, ...this.getSecrets()])];
         const scratchPaths = new Map();
         const sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
         const items = sessions.map(session => {
@@ -312,6 +379,10 @@ class WorkspaceService {
                 id: session.id,
                 title: rawTitle,
                 flavor: meta.flavor || 'unknown',
+                model: modelLabel(session.model, secrets),
+                modelReasoningEffort: configLabel(session.modelReasoningEffort, OPTION_ID, 32, secrets),
+                effort: configLabel(session.effort, OPTION_ID, 32, secrets),
+                serviceTier: configLabel(session.serviceTier, OPTION_ID, 32, secrets),
                 path: actualPath,
                 basePath,
                 workspaceKind,

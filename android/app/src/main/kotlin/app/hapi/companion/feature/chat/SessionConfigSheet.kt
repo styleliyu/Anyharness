@@ -107,7 +107,9 @@ internal fun SessionConfigSheetContent(
     section: ConfigSheetSection = ConfigSheetSection.ALL,
 ) {
     var modelQuery by rememberSaveable(config.flavor) { mutableStateOf("") }
-    var pendingDangerousMode by remember { mutableStateOf<PermissionMode?>(null) }
+    var pendingDangerousMode by remember(config.flavor, config.canChoosePermissionMode) {
+        mutableStateOf<PermissionMode?>(null)
+    }
     val preferences = LocalContext.current.getSharedPreferences("model-picker", Context.MODE_PRIVATE)
     var favorites by remember(config.flavor) { mutableStateOf(preferences.getStringSet("favorites:${config.flavor}", emptySet()).orEmpty().toSet()) }
     Column(
@@ -133,15 +135,11 @@ internal fun SessionConfigSheetContent(
         if (config.catalogRefreshPending) Notice("正在刷新此任务的模型目录，草稿会保留。")
         if (config.flavor == "pi" && config.changeDisabled) Notice("本轮结束后可更改模型与思考设置。")
 
-        // Web parity: the permission section disappears only when the switch
-        // callback is withheld — copilot sessions under local terminal
-        // control (SessionChat.tsx:2159-2163 hides it via
-        // HappyComposer.tsx:1595). Inactive sessions keep switching: web
-        // passes `allowSendWhenInactive` unconditionally (SessionChat.tsx:
-        // 2140) and the send path auto-resumes, so the offline notice above
-        // stays informational only.
-        val permissionSwitchWithheld = config.flavor == "copilot" && config.controlledByUser
-        if (section != ConfigSheetSection.MODEL && config.permissionModes.isNotEmpty() && !permissionSwitchWithheld) {
+        val showControls = section != ConfigSheetSection.MODEL && !usesRequestScopedPermissions(config.flavor)
+        if (section != ConfigSheetSection.MODEL && usesRequestScopedPermissions(config.flavor)) {
+            Notice("助手请求授权时，逐次确认。授权仅对当前请求生效。")
+        }
+        if (section != ConfigSheetSection.MODEL && config.canChoosePermissionMode) {
             SectionTitle(stringResource(R.string.chat_config_permission_mode))
             val effectivePermission = PermissionModeChipRule.currentMode(config.permissionMode, config.flavor)
             config.permissionModes.forEach { mode ->
@@ -271,7 +269,7 @@ internal fun SessionConfigSheetContent(
             }
         }
 
-        if (section != ConfigSheetSection.MODEL && config.executionModes.isNotEmpty() && onSetExecutionMode != null) {
+        if (showControls && config.executionModes.isNotEmpty() && onSetExecutionMode != null) {
             SectionTitle("执行模式")
             config.executionModes.forEach { option ->
                 val modeId = option.value ?: return@forEach
@@ -290,7 +288,7 @@ internal fun SessionConfigSheetContent(
             }
         }
 
-        if (section != ConfigSheetSection.MODEL && config.sandboxSupported && onSetSandbox != null) {
+        if (showControls && config.sandboxSupported && onSetSandbox != null) {
             SectionTitle("安全沙箱")
             Row(
                 modifier = Modifier
@@ -452,8 +450,8 @@ private fun SessionConfigSheetPreview() {
                     flavor = "dsh",
                     active = true,
                     controlledByUser = false,
-                    permissionMode = "auto",
-                    permissionModes = PermissionModes.forFlavor("dsh"),
+                    permissionMode = null,
+                    permissionModes = emptyList(),
                     model = "deepseek-reasoner",
                     modelOptions = listOf(CatalogOption("deepseek-reasoner", "DeepSeek Reasoner")),
                     modelOptionsLoading = false,

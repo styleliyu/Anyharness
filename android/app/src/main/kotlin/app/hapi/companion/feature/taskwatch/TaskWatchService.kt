@@ -82,14 +82,13 @@ class TaskWatchService : Service() {
     private fun ensureNotificationChannel() {
         runCatching {
             val nm = getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(CHANNEL) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "任务实时保活与灵动岛", NotificationManager.IMPORTANCE_LOW).apply {
-                        setSound(null, null)
-                        enableVibration(false)
-                    },
-                )
-            }
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, getString(R.string.watch_channel), NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "显示后台连接和正在关注的任务。"
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+            )
         }
     }
 
@@ -101,7 +100,7 @@ class TaskWatchService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_hapi)
             .setContentTitle("AnyHarness")
-            .setContentText("正在保持实时连接…")
+            .setContentText("正在连接电脑…")
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -141,32 +140,52 @@ class TaskWatchService : Service() {
         }
     }
 
+    private fun stopAfterFailure(message: Int? = null, startId: Int? = null) {
+        val watching = overlayTargetFlow.value != null
+        if (watching) HarnessPrefs(this).clearTarget()
+        monitorJob?.cancel()
+        keepAliveRequested = false
+        overlayTargetFlow.value = null
+        TaskWatchRuntime.mutableTarget.value = null
+        if (message != null || watching) {
+            Toast.makeText(this, message ?: R.string.notif_tracking_stopped, Toast.LENGTH_LONG).show()
+        }
+        stopSafely(startId)
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
         app.hapi.companion.feature.settings.AppDiagnosticsLog.record(
             "WARN",
             "TaskWatchService",
             "FGS timeout (type=$fgsType, startId=$startId); gracefully releasing keep-alive.",
         )
-        keepAliveRequested = false
-        overlayTargetFlow.value = null
-        TaskWatchRuntime.mutableTarget.value = null
-        stopSafely(startId)
+        stopAfterFailure(startId = startId)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val startedAsForeground = intent?.getBooleanExtra(EXTRA_FOREGROUND_START, false) == true
+        if (intent == null) {
+            if (!isForegroundStarted) stopSafely(startId)
+            return START_NOT_STICKY
+        }
+        val startedAsForeground = intent.getBooleanExtra(EXTRA_FOREGROUND_START, false)
         // Only promote immediately when started via startForegroundService(); never promote ACTION_STOP or release intents.
         if (startedAsForeground && !isForegroundStarted) {
             if (!promoteToForegroundImmediate()) {
-                stopSafely(startId)
+                stopAfterFailure(R.string.notif_tracking_failed.takeIf { intent.hasExtra(EXTRA_SESSION) }, startId)
                 return START_NOT_STICKY
             }
         }
 
-        when (intent?.action) {
+        when (intent.action) {
             ACTION_SHOW -> {
-                ensureForeground(overlayTargetFlow.value, current)
-                capsule?.show()
+                val target = overlayTargetFlow.value
+                if (target == null) {
+                    if (!keepAliveRequested) stopSafely(startId)
+                } else if (target.sessionId == intent.getStringExtra(EXTRA_SESSION) &&
+                    target.hubUrl == intent.getStringExtra(EXTRA_HUB) && target.taskId == intent.getStringExtra(EXTRA_TASK)
+                ) {
+                    if (capsule == null || !Settings.canDrawOverlays(this)) open(target) else capsule?.show()
+                }
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
@@ -186,7 +205,7 @@ class TaskWatchService : Service() {
                 if (!keepAliveRequested) {
                     stopSafely(startId)
                 } else if (isForegroundStarted) {
-                    ensureForeground(null, current)
+                    ensureForeground(null, TaskWatchState())
                 }
                 return START_NOT_STICKY
             }
@@ -209,34 +228,43 @@ class TaskWatchService : Service() {
         }
 
         // Explicit Dynamic Island / session watch gesture
-        if (!HarnessPrefs(this).islandEnabled()) {
-            HarnessPrefs(this).clearTarget()
-            overlayTargetFlow.value = null
-            TaskWatchRuntime.mutableTarget.value = null
+        val hub = intent.getStringExtra(EXTRA_HUB)
+        val session = intent.getStringExtra(EXTRA_SESSION)
+        if (hub.isNullOrBlank() || session.isNullOrBlank()) {
             if (!keepAliveRequested) stopSafely(startId)
             return START_NOT_STICKY
         }
-        val hub = intent?.getStringExtra(EXTRA_HUB)
-        val session = intent?.getStringExtra(EXTRA_SESSION)
-        if (hub == null || session == null || !NotificationManagerCompat.from(this).areNotificationsEnabled()) {
-            if (!keepAliveRequested) stopSafely(startId)
+        startProblem(this)?.let { problem ->
+            stopAfterFailure(problem, startId)
             return START_NOT_STICKY
         }
 
+        val wantsOverlay = intent.getBooleanExtra(EXTRA_OVERLAY, false)
         val target = WatchTarget(
             hubUrl = hub,
             sessionId = session,
-            overlay = intent.getBooleanExtra(EXTRA_OVERLAY, false),
+            overlay = wantsOverlay && Settings.canDrawOverlays(this),
             taskId = intent.getStringExtra(EXTRA_TASK),
             expandImmediately = intent.getBooleanExtra(EXTRA_EXPAND, false),
             autoFollow = intent.getBooleanExtra(EXTRA_AUTO_FOLLOW, true),
         )
+        val changed = overlayTargetFlow.value != target
+        if (!changed && current.stage == WatchStage.Unavailable) {
+            monitorJob?.cancel()
+            monitorJob = null
+            current = TaskWatchState()
+        } else if (changed) {
+            current = TaskWatchState()
+        }
+        if (!ensureForeground(target, current)) return START_NOT_STICKY
         HarnessPrefs(this).saveTarget(target)
         TaskWatchRuntime.mutableTarget.value = target
         overlayTargetFlow.value = target
-        current = TaskWatchState()
-        ensureForeground(target, current)
         ensureMonitorLoop()
+        if (changed && overlayTargetFlow.value == target && current.stage != WatchStage.Unavailable) {
+            val message = if (wantsOverlay && !target.overlay) R.string.watch_overlay_unavailable else R.string.notif_tracking_started
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
         return START_NOT_STICKY
     }
 
@@ -249,7 +277,8 @@ class TaskWatchService : Service() {
                 "TaskWatchService",
                 "Notification build failed: ${error.message ?: error.javaClass.simpleName}",
             )
-            minimalBootstrapNotification()
+            stopAfterFailure(R.string.notif_tracking_failed.takeIf { target != null })
+            return false
         }
         if (!isForegroundStarted) {
             return try {
@@ -266,34 +295,45 @@ class TaskWatchService : Service() {
                     "TaskWatchService",
                     "startForeground rejected: ${error.javaClass.simpleName}: ${error.message}",
                 )
-                stopSafely()
+                stopAfterFailure(R.string.notif_tracking_failed.takeIf { target != null })
                 false
             }
         }
-        runCatching { getSystemService(NotificationManager::class.java).notify(ID, notif) }
-        return true
+        return try {
+            getSystemService(NotificationManager::class.java).notify(ID, notif)
+            true
+        } catch (_: RuntimeException) {
+            stopAfterFailure(R.string.notif_tracking_failed.takeIf { target != null })
+            false
+        }
     }
 
     private fun ensureMonitorLoop() {
         if (monitorJob?.isActive == true) return
         monitorJob = scope.launch {
             runCatching { graph.awaitReady() }.onFailure {
-                stopSafely()
+                if (it !is CancellationException) stopAfterFailure()
                 return@launch
             }
             combine(graph.activeHubGraph, overlayTargetFlow) { hub, target -> hub to target }
                 .collectLatest { (hub, target) ->
                     activeHubForKeepAlive?.takeIf { it !== hub }?.setBackgroundKeepAlive(false)
                     activeHubForKeepAlive = hub
-                    if (hub == null) {
+                    if (hub == null || (target != null && target.hubUrl != hub.hubUrl)) {
                         capsule?.close()
                         capsule = null
-                        stopSafely()
+                        if (hub != null && keepAliveRequested) {
+                            HarnessPrefs(this@TaskWatchService).clearTarget()
+                            TaskWatchRuntime.mutableTarget.value = null
+                            overlayTargetFlow.value = null
+                        } else {
+                            stopAfterFailure()
+                        }
                         return@collectLatest
                     }
                     hub.setBackgroundKeepAlive(true)
                     try {
-                        if (target != null && target.hubUrl == hub.hubUrl) {
+                        if (target != null) {
                             monitorFocusedSession(hub, target) { state -> renderFocused(target, state) }
                         } else {
                             capsule?.close()
@@ -303,9 +343,12 @@ class TaskWatchService : Service() {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        if (target != null) {
-                            renderFocused(target, current.copy(stage = WatchStage.Unavailable, startedAt = null))
-                        }
+                        if (target == null) stopAfterFailure()
+                        else renderFocused(target, TaskWatchState(
+                            title = current.title,
+                            stage = WatchStage.Unavailable,
+                            syncedAt = current.syncedAt,
+                        ))
                     }
                 }
         }
@@ -324,17 +367,18 @@ class TaskWatchService : Service() {
             Triple(sessions, conn, decision)
         }.collect { (sessions, conn, decision) ->
             if (!notificationsEnabled(this)) {
-                stopSafely()
+                stopAfterFailure()
                 return@collect
             }
             val active = sessions.filter { it.active && it.metadata?.lifecycleState != "archived" }
             val runningCount = active.count { it.thinking }
             val pendingCount = active.sumOf { it.pendingRequestsCount }
             val title = when {
-                pendingCount > 0 -> "AnyHarness · $pendingCount 项待审批"
+                conn.phase != ConnectionState.Phase.Connected -> "AnyHarness · 正在连接电脑"
+                pendingCount > 0 -> "AnyHarness · $pendingCount 项待处理"
                 runningCount > 0 -> "AnyHarness · $runningCount 个任务运行中"
-                decision.phase == KeepAlivePhase.IDLE_GRACE -> "AnyHarness · 后台待机（闲置后自动省电）"
-                else -> "AnyHarness · 全局实时保活中"
+                decision.phase == KeepAlivePhase.IDLE_GRACE -> "AnyHarness · 暂时待机"
+                else -> "AnyHarness · 已连接电脑"
             }
             val stage = when {
                 conn.phase != ConnectionState.Phase.Connected -> WatchStage.Disconnected
@@ -349,7 +393,7 @@ class TaskWatchService : Service() {
                 syncedAt = System.currentTimeMillis().takeIf { conn.phase == ConnectionState.Phase.Connected },
             )
             current = state
-            getSystemService(NotificationManager::class.java).notify(ID, keepAliveNotification(state))
+            ensureForeground(null, state)
         }
     }
 
@@ -383,14 +427,18 @@ class TaskWatchService : Service() {
                 },
                 onSelect = { next, expand ->
                     // Explicit user pick pins the capsule to the selected session (autoFollow = false).
-                    start(
-                        this@TaskWatchService,
-                        target.hubUrl,
-                        next,
-                        true,
-                        expandImmediately = expand,
-                        autoFollow = false,
-                    )
+                    try {
+                        start(
+                            this@TaskWatchService,
+                            target.hubUrl,
+                            next,
+                            true,
+                            expandImmediately = expand,
+                            autoFollow = false,
+                        )
+                    } catch (_: IllegalStateException) {
+                        Toast.makeText(strings, startProblem(strings) ?: R.string.notif_tracking_failed, Toast.LENGTH_LONG).show()
+                    }
                 },
                 onError = { Toast.makeText(strings, R.string.watch_overlay_unavailable, Toast.LENGTH_LONG).show() },
             )
@@ -471,6 +519,7 @@ class TaskWatchService : Service() {
                 fresh,
                 synced,
                 ended,
+                graph.notificationSettings,
             ) { values ->
                 val session = values[0] as Session?
                 @Suppress("UNCHECKED_CAST")
@@ -497,11 +546,7 @@ class TaskWatchService : Service() {
                                 .filter { it.thinking }
                                 .maxByOrNull { it.updatedAt }
                         if (nextTargetSession != null) {
-                            val nextTarget = target.copy(
-                                sessionId = nextTargetSession.id,
-                                expandImmediately = false,
-                                autoFollow = true,
-                            )
+                            val nextTarget = target.followSession(nextTargetSession.id)
                             HarnessPrefs(this@TaskWatchService).saveTarget(nextTarget)
                             TaskWatchRuntime.mutableTarget.value = nextTarget
                             overlayTargetFlow.value = nextTarget
@@ -520,12 +565,13 @@ class TaskWatchService : Service() {
     }
 
     private fun renderFocused(target: WatchTarget, state: TaskWatchState) {
+        if (overlayTargetFlow.value != target) return
         current = state
-        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
-            stopSafely()
+        startProblem(this)?.let { problem ->
+            stopAfterFailure(problem)
             return
         }
-        getSystemService(NotificationManager::class.java).notify(ID, notification(target, state))
+        if (!ensureForeground(target, state)) return
         capsule?.render(state, statusText(state), syncText(state))
     }
 
@@ -538,10 +584,11 @@ class TaskWatchService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val subtitle = when (state.stage) {
-            WatchStage.Disconnected -> "网络切换或重连中，恢复后自动续传事件"
-            WatchStage.Approval -> "有待审批操作，点开直接处理"
-            WatchStage.Running -> "正在实时监听所有会话审批与完成事件"
-            else -> "已连入全局事件流，锁屏也可及时收到提醒"
+            WatchStage.Disconnected -> "连接恢复后再更新任务状态。"
+            WatchStage.Syncing -> "正在同步任务状态…"
+            WatchStage.Approval -> "打开工作台核对待处理的请求。"
+            WatchStage.Running -> "打开工作台查看进度。"
+            else -> "正在接收任务提醒。"
         }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_hapi)
@@ -549,6 +596,7 @@ class TaskWatchService : Service() {
             .setContentText(subtitle)
             .setContentIntent(openHome)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(PushNotifications.publicNotification(this, CHANNEL))
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setOngoing(true)
@@ -566,24 +614,21 @@ class TaskWatchService : Service() {
     }
 
     private fun notification(target: WatchTarget, state: TaskWatchState): Notification {
-        val public = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_hapi)
-            .setContentTitle(strings.getString(R.string.watch_public_title))
-            .setContentText(strings.getString(R.string.watch_public_body)).build()
         val builder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_hapi)
             .setContentTitle(state.title)
             .setContentText(statusText(state))
             .setStyle(NotificationCompat.BigTextStyle().bigText("${statusText(state)}\n${syncText(state)}"))
             .setContentIntent(
-                if (target.overlay) {
+                if (target.overlay && capsule != null && Settings.canDrawOverlays(this)) {
                     PendingIntent.getService(
                         this,
                         3,
                         Intent(this, TaskWatchService::class.java).setAction(ACTION_SHOW)
+                            .setData(watchUri(target))
                             .putExtra(EXTRA_HUB, target.hubUrl)
                             .putExtra(EXTRA_SESSION, state.mainSessionId ?: target.sessionId)
-                            .putExtra(EXTRA_TASK, TaskWatchRuntime.target.value?.taskId ?: target.taskId)
+                            .putExtra(EXTRA_TASK, target.taskId)
                             .putExtra(EXTRA_OVERLAY, true),
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     )
@@ -592,11 +637,11 @@ class TaskWatchService : Service() {
                 },
             )
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(public)
+            .setPublicVersion(PushNotifications.publicNotification(this, CHANNEL))
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setOngoing(true)
-        if (state.stage !in listOf(WatchStage.Syncing, WatchStage.Disconnected, WatchStage.Unavailable) || state.queueControl?.operationId != null) {
+        if (state.canShowNotificationActions(graph.notificationSettings.value.quickApprovalActionsEnabled)) {
             val type = when {
                 state.question -> app.hapi.data.push.PushType.INPUT_REQUEST
                 state.requestId != null -> app.hapi.data.push.PushType.PERMISSION_REQUEST
@@ -631,7 +676,9 @@ class TaskWatchService : Service() {
         return builder.build()
     }
 
-    private fun statusText(state: TaskWatchState): String = state.aggregate?.let { taskStatusLabel(it) } ?: strings.getString(
+    private fun statusText(state: TaskWatchState): String = state.aggregate
+        ?.takeUnless { state.stage in listOf(WatchStage.Disconnected, WatchStage.Syncing, WatchStage.Unavailable, WatchStage.Input) }
+        ?.let { taskStatusLabel(it) } ?: strings.getString(
         when (state.stage) {
             WatchStage.Syncing -> R.string.watch_syncing
             WatchStage.Disconnected -> R.string.watch_disconnected
@@ -649,13 +696,18 @@ class TaskWatchService : Service() {
         strings.getString(R.string.watch_last_sync, DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)))
     } ?: strings.getString(R.string.watch_no_sync)
 
+    private fun watchUri(target: WatchTarget): android.net.Uri = android.net.Uri.Builder()
+        .scheme("hapi-internal").authority("watch")
+        .appendPath(target.hubUrl).appendPath(target.sessionId).appendPath(target.taskId.orEmpty()).build()
+
     private fun openIntent(target: WatchTarget): PendingIntent = PendingIntent.getActivity(
         this,
         2,
         Intent(this, MainActivity::class.java)
             .setAction(PushNotifications.ACTION_OPEN_SESSION)
-            .putExtra(PushNotifications.EXTRA_SESSION_ID, current.mainSessionId ?: target.sessionId)
-            .putExtra(EXTRA_TASK, TaskWatchRuntime.target.value?.taskId ?: target.taskId)
+            .setData(watchUri(target))
+            .putExtra(PushNotifications.EXTRA_SESSION_ID, target.sessionId)
+            .putExtra(EXTRA_TASK, target.taskId)
             .putExtra(EXTRA_HUB, target.hubUrl)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -705,6 +757,17 @@ class TaskWatchService : Service() {
             NotificationManagerCompat.from(context).areNotificationsEnabled()
         }.getOrDefault(false)
 
+        internal fun startProblem(context: Context): Int? = runCatching {
+            when {
+                !HarnessPrefs(context).islandEnabled() -> R.string.notif_tracking_disabled
+                !notificationsEnabled(context) -> R.string.watch_notification_required
+                context.getSystemService(NotificationManager::class.java)
+                    .getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE ->
+                    R.string.notif_tracking_channel_blocked
+                else -> null
+            }
+        }.getOrDefault(R.string.notif_tracking_failed)
+
         fun ensureKeepAlive(context: Context): Boolean {
             if (!notificationsEnabled(context)) return false
             return runCatching {
@@ -746,10 +809,8 @@ class TaskWatchService : Service() {
             expandImmediately: Boolean = false,
             autoFollow: Boolean = true,
         ) {
-            if (!HarnessPrefs(context).islandEnabled() || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-                return
-            }
-            runCatching {
+            check(hubUrl.isNotBlank() && sessionId.isNotBlank() && startProblem(context) == null)
+            val requested = runCatching {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, TaskWatchService::class.java)
@@ -761,7 +822,8 @@ class TaskWatchService : Service() {
                         .putExtra(EXTRA_AUTO_FOLLOW, autoFollow)
                         .putExtra(EXTRA_FOREGROUND_START, true),
                 )
-            }
+            }.isSuccess
+            check(requested)
         }
 
         fun stop(context: Context) {

@@ -2,6 +2,7 @@ import React from 'react'
 import { RPC_METHODS } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 import { convertAgentMessage } from '@/agent/messageConverter'
+import type { AcpStderrErrorType } from '@/agent/backends/acp/AcpStdioTransport'
 import type { AgentMessage, PromptContent } from '@/agent/types'
 import {
     RemoteLauncherBase,
@@ -19,10 +20,31 @@ import { DshQueueControl } from './queueControl'
 import { DshRuntimeConfiguration, type DshConfigurationResult } from './runtimeConfiguration'
 import type { DshMode } from './types'
 
+type FailureKind = AcpStderrErrorType | 'failed' | 'start' | 'resume' | 'unsupported' | 'configuration'
+
+class MissingResumeCapabilityError extends Error {}
+
+function failureMessage(kind: FailureKind): string {
+    switch (kind) {
+        case 'rate_limit': return '请求过于频繁，请稍后再试。'
+        case 'model_not_found': return '模型当前不可用，请选择其他模型后重试。'
+        case 'authentication': return '身份验证失败，请在电脑上重新登录。'
+        case 'quota_exceeded': return '使用额度已用尽，请检查额度或稍后再试。'
+        case 'start': return 'DeepSeek Harness 启动失败，请在电脑上检查安装和登录状态。'
+        case 'resume': return '会话恢复失败，请在电脑上核对原会话状态。'
+        case 'unsupported': return '当前版本不支持恢复会话，请在电脑上更新 DeepSeek Harness。'
+        case 'configuration': return '模型或思考强度设置未能确认，请在电脑上核对当前设置。'
+        case 'failed': return '操作未能完成，请在电脑上检查会话状态。'
+        // The transport also reports retry backoff as unknown.
+        default: return '执行遇到异常，请在电脑上检查进度。'
+    }
+}
+
 export class DshRemoteLauncher extends RemoteLauncherBase {
     private backend: ReturnType<typeof createDshBackend> | null = null
     private transportState: 'idle' | 'ready' | 'exited' | 'reconnecting' = 'idle'
-    private activePromptInFlight = false
+    private promptNotices: Set<FailureKind> | null = null
+    private startupNotice?: AcpStderrErrorType
     private activeAcpSessionId: string | null = null
     private lastAppliedMode: DshMode = {}
     private idleSleepMonitor: IdleSleepMonitor | null = null
@@ -68,27 +90,45 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         })
     }
 
+    private reportFailure(kind: FailureKind, channel: 'session' | 'agent' = 'session'): void {
+        // One backend failure can appear on stderr, as an update, on transport
+        // close and again as a rejected prompt. Keep the most useful cause.
+        const notices = this.promptNotices
+        if (notices?.has(kind)) return
+        if (kind === 'failed' && notices && [...notices].some(previous => previous !== 'unknown')) return
+        notices?.add(kind)
+        const message = failureMessage(kind)
+        if (channel === 'agent') this.session.sendAgentMessage({ type: 'error', message })
+        else this.session.sendSessionEvent({ type: 'error', message })
+        this.messageBuffer.addMessage(message, 'status')
+    }
+
     private attachBackendListeners(backend: ReturnType<typeof createDshBackend>): void {
         if (typeof backend.setSessionInfoUpdateListener === 'function') {
             registerAcpSessionTitleSync(backend, this.session.client)
         }
+        let lastUnknownAt: number | undefined
         backend.onStderrError((error) => {
-            logger.debug('[dsh-acp] stderr error', error)
-            this.session.sendSessionEvent({ type: 'message', message: error.message })
-            this.messageBuffer.addMessage(error.message, 'status')
+            if (this.backend !== backend || this.shouldExit) return
+            if (process.env.DEBUG) logger.debug('[dsh-acp] stderr error', error)
+            if (error.type === 'unknown') {
+                const now = Date.now()
+                if (lastUnknownAt !== undefined && now >= lastUnknownAt && now - lastUnknownAt < 10_000) return
+                lastUnknownAt = now
+            } else if (this.activeAcpSessionId === null) {
+                // During startup the process may close before its final stderr arrives.
+                if (this.startupNotice === error.type) return
+                this.startupNotice = error.type
+            }
+            this.reportFailure(error.type)
         })
         if (typeof backend.onTransportClose === 'function') {
             backend.onTransportClose((error) => {
                 if (this.backend !== backend || this.shouldExit) return
                 this.transportState = 'exited'
-                const detail = error?.message || 'DSH ACP 子进程意外退出'
-                logger.warn('[dsh-acp] child transport closed', { detail, activePromptInFlight: this.activePromptInFlight })
-                if (this.activePromptInFlight) {
-                    this.session.sendSessionEvent({
-                        type: 'error',
-                        message: `DeepSeek Harness 子进程在回合中意外退出：${detail}`
-                    })
-                }
+                logger.warn('[dsh-acp] child transport closed', { activePromptInFlight: this.promptNotices !== null })
+                if (process.env.DEBUG) logger.debug('[dsh-acp] transport diagnosis', error?.message)
+                if (this.promptNotices) this.reportFailure('failed')
             })
         }
     }
@@ -120,7 +160,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             })
             return typeof loaded === 'string' && loaded ? loaded : resumeSessionId
         }
-        throw new Error('DSH ACP server does not advertise session/resume or session/load')
+        throw new MissingResumeCapabilityError('DSH ACP server does not advertise session/resume or session/load')
     }
 
     private async ensureBackendConnected(): Promise<{ backend: ReturnType<typeof createDshBackend>; acpSessionId: string }> {
@@ -153,7 +193,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             if (this.lastAppliedMode.model !== undefined || this.lastAppliedMode.effort !== undefined) {
                 const reapplied = await this.applyConfiguration(this.lastAppliedMode)
                 if (reapplied.error) {
-                    logger.warn('[dsh-acp] reconnect config reapply warning', { error: reapplied.error })
+                    logger.warn('[dsh-acp] reconnect config reapply warning', { status: reapplied.status })
+                    if (process.env.DEBUG) logger.debug('[dsh-acp] reconnect config diagnosis', reapplied.error)
                 }
             }
             await this.permissionHandler?.cancelAll('DSH reconnecting')
@@ -168,11 +209,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             return { backend: nextBackend, acpSessionId: resumedId }
         } catch (error) {
             this.transportState = 'exited'
-            const detail = error instanceof Error ? error.message : String(error)
-            this.session.sendSessionEvent({
-                type: 'error',
-                message: `DeepSeek Harness 自动重连续接失败：${detail}`
-            })
+            if (process.env.DEBUG) logger.debug('[dsh-acp] reconnect failed', error instanceof Error ? error.message : error)
+            this.reportFailure('failed')
             throw error
         }
     }
@@ -180,6 +218,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     protected async runMainLoop(): Promise<void> {
         const rpc = this.session.client.rpcHandlerManager
         const factory = this.opts.backendFactory ?? createDshBackend
+        this.startupNotice = undefined
         const backend = factory(process.env, this.session.sessionId)
         this.backend = backend
         this.attachBackendListeners(backend)
@@ -192,6 +231,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         // and model discovery has settled.
         let markReady!: (acpSessionId: string) => void
         let markFailed!: (error: unknown) => void
+        let failure: FailureKind = 'start'
+        const unavailable = () => ({ success: false, error: failureMessage(failure) })
         const ready = new Promise<string>((resolve, reject) => {
             markReady = resolve
             markFailed = reject
@@ -203,9 +244,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             let acpSessionId: string
             try {
                 acpSessionId = await ready
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                return { success: false, error: `DSH session is not available: ${message}` }
+            } catch {
+                return unavailable()
             }
             const activeBackend = this.backend ?? backend
             const metadata = activeBackend.getSessionModelsMetadata(this.activeAcpSessionId ?? acpSessionId)
@@ -224,9 +264,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             let acpSessionId: string
             try {
                 acpSessionId = await ready
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                return { success: false, error: `DSH session is not available: ${message}` }
+            } catch {
+                return unavailable()
             }
             const activeBackend = this.backend ?? backend
             const activeId = this.activeAcpSessionId ?? acpSessionId
@@ -235,8 +274,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 availableModels: metadata?.availableModels,
                 currentModelId: this.currentBackendModel ?? metadata?.currentModelId ?? null,
                 currentEffort: this.configuration?.actual.effort ?? null,
-                effortOptions: this.configuration?.effortOptions,
-                configOptions: activeBackend.getSessionConfigOptions(activeId)
+                effortOptions: this.configuration?.effortOptions
             })
         })
 
@@ -250,12 +288,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     acpSessionId = await this.restoreOrResumeAcpSession(backend, resumeSessionId)
                 } catch (error) {
                     this.queueControl.markContextReset()
-                    logger.warn('[dsh-acp] resume failed; original session preserved', error)
-                    const detail = error instanceof Error ? error.message : String(error)
-                    this.session.sendSessionEvent({
-                        type: 'error',
-                        message: `DeepSeek Harness 恢复会话失败：${detail}`
-                    })
+                    failure = error instanceof MissingResumeCapabilityError ? 'unsupported' : 'resume'
+                    logger.warn('[dsh-acp] resume failed', { reason: failure })
                     throw error
                 }
             } else {
@@ -270,13 +304,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             this.transportState = 'ready'
             this.session.onSessionFound(acpSessionId)
         } catch (error) {
-            const detail = error instanceof Error ? error.message : String(error)
-            if (!this.session.sessionId) {
-                this.session.sendSessionEvent({
-                    type: 'error',
-                    message: `DeepSeek Harness 启动失败：${detail}`
-                })
-            }
+            if (process.env.DEBUG) logger.debug('[dsh-acp] startup diagnosis', error instanceof Error ? error.message : error)
+            if (this.startupNotice) failure = this.startupNotice
+            else if (failure !== 'start' || !this.session.sessionId) this.reportFailure(failure)
             markFailed(error)
             throw error
         }
@@ -288,6 +318,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             await this.opts.onConfigDiscovered?.(initial.applied.model ?? null, initial.applied.effort ?? null)
             markReady(acpSessionId)
         } catch (error) {
+            failure = 'configuration'
             markFailed(error)
             throw error
         }
@@ -307,7 +338,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 
         this.idleSleepMonitor = startIdleSleepMonitor({
             logTag: 'dsh-acp',
-            isBusy: () => this.activePromptInFlight || this.session.thinking || this.session.queue.size() > 0,
+            isBusy: () => this.promptNotices !== null || this.session.thinking || this.session.queue.size() > 0,
             onIdleSleep: () => {
                 this.shouldExit = true
                 this.abortController.abort()
@@ -337,24 +368,26 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 this.session.onThinkingChange(true)
                 this.messageBuffer.addMessage(batch.message, 'user')
                 const prompt: PromptContent[] = [{ type: 'text', text: batch.message }]
-                this.activePromptInFlight = true
+                const notices = new Set<FailureKind>()
+                this.promptNotices = notices
                 try {
                     const live = await this.ensureBackendConnected()
-                    await live.backend.prompt(live.acpSessionId, prompt, (message) => this.handleAgentMessage(message))
+                    await live.backend.prompt(live.acpSessionId, prompt, (message) => {
+                        if (message.type === 'error' && this.promptNotices !== notices) return
+                        this.handleAgentMessage(message)
+                    })
                 } catch (error) {
-                    const stderr = (error as { stderr?: string } | null)?.stderr
-                    const baseMessage = error instanceof Error ? error.message : String(error)
-                    const message = stderr && !baseMessage.includes(stderr)
-                        ? `${baseMessage}\nstderr: ${stderr}`
-                        : baseMessage
-                    logger.warn('[dsh-acp] prompt failed', { message })
+                    logger.warn('[dsh-acp] prompt failed')
+                    if (process.env.DEBUG) logger.debug('[dsh-acp] prompt diagnosis', {
+                        message: error instanceof Error ? error.message : String(error),
+                        stderr: (error as { stderr?: string } | null)?.stderr
+                    })
                     if (this.isBackendTransportClosed(this.backend)) {
                         this.transportState = 'exited'
                     }
-                    this.session.sendSessionEvent({ type: 'error', message: `DSH prompt failed: ${message}` })
-                    this.messageBuffer.addMessage(`DSH prompt failed: ${message}`, 'status')
+                    this.reportFailure('failed')
                 } finally {
-                    this.activePromptInFlight = false
+                    this.promptNotices = null
                     this.idleSleepMonitor?.touch()
                     this.session.onThinkingChange(false)
                     await this.permissionHandler?.cancelAll('Prompt finished')
@@ -382,6 +415,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleAgentMessage(message: AgentMessage): void {
+        if (message.type === 'error') {
+            if (process.env.DEBUG) logger.debug('[dsh-acp] agent diagnosis', message.message)
+            this.reportFailure('failed', 'agent')
+            return
+        }
         const activeModel = this.currentBackendModel ?? this.session.getModel() ?? null
         const converted = convertAgentMessage(message, activeModel)
         if (converted) {
@@ -404,9 +442,6 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 break
             case 'generated_image':
                 this.messageBuffer.addMessage(`Generated image: ${message.fileName}`, 'assistant')
-                break
-            case 'error':
-                this.messageBuffer.addMessage(message.message, 'status')
                 break
             case 'turn_complete':
                 this.messageBuffer.addMessage('Turn complete', 'status')
@@ -461,7 +496,11 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 dshSelectedModel: result.applied.model ?? undefined,
                 dshSelectedEffort: result.applied.effort ?? null,
                 dshEffortOptions: effortOptions,
-                runtimeConfiguration: { status: result.status, observedAt: Date.now(), error: result.error },
+                runtimeConfiguration: {
+                    status: result.status,
+                    observedAt: Date.now(),
+                    error: result.status === 'partial' ? failureMessage('configuration') : undefined
+                },
             }))
             return result
         } catch (error) {
@@ -473,7 +512,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             }
             const status = this.configurationStatus
             this.session.client.updateMetadata(metadata => ({ ...metadata,
-                runtimeConfiguration: { status, observedAt: Date.now(), error: error instanceof Error ? error.message : String(error) },
+                runtimeConfiguration: { status, observedAt: Date.now(), error: failureMessage('configuration') },
             }))
             throw error
         }

@@ -4,6 +4,8 @@ import app.hapi.data.store.LastSeenState
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionNavigatorTest {
@@ -28,5 +30,27 @@ class SessionNavigatorTest {
         val all = rows + row("other", 21, "b") + row("child", 20, path = "D:/Repo/nested")
         assertEquals(listOf(ask, run, idle), navigatorRows(all, seen, NavigatorMode.WINDOWS, directory = ask))
         assertEquals(emptyList<SessionSummary>(), navigatorRows(all, seen, NavigatorMode.WINDOWS, directory = ask.copy(metadata = null)))
+    }
+
+    @Test fun unknownTitlesStayPrivateOutsideConfirmationsAndStillMatchTheOldSearch() {
+        val unnamed = idle.copy(id = "d926ff63-private", metadata = null)
+        assertEquals("未命名窗口", sessionShortTitle(unnamed))
+        assertTrue(confirmationTitle(unnamed).contains("d926ff63"))
+        assertFalse(confirmationTitle(unnamed).contains("private"))
+        assertEquals(listOf(unnamed), navigatorRows(listOf(unnamed), seen, NavigatorMode.WINDOWS, "D926ff63"))
+        assertEquals("Repo", sessionShortTitle(unnamed.copy(metadata = idle.metadata?.copy(name = null))))
+        assertEquals("Notes", sessionShortTitle(idle))
+        assertFalse(matchesSessionTitle(unnamed.copy(metadata = idle.metadata), "d926ff63"))
+    }
+
+    @Test fun agentNamesAndExistingShortcutsBothFindTheSameWindows() {
+        val agy = ask.copy(metadata = ask.metadata?.copy(flavor = "agy"))
+        val deepSeek = idle.copy(metadata = idle.metadata?.copy(flavor = "dsh"))
+        fun matches(term: String) = navigatorRows(listOf(agy, deepSeek), seen, NavigatorMode.ACTIVITY, term)
+        assertEquals("Antigravity", agentFilterLabel("agy", "AGY"))
+        assertEquals("DeepSeek", agentFilterLabel("dsh", "DSH"))
+        assertEquals("My Team", agentFilterLabel("custom", "My Team"))
+        for (term in listOf("AGY", "antigravity")) assertEquals(listOf(agy), matches(term))
+        for (term in listOf("dsh", "DeepSeek")) assertEquals(listOf(deepSeek), matches(term))
     }
 }

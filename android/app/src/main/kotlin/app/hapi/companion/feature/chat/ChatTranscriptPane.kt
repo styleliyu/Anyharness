@@ -24,7 +24,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.di.HubGraph
+import app.hapi.companion.di.LocalAppGraph
 import app.hapi.companion.feature.diff.SessionDiffPanel
+import app.hapi.companion.feature.files.FileWorkspace
+import app.hapi.companion.feature.files.currentFileWorkspace
 import app.hapi.protocol.git.GitStatusFiles
 import androidx.compose.foundation.lazy.LazyListState
 
@@ -36,6 +39,7 @@ internal fun ChatTranscriptPane(
     transcriptList: LazyListState,
     readingState: TranscriptReadingState,
     diffHub: HubGraph?,
+    workspace: FileWorkspace?,
     gitChanges: GitStatusFiles?,
     gitChangesLoading: Boolean,
     gitChangesError: String?,
@@ -51,9 +55,11 @@ internal fun ChatTranscriptPane(
 
     Box(modifier = modifier) {
         if (diffHub != null) {
+            val graph = LocalAppGraph.current
             SessionDiffPanel(
                 hub = diffHub,
                 sessionId = viewModel.sessionId,
+                workspace = workspace,
                 status = gitChanges,
                 loading = gitChangesLoading,
                 error = gitChangesError,
@@ -63,15 +69,11 @@ internal fun ChatTranscriptPane(
                 blocks = state.blocks,
                 basePath = state.basePath,
                 onFillComposer = { text ->
-                    val current = viewModel.composer.value.text
-                    val merged = if (current.isBlank()) text else "$current\n\n$text"
-                    viewModel.setComposerText(merged)
-                    onCloseChanges()
-                },
-                onSendReview = { text ->
-                    viewModel.setComposerText(text)
-                    viewModel.sendMessage()
-                    onCloseChanges()
+                    val inserted = workspace != null && graph.activeHubGraph.value === diffHub &&
+                        workspace == diffHub.currentFileWorkspace(viewModel.sessionId) &&
+                        viewModel.insertReview(text)
+                    if (inserted) onCloseChanges()
+                    inserted
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -89,8 +91,6 @@ internal fun ChatTranscriptPane(
                     onRetryHistory = viewModel::loadOlder,
                     onJumpToLatest = viewModel::jumpToLatest,
                     listState = transcriptList, readingState = readingState,
-                    messageAggregates = state.messageAggregates,
-                    onShowMessageInfo = {},
                 )
             }
             if (!state.loadFailed) state.warning?.let { warning ->

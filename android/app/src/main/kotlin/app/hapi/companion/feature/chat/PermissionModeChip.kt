@@ -20,8 +20,13 @@ import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModeTone
 import app.hapi.protocol.catalog.PermissionModes
 
+internal val SessionConfigUi.canChoosePermissionMode: Boolean
+    get() = permissionModes.isNotEmpty() && !usesRequestScopedPermissions(flavor) &&
+        !(flavor == "copilot" && controlledByUser)
+
 object PermissionModeChipRule {
     fun currentMode(rawMode: String?, flavor: String?): PermissionMode? = when {
+        usesRequestScopedPermissions(flavor) -> null
         flavor == "agy" && (rawMode.isNullOrBlank() || rawMode == "default") -> PermissionMode.RequestReview
         rawMode.isNullOrBlank() -> PermissionMode.Default
         else -> PermissionMode.fromWireId(rawMode)
@@ -29,6 +34,7 @@ object PermissionModeChipRule {
 
     /** The persistent chip only highlights explicit, supported overrides. */
     fun displayMode(rawMode: String?, flavor: String?): PermissionMode? {
+        if (usesRequestScopedPermissions(flavor)) return null
         val mode = PermissionMode.fromWireId(rawMode) ?: return null
         if (!PermissionModes.isAllowedForFlavor(mode, flavor)) return null
         if (mode == PermissionMode.Default) return null

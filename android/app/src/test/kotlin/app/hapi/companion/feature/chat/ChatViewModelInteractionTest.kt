@@ -32,6 +32,9 @@ import app.hapi.protocol.wire.AgentStateRequest
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AttachmentMetadata
 import app.hapi.protocol.wire.CancelMessageResponse
+import app.hapi.protocol.wire.CapabilityExecutionModeOption
+import app.hapi.protocol.wire.CapabilityModelOption
+import app.hapi.protocol.wire.CapabilityPermissionModeOption
 import app.hapi.protocol.chat.NormalizedMessage
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.wire.CodexModelsResponse
@@ -53,6 +56,8 @@ import app.hapi.protocol.wire.SendMessageResponse
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionMetadata
 import app.hapi.protocol.wire.SessionCapabilities
+import app.hapi.protocol.wire.SessionCapabilitiesCatalog
+import app.hapi.protocol.wire.SessionCapabilitiesResponse
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 import app.hapi.protocol.wire.SlashCommand
@@ -173,6 +178,7 @@ private class InteractionMachineStore : MachineListStore {
 private class RecordingChatApi : ChatSessionApi {
     val sendCalls = MutableStateFlow<List<Pair<String, SendMessageRequest>>>(emptyList())
     val sendFailures = ArrayDeque<Exception?>()
+    var clearGate: CompletableDeferred<Unit>? = null
     var sendOk = true
     var sendResponseSessionId: String? = null
     var lastSendJob: Job? = null
@@ -197,6 +203,7 @@ private class RecordingChatApi : ChatSessionApi {
     var configFailure: Exception? = null
 
     var codexModelsResult: CodexModelsResponse = CodexModelsResponse(success = false, error = "not scripted")
+    var capabilitiesResult = SessionCapabilitiesResponse(success = false)
 
     override suspend fun getMessages(sessionId: String, query: MessagesQuery): MessagesResponse =
         MessagesResponse(
@@ -244,7 +251,10 @@ private class RecordingChatApi : ChatSessionApi {
         configCalls.value = configCalls.value + "abort:$sessionId"
     }
 
-    override suspend fun clearConversation(sessionId: String): ResumeSessionResponse = error("Unexpected clear")
+    override suspend fun clearConversation(sessionId: String): ResumeSessionResponse {
+        clearGate?.await()
+        error("Unexpected clear")
+    }
 
     val planCalls = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     var planGate: CompletableDeferred<Unit>? = null
@@ -291,6 +301,16 @@ private class RecordingChatApi : ChatSessionApi {
     }
 
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse = codexModelsResult
+
+    override suspend fun getSessionCapabilities(sessionId: String, refresh: Boolean) = capabilitiesResult
+
+    override suspend fun setExecutionMode(sessionId: String, executionMode: String) {
+        configCalls.value = configCalls.value + "execution:$executionMode"
+    }
+
+    override suspend fun setSandbox(sessionId: String, enabled: Boolean) {
+        configCalls.value = configCalls.value + "sandbox:$enabled"
+    }
 
     var slashCommandsResult: SlashCommandsResponse = SlashCommandsResponse(success = false, error = "not scripted")
     val slashCommandsCalls = MutableStateFlow(0)
@@ -822,6 +842,50 @@ class ChatViewModelInteractionTest {
         }
     }
 
+    @Test fun `review waits for an editable draft and never dispatches or overwrites a selection`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        val gate = CompletableDeferred<Unit>()
+        harness.drafts.loadGate = gate
+        vm.start()
+        testScheduler.runCurrent()
+        assertFalse(vm.insertReview("before restore"))
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+
+        vm.onComposerChange("before after", 0, 7)
+        vm.addQuote("keep quote")
+        val file = app.hapi.protocol.wire.AttachmentMetadata("ref", "notes.txt", "text/plain", 1, "/repo/notes.txt")
+        vm.attachments.addReference(file)
+        assertFalse(vm.insertReview(" "))
+        assertTrue(vm.insertReview("change L2"))
+        testScheduler.runCurrent()
+        assertEquals("before \nchange L2\nafter", vm.composer.value.text)
+        assertEquals(file, vm.attachments.snapshot().single().metadata)
+        assertEquals("keep quote", vm.quotes.value.single().text)
+        vm.stop()
+        assertFalse(vm.insertReview("stale callback"))
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
+    @Test fun `file viewer returns once to the same draft and ignores late callbacks`() = runTest {
+        val harness = InteractionHarness(this)
+        val vm = harness.viewModel
+        assertFalse(vm.insertFileReference("old.kt:2"))
+        vm.start()
+        testScheduler.runCurrent()
+        vm.setComposerText("review")
+        assertTrue(vm.insertFileReference("src/Main.kt:3\nverify"))
+        assertFalse(vm.insertFileReference("duplicate.kt:4"))
+        assertTrue(vm.consumeFileReference())
+        assertFalse(vm.consumeFileReference())
+        testScheduler.runCurrent()
+        assertEquals("review\nsrc/Main.kt:3\nverify", vm.composer.value.text)
+        vm.stop()
+        assertFalse(vm.insertFileReference("late.kt:4"))
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
     @Test fun `saved prompt keeps selected draft text file and quote and never dispatches`() = runTest {
         val harness = InteractionHarness(this)
         val vm = harness.viewModel
@@ -1133,6 +1197,22 @@ class ChatViewModelInteractionTest {
         assertEquals(IX_SESSION, harness.api.sendCalls.value[1].first)
         // Resume success reflects activity locally.
         assertTrue(harness.sessionStore.currentDetail(IX_SESSION)!!.active)
+    }
+
+    @Test
+    fun `resuming DSH never replays a stored permission mode`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "dsh", active = false, permissionMode = "auto"))
+        harness.api.sendFailures += ApiError(409, code = "session_inactive")
+        harness.api.resumeResult = ResumeSessionResponse(sessionId = IX_SESSION)
+        harness.viewModel.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        harness.viewModel.setComposerText("resume")
+        harness.viewModel.sendMessage()
+        harness.window().state.first { state ->
+            state.messages.any { it.localId == "local-1" && it.status == MessageStatus.Sent }
+        }
+        assertEquals(IX_SESSION to null, harness.api.resumeCalls.value.single())
+        assertEquals(2, harness.api.sendCalls.value.size)
     }
 
     @Test
@@ -1704,6 +1784,28 @@ class ChatViewModelInteractionTest {
         assertEquals(PendingSchedule.Preset("+1h"), harness.viewModel.pendingSchedule.value)
     }
 
+    @Test fun `a failed new window keeps both the command and edits made during the request`() = runTest {
+        val concurrent = detail().copy(metadata = SessionMetadata(
+            path = "/repo/app", host = "devbox", flavor = "claude",
+            capabilities = SessionCapabilities(concurrentClients = true),
+        ))
+        val harness = InteractionHarness(this, concurrent)
+        harness.viewModel.start()
+        val notices = harness.recordNotices()
+        val gate = CompletableDeferred<Unit>()
+        harness.api.clearGate = gate
+        harness.viewModel.setComposerText("/new")
+        harness.viewModel.sendMessage()
+        testScheduler.runCurrent()
+        assertEquals("", harness.viewModel.composer.value.text)
+        harness.viewModel.setComposerText("新增的草稿")
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals("/new\n新增的草稿", harness.viewModel.composer.value.text)
+        assertEquals(listOf<ChatNotice>(ChatNotice.NewWindowUnconfirmed), notices)
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+    }
+
     @Test
     fun `a scheduled clear queues instead of the concurrent shortcut`() = runTest {
         val concurrent = detail().copy(
@@ -2057,6 +2159,27 @@ class ChatViewModelInteractionTest {
         assertEquals(listOf("r-deny" to null), harness.api.denyCalls.value)
     }
 
+    @Test fun `DSH rejects stale persistent grants without consuming the one time decision`() = runTest {
+        val state = AgentState(requests = mapOf("r" to bashRequest("git status")))
+        val harness = InteractionHarness(this, detail(flavor = "dsh", agentState = state))
+        val notices = harness.recordNotices()
+        harness.viewModel.start()
+        testScheduler.runCurrent()
+        for (action in listOf(PermissionAction.AllowForSession, PermissionAction.AllowAllEdits)) {
+            harness.resolvePermission("r", action)
+            testScheduler.runCurrent()
+        }
+        assertEquals(2, notices.count { it == ChatNotice.PermissionOnceOnly })
+        assertTrue(harness.api.approveCalls.value.isEmpty())
+        assertTrue(harness.api.denyCalls.value.isEmpty())
+        assertTrue(harness.api.sendCalls.value.isEmpty())
+
+        harness.resolvePermission("r", PermissionAction.Allow)
+        testScheduler.runCurrent()
+        assertEquals(listOf("{}"), approvedBodies(harness))
+        harness.viewModel.stop()
+    }
+
     @Test
     fun `codex family approve and abort bodies use decisions`() = runTest {
         val requests = mapOf(
@@ -2230,6 +2353,58 @@ class ChatViewModelInteractionTest {
     }
 
     // -------------------------------------------------------------- config --
+
+    @Test
+    fun `DSH ignores stale execution capabilities while retaining model and effort changes`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "dsh", permissionMode = "plan"))
+        val vm = harness.viewModel
+        fun checkPermissions(config: SessionConfigUi) {
+            assertNull(config.permissionMode)
+            assertTrue(config.permissionModes.isEmpty())
+            assertFalse(config.canChoosePermissionMode)
+            assertNull(config.executionMode)
+            assertTrue(config.executionModes.isEmpty())
+            assertFalse(config.sandboxSupported)
+            assertFalse(config.sandboxEnabled)
+        }
+        checkPermissions(vm.config.value)
+        harness.api.capabilitiesResult = SessionCapabilitiesResponse(
+            success = true,
+            capabilities = SessionCapabilitiesCatalog(
+                flavor = "dsh",
+                models = listOf(CapabilityModelOption("deepseek", "DeepSeek")),
+                effortLevels = listOf("high"),
+                permissionModes = listOf(CapabilityPermissionModeOption("auto", "Auto")),
+                executionModes = listOf(CapabilityExecutionModeOption("plan", "Plan")),
+                currentExecutionMode = "plan",
+                sandboxSupported = true,
+                sandboxEnabled = true,
+            ),
+        )
+        vm.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        vm.refreshModelOptions()
+        val loaded = vm.config.first { it.modelOptions?.isNotEmpty() == true }
+        checkPermissions(loaded)
+        assertEquals("deepseek", loaded.modelOptions?.single()?.value)
+        assertEquals("high", loaded.effortOptions?.single()?.value)
+
+        vm.setPermissionMode(PermissionMode.Auto)
+        testScheduler.runCurrent()
+        vm.setExecutionMode("plan")
+        testScheduler.runCurrent()
+        vm.setSandbox(true)
+        testScheduler.runCurrent()
+        assertTrue(harness.api.configCalls.value.isEmpty())
+        assertEquals("plan", harness.sessionStore.currentDetail(IX_SESSION)?.permissionMode)
+
+        vm.setModel("deepseek")
+        testScheduler.runCurrent()
+        vm.setEffort("high")
+        testScheduler.runCurrent()
+        assertEquals(listOf("model:deepseek", "effort:high"), harness.api.configCalls.value)
+        checkPermissions(vm.config.value)
+    }
 
     @Test
     fun `permission mode switch applies optimistically and rolls back to server truth on error`() = runTest {
@@ -2424,7 +2599,7 @@ class ChatViewModelInteractionTest {
         harness.viewModel.reopenSession()
         collector.join()
 
-        assertEquals(ChatNotice.ReopenFailed("Cannot reopen (missing: cursorSessionId)"), notice)
+        assertEquals(ChatNotice.ReopenFailed("会话信息不完整，请在电脑上检查原窗口。"), notice)
     }
 
     @Test

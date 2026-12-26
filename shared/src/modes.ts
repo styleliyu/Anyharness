@@ -114,6 +114,11 @@ export function getPermissionModesForFlavor(flavor?: string | null): readonly Pe
     return []
 }
 
+/** DSH sessions can contain historical mode values but only support per-request approval. */
+export function getConfigurablePermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    return flavor === 'dsh' ? [] : getPermissionModesForFlavor(flavor)
+}
+
 export function getPermissionModeOptionsForFlavor(flavor?: string | null): PermissionModeOption[] {
     return getPermissionModesForFlavor(flavor).map((mode) => ({
         mode,

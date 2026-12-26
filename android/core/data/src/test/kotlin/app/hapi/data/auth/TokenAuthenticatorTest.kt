@@ -61,7 +61,7 @@ class TokenAuthenticatorTest {
     }
 
     private fun startSession(jwt: String? = jwt1): HubSession {
-        store.set(HubCredentials(hubUrl = hubUrl, accessToken = accessToken, jwt = jwt))
+        store.set(HubCredentials(hubUrl = hubUrl, accessToken = accessToken, jwt = jwt, localPairingId = "original"))
         return HubSession(server.url("/"), store, events).also { session = it }
     }
 
@@ -108,6 +108,8 @@ class TokenAuthenticatorTest {
         val stored = store.get(hubUrl)
         assertNotNull(stored)
         assertEquals(jwt2, stored.jwt)
+        assertEquals("original", stored.localPairingId)
+        assertEquals("default", hub.authenticator.pairingClaims?.ns)
         assertNotNull(stored.jwtObtainedAtMs)
         assertTrue(events.events.isEmpty(), "successful refresh must not emit terminal events")
     }
@@ -131,6 +133,74 @@ class TokenAuthenticatorTest {
 
         assertEquals(1, authCalls.get())
         assertEquals(jwt2, store.get(hubUrl)?.jwt)
+    }
+
+    @Test
+    fun `late refresh cannot overwrite a new pairing or retry the old request with it`() {
+        val hub = startSession()
+        val replacement = HubCredentials(hubUrl, accessToken, jwt1, localPairingId = "replacement")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path != "/api/auth") return unauthorized()
+                store.set(replacement)
+                return authOk(jwt2)
+            }
+        }
+        assertFailsWith<ApiError> { runBlocking { hub.api.getSessions() } }
+        assertEquals(2, server.requestCount)
+        assertEquals(replacement, store.get(hubUrl))
+        assertTrue(events.events.isEmpty())
+    }
+
+    @Test
+    fun `an old session cannot refresh against a newly paired account`() {
+        val hub = startSession(jwt = null)
+        val replacement = HubCredentials(hubUrl, accessToken, jwt2, localPairingId = "replacement")
+        store.set(replacement)
+        assertNull(runBlocking { hub.ensureFreshToken() })
+        assertEquals(0, server.requestCount)
+        assertEquals(replacement, store.get(hubUrl))
+        assertTrue(events.events.isEmpty())
+    }
+
+    @Test
+    fun `a rejected exchange for an earlier pairing does not sign out the replacement`() {
+        val hub = startSession(jwt = null)
+        val replacement = HubCredentials(hubUrl, accessToken, jwt2, localPairingId = "replacement")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                store.set(replacement)
+                return unauthorized()
+            }
+        }
+        assertNull(runBlocking { hub.ensureFreshToken() })
+        assertEquals(1, server.requestCount)
+        assertEquals(replacement, store.get(hubUrl))
+        assertTrue(events.events.isEmpty())
+    }
+
+    @Test
+    fun `forced refresh retains the same draft identity while the jwt is cleared`() {
+        val hub = startSession()
+        val identity = assertNotNull(hub.authenticator.pairingClaims)
+        store.set(assertNotNull(store.get(hubUrl)).copy(jwt = null))
+        hub.authenticator.clearCachedJwt()
+        assertEquals(identity, hub.authenticator.pairingClaims)
+        server.enqueue(authOk(jwt2))
+        assertEquals(jwt2, runBlocking { hub.ensureFreshToken() })
+        assertEquals(identity, hub.authenticator.pairingClaims)
+        assertEquals("original", store.get(hubUrl)?.localPairingId)
+    }
+
+    @Test
+    fun `a different namespace cannot receive the original request during silent renewal`() {
+        val hub = startSession()
+        server.enqueue(unauthorized())
+        server.enqueue(authOk(fakeJwt(4_100_000_000, ns = "other")))
+        server.enqueue(sessionsOk())
+        assertFailsWith<ApiError> { runBlocking { hub.api.getSessions() } }
+        assertEquals(2, server.requestCount)
+        assertEquals(jwt1, store.get(hubUrl)?.jwt)
     }
 
     // ------------------------------------------------------------ single-flight --

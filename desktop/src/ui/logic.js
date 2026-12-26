@@ -1,5 +1,18 @@
 const IGNORED_DEVICE_MODEL_RE = /^(okhttp|curl|dart|undici|node|bun)\b/i;
 
+const agentNames = new Map([
+    ['agy', ['Antigravity', 'AGY']],
+    ['codex', ['Codex']],
+    ['dsh', ['DeepSeek Harness', 'DSH']],
+    ['claude', ['Claude']],
+    ['cursor', ['Cursor']],
+    ['opencode', ['OpenCode']]
+]);
+
+export function builtInAgentNames(flavor) {
+    return typeof flavor === 'string' ? agentNames.get(flavor.toLowerCase()) : undefined;
+}
+
 export function getActiveDevices(devices) {
     return (Array.isArray(devices) ? devices : []).filter(d => d && !d.revoked_at);
 }
@@ -85,14 +98,91 @@ export function windowPhase(session) {
     return null;
 }
 
-export function filterWindows(sessions, phase) {
+const effortLabels = new Map([
+    ['off', '关闭'], ['none', '关闭'], ['minimal', '极低'], ['low', '低'],
+    ['medium', '中'], ['high', '高'], ['xhigh', '极高'], ['max', '最高']
+]);
+
+function recorded(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+export function sessionSettings(row) {
+    const model = recorded(row.model);
+    const reasoning = recorded(row.modelReasoningEffort);
+    const general = recorded(row.effort);
+    const effort = recorded(row.flavor).toLowerCase() === 'codex' ? reasoning || general : general || reasoning;
+    const tier = recorded(row.serviceTier);
+    const fields = [];
+    if (model) fields.push({ key: 'model', label: '模型', raw: model, value: model });
+    if (effort) fields.push({ key: 'effort', label: '推理', raw: effort, value: effortLabels.get(effort.toLowerCase()) ?? effort });
+    if (tier) fields.push({
+        key: 'serviceTier', label: '服务档位', raw: tier,
+        value: tier === 'fast' ? 'Fast' : tier === 'standard' ? '标准' : tier,
+        alias: tier === 'fast' ? '快速' : undefined
+    });
+    return fields;
+}
+
+export function matchesSettingFilters(session, filters) {
+    if (!filters.length) return true;
+    const fields = sessionSettings(session);
+    return filters.every(filter => fields.some(field => field.key === filter.key && field.raw === filter.raw));
+}
+
+function matchesPath(value, query) {
+    if (!value) return false;
+    const path = value.toLowerCase().replaceAll('/', '\\');
+    const term = query.replaceAll('/', '\\');
+    return path.includes(term) || (term.endsWith('\\') && (path + '\\').endsWith(term));
+}
+
+export function matchesDirectory(ws, query) {
+    const term = query.trim().toLowerCase();
+    return ws && (ws.name?.toLowerCase().includes(term) || matchesPath(ws.path, term));
+}
+
+export function sessionTitle(session) {
+    const title = recorded(session.title);
+    const id = recorded(session.id);
+    if (!title || title === id || title === id.slice(0, 8)) {
+        return session.workspaceKind === 'scratch' ? '未命名对话' : '未命名任务';
+    }
+    return title;
+}
+
+export function matchesSession(session, owner, query) {
+    const term = query.trim().toLowerCase();
+    const fallback = session.workspaceKind === 'scratch' ? '自由对话' : '未归类';
+    return !term || matchesDirectory(owner, term) || sessionTitle(session).toLowerCase().includes(term) ||
+        matchesPath(session.path, term) || matchesPath(session.basePath, term) || (!owner && fallback.includes(term)) ||
+        builtInAgentNames(session.flavor)?.some(name => name.toLowerCase().includes(term)) ||
+        sessionSettings(session).some(field => field.raw.toLowerCase().includes(term) || field.alias === term ||
+            (field.key !== 'model' && field.value.toLowerCase() === term));
+}
+
+export function filterWindows(sessions, phase, focus = 'all') {
     const counts = { all: 0, pending: 0, running: 0, history: 0 };
+    const focusCounts = { pinned: 0, background: 0, scheduled: 0 };
     const rows = sessions.filter(session => {
         const group = windowPhase(session);
         if (!group || group === 'archived') return false;
+        const inPhase = phase === 'all' || group === phase;
+        const flags = {
+            pinned: session.pinned === true,
+            background: session.backgroundTaskCount > 0,
+            scheduled: session.futureScheduledMessageCount > 0
+        };
+        // Each group of buttons previews the result of changing just that group.
+        if (inPhase) {
+            for (const key of Object.keys(focusCounts)) {
+                if (flags[key]) focusCounts[key]++;
+            }
+        }
+        if (focus !== 'all' && !flags[focus]) return false;
         counts.all++;
         counts[group]++;
-        return phase === 'all' || group === phase;
+        return inPhase;
     });
-    return { counts, rows };
+    return { counts, focusCounts, rows };
 }

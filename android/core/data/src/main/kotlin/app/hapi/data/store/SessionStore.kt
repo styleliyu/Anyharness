@@ -4,7 +4,9 @@ import app.hapi.protocol.wire.SessionReadState
 import app.hapi.data.api.HapiApi
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.patch.applySessionDetailPatch
+import app.hapi.protocol.wire.CleanupSessionRequest
 import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.OptionalField
 import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionPatch
@@ -12,13 +14,16 @@ import app.hapi.protocol.wire.SessionPatches
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SummaryPatching
 import app.hapi.protocol.wire.SyncEvent
+import app.hapi.protocol.wire.isPresent
 import app.hapi.protocol.wire.sortSessionSummaries
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +77,11 @@ interface SessionListStore {
     /** `DELETE /sessions/:id?force=true`, atomically stops active session and deletes with tombstone (B15). */
     suspend fun deleteSession(sessionId: String, force: Boolean) {
         deleteSession(sessionId)
+    }
+
+    /** Conditional cleanup must never fall back to unconditional deletion. */
+    suspend fun cleanupSession(expected: SessionSummary) {
+        throw UnsupportedOperationException("Conditional session cleanup is unavailable")
     }
 
     /**
@@ -158,6 +168,9 @@ class SessionStore(
 
     private val refreshMutex = Mutex()
     private val refreshQueued = AtomicBoolean(false)
+    // Runtime configuration changes need not advance updatedAt. Keep just the
+    // fields SSE supplied during this GET, including explicit nulls.
+    @Volatile private var refreshingConfig: MutableMap<String, SessionPatch>? = null
 
     private class Confirmation(val after: Long) {
         var rows: List<SessionSummary>? = null
@@ -247,19 +260,47 @@ class SessionStore(
 
     override suspend fun refresh() {
         refreshMutex.withLock {
-            val rows = querySessions()
-            updateSummaries { current ->
-                // A user-input SSE patch can overtake an in-flight REST snapshot.
-                val cachedRows = current.associateBy { it.id }
-                sortSessionSummaries(rows.map { row ->
-                    val cached = cachedRows[row.id]
-                    row.copy(
-                        contentRevision = listOfNotNull(cached?.contentRevision, row.contentRevision).maxOrNull(),
-                        readState = SessionReadState.merge(cached?.readState, row.readState),
-                        lastUserMessageAt = maxOf(cached?.lastUserMessageAt ?: 0, row.lastUserMessageAt ?: 0).takeIf { it > 0 },
-                    )
-                })
+            val config = mutableMapOf<String, SessionPatch>()
+            refreshingConfig = config
+            try {
+                val rows = querySessions()
+                synchronized(config) { mergeSummaries(rows, config) }
+            } finally {
+                refreshingConfig = null
             }
+        }
+    }
+
+    private fun mergeSummaries(rows: List<SessionSummary>, config: Map<String, SessionPatch>) {
+        updateSummaries { current ->
+            val cachedRows = current.associateBy { it.id }
+            sortSessionSummaries(rows.map { row ->
+                val cached = cachedRows[row.id]
+                val merged = row.copy(
+                    contentRevision = listOfNotNull(cached?.contentRevision, row.contentRevision).maxOrNull(),
+                    readState = SessionReadState.merge(cached?.readState, row.readState),
+                    lastUserMessageAt = maxOf(cached?.lastUserMessageAt ?: 0, row.lastUserMessageAt ?: 0).takeIf { it > 0 },
+                )
+                config[row.id]?.let { SummaryPatching.applySessionSummaryPatch(merged, it) } ?: merged
+            })
+        }
+    }
+
+    private fun rememberConfig(sessionId: String, patch: SessionPatch) {
+        val config = refreshingConfig ?: return
+        if (!patch.model.isPresent && !patch.modelReasoningEffort.isPresent &&
+            !patch.effort.isPresent && !patch.serviceTier.isPresent
+        ) return
+        synchronized(config) {
+            val previous = config[sessionId] ?: SessionPatch()
+            config[sessionId] = previous.copy(
+                model = if (patch.model.isPresent) patch.model else previous.model,
+                modelReasoningEffort = if (patch.modelReasoningEffort.isPresent) {
+                    patch.modelReasoningEffort
+                } else previous.modelReasoningEffort,
+                effort = if (patch.effort.isPresent) patch.effort else previous.effort,
+                serviceTier = if (patch.serviceTier.isPresent) patch.serviceTier else previous.serviceTier,
+            )
         }
     }
 
@@ -292,19 +333,26 @@ class SessionStore(
     }
 
     override fun applySessionEvent(scope: SseSubscriptionKey, event: SyncEvent) {
+        val sessionId = when (event) {
+            is SyncEvent.SessionAdded -> event.sessionId
+            is SyncEvent.SessionUpdated -> event.sessionId
+            is SyncEvent.SessionRemoved -> event.sessionId
+            else -> return
+        }
+        if (scope is SseSubscriptionKey.Session && scope.sessionId != sessionId) return
+        val namespace = _details.value[sessionId]?.namespace
+        if (namespace != null && event.namespace != null && namespace != event.namespace) return
         when (event) {
-            is SyncEvent.SessionAdded -> upsertOrPatch(event.sessionId, event.data)
-            is SyncEvent.SessionUpdated -> upsertOrPatch(event.sessionId, event.data)
+            is SyncEvent.SessionAdded -> upsertOrPatch(sessionId, event.data, namespace ?: event.namespace)
+            is SyncEvent.SessionUpdated -> upsertOrPatch(sessionId, event.data, namespace ?: event.namespace)
             is SyncEvent.SessionRemoved -> {
-                _details.update { it - event.sessionId }
+                refreshingConfig?.let { config -> synchronized(config) { config.remove(sessionId) } }
+                _details.update { it - sessionId }
                 updateSummaries { list ->
-                    val next = list.filter { it.id != event.sessionId }
+                    val next = list.filter { it.id != sessionId }
                     if (next.size == list.size) list else next
                 }
             }
-            // The reference has no session-ended cache branch: the state
-            // change always arrives through the session-updated flow too.
-            is SyncEvent.SessionEnded -> Unit
             else -> Unit
         }
     }
@@ -420,6 +468,36 @@ class SessionStore(
         }
     }
 
+    override suspend fun cleanupSession(expected: SessionSummary) {
+        val request = requireNotNull(CleanupSessionRequest.from(expected))
+        val id = expected.id
+        scope.ensureActive()
+        currentCoroutineContext().ensureActive()
+        check(!expected.active && _sessions.value.singleOrNull { it.id == id } == expected) {
+            "Session changed before cleanup"
+        }
+
+        api.cleanupSession(id, request)
+
+        // A list GET started before the acknowledgement must finish first.
+        // An SSE removal may already have arrived, or the id may have been reused.
+        refreshMutex.withLock {
+            scope.ensureActive()
+            currentCoroutineContext().ensureActive()
+            updateSummaries { rows ->
+                rows.firstOrNull { it.id == id }?.let { row ->
+                    if (row.active || CleanupSessionRequest.from(row) != request) return@updateSummaries rows
+                    rows.filterNot { it.id == id }
+                } ?: rows
+            }
+            _details.update { details ->
+                if (details[id]?.createdAt == request.createdAt && _sessions.value.none { it.id == id }) {
+                    details - id
+                } else details
+            }
+        }
+    }
+
     override suspend fun reopenSession(sessionId: String): ReopenSessionResponse {
         val response = api.reopenSession(sessionId)
         // Mirror the web's markSessionActiveInCache: the session-alive SSE may
@@ -446,12 +524,23 @@ class SessionStore(
 
     // ------------------------------------------------------------ internal --
 
-    private fun upsertOrPatch(sessionId: String, data: JsonElement?) {
+    private fun upsertOrPatch(sessionId: String, data: JsonElement?, namespace: String?) {
         // Order matters and mirrors the reference: full-session check first
         // (`isSessionRecord && data.id === sessionId`), then the strict patch
         // parse, then the REST fallback.
         val full = parseFullSession(data)?.takeIf { it.id == sessionId }
         if (full != null) {
+            if (namespace != null && full.namespace != namespace) return
+            refreshingConfig?.let { config ->
+                synchronized(config) {
+                    config[sessionId] = SessionPatch(
+                        model = OptionalField.Present(full.model),
+                        modelReasoningEffort = OptionalField.Present(full.modelReasoningEffort),
+                        effort = OptionalField.Present(full.effort),
+                        serviceTier = OptionalField.Present(full.serviceTier),
+                    )
+                }
+            }
             _details.update { current -> current + (sessionId to full.copy(
                 contentRevision = listOfNotNull(current[sessionId]?.contentRevision, full.contentRevision).maxOrNull(),
                 readState = SessionReadState.merge(current[sessionId]?.readState, full.readState),
@@ -461,6 +550,7 @@ class SessionStore(
         }
         val patch = SessionPatches.parse(data)
         if (patch != null) {
+            rememberConfig(sessionId, patch)
             patchDetail(sessionId, patch)
             val summaryPatched = patchSummary(sessionId, patch)
             if (!summaryPatched) {

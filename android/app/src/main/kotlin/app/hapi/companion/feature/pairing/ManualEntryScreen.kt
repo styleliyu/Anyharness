@@ -25,11 +25,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.feature.settings.MobileUpdateEntry
+import app.hapi.data.auth.HubUrls
 import app.hapi.protocol.pairing.BindLink
 
 /**
@@ -47,6 +51,7 @@ fun ManualEntryScreen(
 ) {
     var hubUrl by rememberSaveable { mutableStateOf("") }
     var lanUrl by rememberSaveable { mutableStateOf("") }
+    var showLan by rememberSaveable { mutableStateOf(false) }
     var accessToken by remember { mutableStateOf("") }
     var parsedBindHint by remember { mutableStateOf<String?>(null) }
     val validating = state is PairingUiState.Validating
@@ -58,19 +63,22 @@ fun ManualEntryScreen(
         } else {
             null
         }
-        if (parsed != null) {
-            hubUrl = parsed.hubUrl
+        val origin = parsed?.let { HubUrls.normalizeAllowedHubUrl(it.hubUrl) }
+        if (parsed != null && origin != null) {
+            hubUrl = origin
             accessToken = parsed.accessToken
             lanUrl = parsed.lanUrl.orEmpty()
+            showLan = lanUrl.isNotBlank()
             parsedBindHint = if (parsed.lanUrl != null) {
-                "已自动解析配对链接（含公网 + 局域网双地址）"
+                "已填入电脑地址和局域网地址"
             } else {
-                "已自动解析配对链接"
+                "已填入配对信息"
             }
         } else if (trimmed.startsWith("hapicompanion://", ignoreCase = true)) {
             hubUrl = ""
             lanUrl = ""
             accessToken = ""
+            showLan = false
             parsedBindHint = "链接不完整，请重新复制电脑上的配对链接。"
         } else {
             if (hubUrl != raw) {
@@ -107,8 +115,8 @@ fun ManualEntryScreen(
             OutlinedTextField(
                 value = hubUrl,
                 onValueChange = ::applyInput,
-                label = { Text("主连接地址或完整配对链接") },
-                placeholder = { Text("https://... 或直接粘贴 hapicompanion://bind?...") },
+                label = { Text(stringResource(R.string.pairing_hub_url_label)) },
+                placeholder = { Text(stringResource(R.string.pairing_hub_url_placeholder)) },
                 singleLine = true,
                 enabled = !validating,
                 keyboardOptions = KeyboardOptions(
@@ -128,24 +136,12 @@ fun ManualEntryScreen(
             }
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
-                value = lanUrl,
-                onValueChange = { lanUrl = it },
-                label = { Text("局域网直连地址（可选）") },
-                placeholder = { Text("http://192.168.x.x:3006（同 Wi-Fi 自动走极速直连）") },
-                singleLine = true,
-                enabled = !validating,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Uri,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
                 value = accessToken,
                 visualTransformation = PasswordVisualTransformation(),
-                onValueChange = { accessToken = it },
+                onValueChange = {
+                    accessToken = it
+                    parsedBindHint = null
+                },
                 label = { Text(stringResource(R.string.pairing_token_label)) },
                 placeholder = { Text(stringResource(R.string.pairing_token_placeholder)) },
                 singleLine = true,
@@ -157,10 +153,42 @@ fun ManualEntryScreen(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(modifier = Modifier.height(24.dp))
+            if (showLan) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = lanUrl,
+                    onValueChange = {
+                        lanUrl = it
+                        parsedBindHint = null
+                    },
+                    label = { Text("局域网地址（可选）") },
+                    placeholder = { Text("手机和电脑连接同一网络时使用") },
+                    singleLine = true,
+                    enabled = !validating,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            TextButton(
+                onClick = {
+                    if (showLan) {
+                        lanUrl = ""
+                        parsedBindHint = null
+                    }
+                    showLan = !showLan
+                },
+                modifier = Modifier.semantics { stateDescription = if (showLan) "已展开" else "已收起" },
+                enabled = !validating,
+            ) {
+                Text(if (showLan) "移除局域网地址" else "添加局域网地址")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
 
             PairingStatus(state = state, onDismissError = onDismissError)
-            app.hapi.companion.feature.update.AppUpdatePanel(hubUrl)
 
             Button(
                 onClick = { onPair(hubUrl, accessToken, lanUrl.trim().takeIf { it.isNotEmpty() }) },
@@ -170,6 +198,7 @@ fun ManualEntryScreen(
                 Text(stringResource(R.string.pairing_pair_button))
             }
             Spacer(modifier = Modifier.height(8.dp))
+            MobileUpdateEntry(hubUrl)
             TextButton(onClick = onBack, enabled = !validating, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.pairing_back))
             }

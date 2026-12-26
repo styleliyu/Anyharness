@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -20,10 +22,18 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.hapi.companion.feature.update.AppUpdatePanel
+import app.hapi.companion.feature.update.AppUpdatePolicy
 
 @Composable
 internal fun EditorialSettingsGroup(
@@ -94,10 +104,14 @@ internal fun EditorialActionRow(
     title: String,
     subtitle: String,
     trailingText: String? = null,
+    expanded: Boolean? = null,
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 13.dp),
+        modifier = Modifier.fillMaxWidth()
+            .clickable(onClick = onClick)
+            .semantics { if (expanded != null) stateDescription = if (expanded) "已展开" else "已收起" }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -122,9 +136,44 @@ internal fun EditorialActionRow(
             )
         }
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            when (expanded) {
+                true -> Icons.Filled.KeyboardArrowUp
+                false -> Icons.Filled.KeyboardArrowDown
+                null -> Icons.AutoMirrored.Filled.KeyboardArrowRight
+            },
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+internal fun SettingsDisclosure(
+    title: String,
+    subtitle: String,
+    resetKey: Any?,
+    content: @Composable () -> Unit,
+) {
+    var expanded by remember(resetKey) { mutableStateOf(false) }
+    EditorialActionRow(title = title, subtitle = subtitle, expanded = expanded) {
+        expanded = !expanded
+    }
+    if (expanded) content()
+}
+
+@Composable
+internal fun MobileUpdateEntry(hubUrl: String, activeEndpointUrl: String? = null) {
+    val canCheck = remember(hubUrl) { hubUrl.isNotBlank() && AppUpdatePolicy.isAllowedUpdateOrigin(hubUrl) }
+    if (!canCheck) return
+    var opened by remember(hubUrl) { mutableStateOf(false) }
+    if (opened) {
+        // Keep the panel mounted while a download or installation check is in progress.
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            AppUpdatePanel(hubUrl = hubUrl, activeEndpointUrl = activeEndpointUrl)
+        }
+    } else {
+        EditorialActionRow(title = "手机应用更新", subtitle = "查看当前版本，检查和安装更新") {
+            opened = true
+        }
     }
 }

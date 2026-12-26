@@ -2,22 +2,32 @@ package app.hapi.companion.feature.home
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.data.sse.DisconnectReason
@@ -43,55 +53,54 @@ fun GlobalConnectionBanner(
     }
 }
 
-/**
- * Amber "Reconnecting…" strip — the web `ReconnectingBanner.tsx` look:
- * spinner + message + dimmed reason label + optional tap-to-reconnect trigger (FR-1.3).
- */
 @Composable
-private fun ReconnectingBanner(
+internal fun ReconnectingBanner(
     notice: GlobalConnectionNotice.Reconnecting,
     onRetry: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val clickableModifier = if (onRetry != null) modifier.clickable(onClick = onRetry) else modifier
-    BannerSurface(color = ConnectionAmber, contentColor = Color.White, modifier = clickableModifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) {
-            CircularProgressIndicator(
-                color = Color.White,
-                trackColor = Color.Transparent,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = stringResource(R.string.connection_reconnecting),
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(start = 8.dp),
-            )
-            notice.failure?.let { failure ->
-                val reason = stringResource(reasonLabel(failure.reason))
-                val label =
-                    when (val code = failure.httpCode?.takeIf { it !in 200..299 }) {
-                        null -> reason
-                        else -> "$reason · HTTP $code"
-                    }
+    val failure = notice.failure
+    var details by remember(failure) { mutableStateOf(false) }
+    val retry = if (onRetry == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onRetry)
+    BannerSurface(color = ConnectionAmber, contentColor = Color.White, modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).then(retry).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    trackColor = Color.Transparent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(14.dp),
+                )
                 Text(
-                    text = "· $label",
+                    text = stringResource(R.string.connection_reconnecting),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.9f),
-                    modifier = Modifier.padding(start = 6.dp),
+                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+                if (onRetry != null) Text(
+                    "点击重连", style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp),
                 )
             }
-            if (onRetry != null) {
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = "点击重连",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
+            if (failure != null) IconButton(onClick = { details = true }) {
+                Icon(Icons.Default.Info, contentDescription = "查看连接详情", tint = Color.White)
             }
         }
+    }
+    if (details && failure != null) {
+        AlertDialog(
+            onDismissRequest = { details = false },
+            title = { Text("连接详情") },
+            text = {
+                val reason = stringResource(reasonLabel(failure.reason))
+                val code = failure.httpCode?.takeIf { it in 300..599 }
+                val detail = if (code == null) reason else "$reason · ${stringResource(R.string.connection_reason_http_code, code)}"
+                Text("请检查手机网络和电脑端是否在线。\n\n$detail")
+            },
+            confirmButton = { TextButton(onClick = { details = false }) { Text("关闭") } },
+        )
     }
 }
 

@@ -19,7 +19,7 @@ internal fun CapsuleUsage(hub: HubGraph) {
     LaunchedEffect(hub) {
         try { summary = hub.session.api.getUsageSummary("7d", java.util.TimeZone.getDefault().id) }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message ?: "Usage unavailable" }
+        catch (_: Exception) { error = "暂时无法读取用量，请检查电脑连接。" }
     }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Text(stringResource(R.string.harness_usage_heading))

@@ -1,69 +1,54 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
-import { isLinkedGitWorktree } from './isLinkedGitWorktree';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { readWorktreeFromGit } from './worktreeEnv';
 
-describe('isLinkedGitWorktree', () => {
-    const temps: string[] = [];
+vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }));
 
-    afterEach(() => {
-        for (const dir of temps.splice(0)) {
-            try {
-                rmSync(dir, { recursive: true, force: true });
-            } catch {
-                // best-effort cleanup
-            }
+describe('linked Git worktree detection', () => {
+    let root: string;
+    let primary: string;
+    let linked: string;
+    const probeOptions = { timeout: process.platform === 'win32' ? 8_000 : 5_000 };
+
+    beforeAll(async () => {
+        root = await mkdtemp(join(tmpdir(), 'hapi-linked-worktree-'));
+        primary = join(root, 'primary');
+        linked = join(root, 'feature');
+        for (const key of Object.keys(process.env)) {
+            if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
         }
-    });
-
-    function tempDir(prefix: string): string {
-        const dir = mkdtempSync(join(tmpdir(), prefix));
-        temps.push(dir);
-        return dir;
-    }
-
-    function git(cwd: string, args: string[]): void {
-        execFileSync('git', args, {
-            cwd,
-            stdio: ['ignore', 'ignore', 'pipe'],
-            env: {
-                ...process.env,
-                GIT_AUTHOR_NAME: 'test',
-                GIT_AUTHOR_EMAIL: 'test@example.com',
-                GIT_COMMITTER_NAME: 'test',
-                GIT_COMMITTER_EMAIL: 'test@example.com'
-            }
+        vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+        vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'no-global-config'));
+        vi.stubEnv('GIT_CEILING_DIRECTORIES', root);
+        const git = (...args: string[]) => promisify(execFile)('git', args, {
+            cwd: root, windowsHide: true, timeout: 8_000
         });
-    }
+        await git('init', '--quiet', primary);
+        await git('-C', primary, '-c', 'user.name=test', '-c', 'user.email=test@example.com',
+            'commit', '--quiet', '--allow-empty', '-m', 'init');
+        await git('-C', primary, 'worktree', 'add', '--quiet', '-b', 'feature', linked);
+    }, process.platform === 'win32' ? 30_000 : 10_000);
 
-    it('returns false for a primary working tree', () => {
-        const repo = tempDir('hapi-primary-');
-        git(repo, ['init']);
-        writeFileSync(join(repo, 'README'), 'x\n');
-        git(repo, ['add', 'README']);
-        git(repo, ['commit', '-m', 'init']);
-
-        expect(isLinkedGitWorktree(repo)).toBe(false);
+    afterAll(async () => {
+        vi.unstubAllEnvs();
+        if (root) await rm(root, { recursive: true, force: true });
     });
 
-    it('returns true for a linked git worktree', () => {
-        const repo = tempDir('hapi-linked-main-');
-        git(repo, ['init']);
-        writeFileSync(join(repo, 'README'), 'x\n');
-        git(repo, ['add', 'README']);
-        git(repo, ['commit', '-m', 'init']);
-
-        const linked = join(tempDir('hapi-linked-wt-'), 'feature');
-        git(repo, ['worktree', 'add', '-b', 'feature', linked]);
-
-        expect(isLinkedGitWorktree(linked)).toBe(true);
-        expect(isLinkedGitWorktree(repo)).toBe(false);
+    it('excludes the primary working tree even when it has linked checkouts', probeOptions, async () => {
+        expect(await readWorktreeFromGit(primary)).toBeNull();
     });
 
-    it('returns false for a non-git directory', () => {
-        const dir = tempDir('hapi-nongit-');
-        expect(isLinkedGitWorktree(dir)).toBe(false);
+    it('identifies a linked checkout and its original repository', probeOptions, async () => {
+        expect(await readWorktreeFromGit(linked)).toMatchObject({
+            basePath: await realpath(primary), worktreePath: await realpath(linked), branch: 'feature'
+        });
+    });
+
+    it('excludes a non-git directory', probeOptions, async () => {
+        expect(await readWorktreeFromGit(root)).toBeNull();
     });
 });

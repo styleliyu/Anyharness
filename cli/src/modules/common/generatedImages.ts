@@ -23,6 +23,10 @@ export class BoundedFileReadError extends Error {
     }
 }
 
+export async function readBoundedRegularFile(path: string, maxBytes: number): Promise<Buffer> {
+    return (await readBoundedFileSnapshot(path, maxBytes)).bytes
+}
+
 /**
  * Read a regular file through one open descriptor: size is taken from the fd
  * (not a separate pathname `lstat`), then the buffer is allocated to that size
@@ -30,7 +34,7 @@ export class BoundedFileReadError extends Error {
  * force an unbounded `readFile` allocation. Non-blocking open prevents a FIFO
  * or other special file from hanging the caller before its type can be checked.
  */
-export async function readBoundedRegularFile(path: string, maxBytes: number): Promise<Buffer> {
+export async function readBoundedFileSnapshot(path: string, maxBytes: number): Promise<{ bytes: Buffer; modified: number }> {
     // O_NONBLOCK prevents opening a POSIX FIFO without a writer from hanging
     // the session file RPC before the regular-file check can run. Windows does
     // not expose the same FIFO open semantics, so retain its normal read flag.
@@ -57,10 +61,11 @@ export async function readBoundedRegularFile(path: string, maxBytes: number): Pr
             }
             offset += bytesRead
         }
-        if ((await handle.stat()).size !== info.size) {
+        const finalInfo = await handle.stat()
+        if (finalInfo.size !== info.size || finalInfo.mtimeMs !== info.mtimeMs) {
             throw new BoundedFileReadError('file_changed', 'File changed while reading')
         }
-        return bytes
+        return { bytes, modified: finalInfo.mtime.getTime() }
     } finally {
         await handle.close()
     }

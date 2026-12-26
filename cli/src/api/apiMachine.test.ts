@@ -418,8 +418,7 @@ describe('ApiMachineClient connect runner-state advertisement', () => {
         ioMock.mockReset()
     })
 
-    it('advertises codexSharedRuntime with the running state on connect', async () => {
-        const machine = makeMachine('capability-machine')
+    function mockConnection() {
         let connectHandler: () => void = () => {}
         const emitWithAck = vi.fn().mockResolvedValue({
             result: 'success',
@@ -435,11 +434,44 @@ describe('ApiMachineClient connect runner-state advertisement', () => {
             close: vi.fn()
         }
         ioMock.mockReturnValue(socket)
+        return { connect: () => connectHandler(), emitWithAck }
+    }
 
+    it.each([true, false])('keeps workspace paths and raw errors out of reconnect output (success: %s)', async success => {
+        const { connect } = mockConnection()
+        const machine = makeMachine('private-machine')
+        const client = new ApiMachineClient('private-token', machine, [join(tmpdir(), 'private-project')])
+        const sync = vi.spyOn(client, 'updateMachineMetadata')
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const completion = success ? Promise.resolve() : Promise.reject(new Error('private-error: /private-project'))
+        sync.mockReturnValue(completion)
+        try {
+            client.connect()
+            connect()
+            expect(sync).toHaveBeenCalledOnce()
+            await completion.catch(() => {})
+            if (success) {
+                expect(error).not.toHaveBeenCalled()
+            } else {
+                expect(error).toHaveBeenCalledWith(expect.stringContaining('Check the hub connection'))
+            }
+            expect([...log.mock.calls, ...error.mock.calls].flat().join('\n')).not.toContain('private-')
+        } finally {
+            log.mockRestore()
+            error.mockRestore()
+            sync.mockRestore()
+            client.shutdown()
+        }
+    })
+
+    it('advertises codexSharedRuntime with the running state on connect', async () => {
+        const machine = makeMachine('capability-machine')
+        const { connect, emitWithAck } = mockConnection()
         const client = new ApiMachineClient('cli-token', machine)
         try {
             client.connect()
-            connectHandler()
+            connect()
             await vi.waitFor(() => {
                 expect(emitWithAck).toHaveBeenCalled()
             })

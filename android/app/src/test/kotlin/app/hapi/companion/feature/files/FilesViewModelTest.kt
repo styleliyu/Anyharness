@@ -14,13 +14,16 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 
 // ------------------------------------------------------------------ fakes --
 
@@ -35,6 +38,7 @@ internal class FakeFilesGateway : FilesGateway {
     var throwOnStatus: Exception? = null
 
     val diffFileCalls = mutableListOf<Pair<String, Boolean?>>()
+    val diffOrigins = mutableListOf<String?>()
     val searchCalls = mutableListOf<Pair<String, Int>>()
     val listDirectoryCalls = mutableListOf<String?>()
     val numstatCalls = mutableListOf<Boolean>()
@@ -49,8 +53,9 @@ internal class FakeFilesGateway : FilesGateway {
         return if (staged) stagedNumstat else unstagedNumstat
     }
 
-    override suspend fun gitDiffFile(sessionId: String, path: String, staged: Boolean?): GitCommandResponse {
+    override suspend fun gitDiffFile(sessionId: String, path: String, staged: Boolean?, originalPath: String?): GitCommandResponse {
         diffFileCalls += path to staged
+        diffOrigins += originalPath
         return diffFileResult
     }
 
@@ -127,7 +132,7 @@ class FilesViewModelTest {
 
         val state = viewModel.changes.value
         assertNull(state.status)
-        assertEquals("Session path not available", state.error)
+        assertEquals("当前窗口的目录不可用，请在电脑上确认目录后刷新。", state.error)
         assertTrue(gateway.numstatCalls.isEmpty())
     }
 
@@ -135,7 +140,7 @@ class FilesViewModelTest {
     fun `numstat failure degrades to zero counts plus banner`() = runTest {
         val gateway = FakeFilesGateway().apply {
             statusResult = GitCommandResponse(success = true, stdout = porcelain)
-            unstagedNumstat = GitCommandResponse(success = false, stderr = "boom")
+            unstagedNumstat = GitCommandResponse(success = false, stderr = "fatal: requestId=123\nAuthorization: Bearer sample")
             stagedNumstat = GitCommandResponse(success = true, stdout = "5\t0\tstaged.txt")
         }
         val viewModel = buildViewModel(gateway)
@@ -146,18 +151,20 @@ class FilesViewModelTest {
         val status = assertNotNull(state.status)
         assertEquals(0, status.unstagedFiles[0].linesAdded)
         assertEquals(5, status.stagedFiles[0].linesAdded)
-        assertEquals("Unstaged diff unavailable: boom", state.error)
+        assertEquals("未暂存 Diff 不可用：行数统计暂缺，请刷新后重试。", state.error)
     }
 
     @Test
     fun `transport failure on status maps to error state`() = runTest {
-        val gateway = FakeFilesGateway().apply { throwOnStatus = IllegalStateException("offline") }
+        val gateway = FakeFilesGateway().apply {
+            throwOnStatus = IllegalStateException("java.lang.Exception: requestId=123\nhttps://example.invalid/?token=sample")
+        }
         val viewModel = buildViewModel(gateway)
         viewModel.start()
         advanceUntilIdle()
 
         assertNull(viewModel.changes.value.status)
-        assertEquals("offline", viewModel.changes.value.error)
+        assertEquals("Git 状态不可用，请刷新后重试。", viewModel.changes.value.error)
     }
 
     // -------------------------------------------------------------- browse --
@@ -232,17 +239,132 @@ class FilesViewModelTest {
         advanceUntilIdle()
 
         val row = viewModel.browse.value.rows.single() as BrowseRow.Error
-        assertEquals("denied", row.message)
+        assertEquals("没有访问权限，请在电脑上检查目录和文件权限。", row.message)
+    }
+
+    @Test
+    fun `empty hidden and unsupported folders are distinguished without fetching again`() = runTest {
+        val gateway = FakeFilesGateway().apply {
+            directories[null] = ListDirectoryResponse(success = true, entries = listOf(dir("src"), dir("tmp")))
+            directories["src"] = ListDirectoryResponse(
+                success = true,
+                entries = listOf(file(".env"), DirectoryEntry(name = "socket", type = "other")),
+            )
+        }
+        val vm = buildViewModel(gateway)
+        vm.start()
+        advanceUntilIdle()
+        vm.toggleDirectory("src")
+        vm.toggleDirectory("tmp")
+        advanceUntilIdle()
+
+        val rows = vm.browse.value.rows
+        assertEquals(BrowseRow.Empty("src", 1, hasHidden = true), rows[1])
+        assertEquals(BrowseRow.Empty("tmp", 1, hasHidden = false), rows[3])
+        vm.setShowHidden(true)
+        assertEquals(listOf("src", ".env", "tmp", "<empty>"), vm.browse.value.rows.map(::rowName))
+        vm.setShowHidden(false)
+        assertEquals(rows, vm.browse.value.rows)
+        assertEquals(listOf(null, "src", "tmp"), gateway.listDirectoryCalls)
+    }
+
+    @Test
+    fun `missing directory entries show a safe retry scoped to the failed folder`() = runTest {
+        val gateway = FakeFilesGateway().apply {
+            directories[null] = ListDirectoryResponse(success = true, entries = listOf(dir("src"), file("other.txt")))
+            directories["src"] = ListDirectoryResponse(success = true, error = "traceId=private")
+        }
+        val vm = buildViewModel(gateway)
+        vm.start()
+        advanceUntilIdle()
+        vm.toggleDirectory("src")
+        advanceUntilIdle()
+
+        val failure = vm.browse.value.rows[1] as BrowseRow.Error
+        assertEquals("加载目录失败，请刷新后重试。", failure.message)
+        gateway.directories["src"] = ListDirectoryResponse(success = true, entries = listOf(file("demo.kt")))
+        vm.retryDirectory("")
+        vm.retryDirectory(failure.parentPath)
+        vm.retryDirectory(failure.parentPath)
+        assertEquals(BrowseRow.Loading("src", 1), vm.browse.value.rows[1])
+        advanceUntilIdle()
+        assertEquals(listOf("src", "demo.kt", "other.txt"), vm.browse.value.rows.map(::rowName))
+        assertEquals(listOf(null, "src", "src"), gateway.listDirectoryCalls)
     }
 
     private fun rowName(row: BrowseRow): String = when (row) {
         is BrowseRow.Dir -> row.name
         is BrowseRow.File -> row.name
         is BrowseRow.Loading -> "<loading>"
+        is BrowseRow.Empty -> "<empty>"
         is BrowseRow.Error -> "<error>"
     }
 
     // -------------------------------------------------------------- search --
+
+    @Test
+    fun `a delayed manual refresh cannot replace a different query or its results`() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        val gateway = object : FilesGateway by FakeFilesGateway() {
+            var calls = 0
+            override suspend fun searchFiles(sessionId: String, query: String, limit: Int): FileSearchResponse {
+                if (++calls == 2) withContext(NonCancellable) { slow.await() }
+                val hit = FileSearchItem(fileName = query, filePath = "src", fullPath = "src/$query", fileType = "file")
+                return FileSearchResponse(success = true, files = listOf(hit))
+            }
+        }
+        val vm = FilesViewModel("s", gateway, this)
+        vm.start()
+        vm.setSearchQuery("a")
+        advanceUntilIdle()
+        vm.refreshSearch()
+        testScheduler.runCurrent()
+        vm.setSearchQuery("b")
+        assertTrue(vm.search.value.results.isEmpty())
+        advanceUntilIdle()
+        assertEquals("b", vm.search.value.results.single().fileName)
+        slow.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(3, gateway.calls)
+        assertEquals("b", vm.search.value.query)
+        assertEquals("b", vm.search.value.results.single().fileName)
+    }
+
+    @Test
+    fun `a stale refresh of the same directory or status cannot replace newer data`() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        val gateway = object : FilesGateway by FakeFilesGateway() {
+            var directories = 0
+            var statuses = 0
+            override suspend fun listDirectory(sessionId: String, path: String?): ListDirectoryResponse {
+                if (++directories == 1) {
+                    withContext(NonCancellable) { slow.await() }
+                    return ListDirectoryResponse(success = false, error = "stale")
+                }
+                return ListDirectoryResponse(success = true, entries = emptyList())
+            }
+            override suspend fun gitStatus(sessionId: String): GitCommandResponse {
+                if (++statuses == 1) {
+                    withContext(NonCancellable) { slow.await() }
+                    return GitCommandResponse(success = false, error = "stale")
+                }
+                return GitCommandResponse(success = true, stdout = "")
+            }
+        }
+        val vm = FilesViewModel("s", gateway, this)
+        vm.start()
+        testScheduler.runCurrent()
+        vm.refreshChanges()
+        vm.refreshBrowse()
+        advanceUntilIdle()
+        slow.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, gateway.directories)
+        assertEquals(2, gateway.statuses)
+        assertEquals(BrowseRow.Empty("", 0, hasHidden = false), vm.browse.value.rows.single())
+        assertNotNull(vm.changes.value.status)
+        assertNull(vm.changes.value.error)
+    }
 
     @Test
     fun `search debounces rapid typing into a single request`() = runTest {
@@ -269,7 +391,55 @@ class FilesViewModelTest {
         val state = viewModel.search.value
         assertEquals("app", state.query)
         assertTrue(state.searched)
+        assertEquals(false, state.limitReached)
         assertEquals(listOf("src/app.ts"), state.results.map { it.fullPath })
+    }
+
+    @Test
+    fun `search caps and deduplicates by full path and clears the limit on the next query`() = runTest {
+        val hits = List(201) { index ->
+            FileSearchItem(fileName = "app.kt", filePath = "src$index", fullPath = "src$index/app.kt", fileType = "file")
+        }
+        val gateway = FakeFilesGateway().apply {
+            searchResult = FileSearchResponse(success = true, files = hits)
+        }
+        val vm = buildViewModel(gateway)
+        vm.start()
+        vm.setSearchQuery("app")
+        advanceUntilIdle()
+        assertEquals(hits.take(200), vm.search.value.results)
+        assertTrue(vm.search.value.limitReached)
+
+        gateway.searchResult = FileSearchResponse(success = true, files = hits.take(200))
+        vm.refreshSearch()
+        advanceUntilIdle()
+        assertTrue(vm.search.value.limitReached)
+
+        gateway.searchResult = FileSearchResponse(success = true, files = listOf(hits[0], hits[0], hits[1]))
+        vm.setSearchQuery("app.kt")
+        assertEquals(false, vm.search.value.limitReached)
+        advanceUntilIdle()
+        assertEquals(hits.take(2), vm.search.value.results)
+        assertEquals(false, vm.search.value.limitReached)
+    }
+
+    @Test
+    fun `missing search results can be retried and a real empty response is shown as no matches`() = runTest {
+        val gateway = FakeFilesGateway().apply {
+            searchResult = FileSearchResponse(success = true, error = "requestId=private")
+        }
+        val vm = buildViewModel(gateway)
+        vm.start()
+        vm.setSearchQuery("app")
+        advanceUntilIdle()
+        assertEquals("搜索文件失败，请刷新后重试。", vm.search.value.error)
+        gateway.searchResult = FileSearchResponse(success = true, files = emptyList())
+        vm.refreshSearch()
+        assertTrue(vm.search.value.loading)
+        assertNull(vm.search.value.error)
+        advanceUntilIdle()
+        assertEquals(SearchUiState(query = "app", searched = true), vm.search.value)
+        assertEquals(listOf("app" to 200, "app" to 200), gateway.searchCalls)
     }
 
     @Test
@@ -291,9 +461,9 @@ class FilesViewModelTest {
     }
 
     @Test
-    fun `search failure surfaces the error`() = runTest {
+    fun `search failure preserves the query and keeps execution details out of the banner`() = runTest {
         val gateway = FakeFilesGateway().apply {
-            searchResult = FileSearchResponse(success = false, error = "ripgrep missing")
+            searchResult = FileSearchResponse(success = false, error = "ripgrep missing\nat cli.main requestId=secret")
         }
         val viewModel = buildViewModel(gateway)
         viewModel.start()
@@ -302,7 +472,8 @@ class FilesViewModelTest {
         viewModel.setSearchQuery("x")
         advanceUntilIdle()
 
-        assertEquals("ripgrep missing", viewModel.search.value.error)
+        assertEquals("x", viewModel.search.value.query)
+        assertEquals("搜索文件失败，请刷新后重试。", viewModel.search.value.error)
         assertTrue(viewModel.search.value.results.isEmpty())
     }
 }

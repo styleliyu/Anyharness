@@ -65,7 +65,7 @@ describe('shared runtime ownership', () => {
         expect(await findRuntime('sid')).toMatchObject({ id: owner.id });
         state.auth = 'other'; expect(await findRuntime('sid')).toBeUndefined();
         state.home = join(directories[0], 'different-hapi');
-        await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => {})).rejects.toThrow('hapi resume sid');
+        await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => {})).rejects.toThrow('Open the existing window in the AnyHarness workbench.');
         state.processes.clear(); expect(await withThreadOwnership(owner.codexHome, 'thread', 'new', async () => 'safe')).toBe('safe');
     });
     it('fails closed on corrupt records and unknown thread IDs after a creation timeout', async () => {

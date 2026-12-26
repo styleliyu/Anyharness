@@ -233,7 +233,10 @@ describe('Stage 1 · ElectronCdpTransport WS auto-reconnect & createConversation
 })
 
 describe('Stage 1 · DSH inter-turn auto-reconnect & Codex INDETERMINATE reconciliation', () => {
-    it('AcpStdioTransport ignores pre-init non-JSON banners before initialize and rejects corrupt post-init lines', async () => {
+    // Windows verifies the real child process tree after the two protocol requests (up to 45s).
+    it('AcpStdioTransport ignores pre-init non-JSON banners before initialize and rejects corrupt post-init lines', {
+        timeout: process.platform === 'win32' ? 60_000 : 10_000
+    }, async () => {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-acp-banner-'))
         const scriptFile = path.join(tmpDir, 'mock-dsh.mjs')
         fs.writeFileSync(scriptFile, [
@@ -252,7 +255,7 @@ describe('Stage 1 · DSH inter-turn auto-reconnect & Codex INDETERMINATE reconci
             '});',
         ].join('\n'))
         const transport = await AcpStdioTransport.create({
-            command: 'node',
+            command: process.execPath,
             args: [scriptFile],
         })
         try {

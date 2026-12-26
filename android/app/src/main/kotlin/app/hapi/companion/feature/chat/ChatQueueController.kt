@@ -287,10 +287,12 @@ internal class ChatQueueController(
                         val result = api.clearConversation(sessionId)
                         emitEvent(ChatEvent.SessionSuperseded(result.sessionId))
                     } catch (cancellation: CancellationException) {
+                        composer.restoreBeforeDispatch(input)
                         throw cancellation
-                    } catch (error: Exception) {
-                        composer.replaceComposerTextRaw(text)
-                        emitEvent(ChatEvent.Notice(ChatNotice.ReopenFailed(error.message)))
+                    } catch (_: Exception) {
+                        composer.restoreBeforeDispatch(input)
+                        composer.persistComposerDraft()
+                        emitEvent(ChatEvent.Notice(ChatNotice.NewWindowUnconfirmed))
                     }
                     return@launch
                 }
@@ -547,12 +549,12 @@ internal class ChatQueueController(
         localId: String,
     ) {
         val targetSessionId = try {
-            api.resumeSession(sessionId, capability.currentDetail()?.permissionMode).sessionId
+            api.resumeSession(sessionId, capability.resumePermissionMode()).sessionId
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
             store.updateStatus(localId, MessageStatus.Failed)
-            emitEvent(ChatEvent.Notice(ChatNotice.ResumeFailed(error.userReadableSendError())))
+            emitEvent(ChatEvent.Notice(ChatNotice.ResumeFailed("未能恢复窗口，消息未重发。请先查看工作台。")))
             return
         }
 
@@ -763,19 +765,13 @@ internal class ChatQueueController(
         fun Exception.isSessionInactive(): Boolean =
             this is ApiError && status == 409 && code == "session_inactive"
 
-        fun Exception.userReadableSendError(): String? {
-            if (this is ApiError) {
-                val msg = message?.trim().orEmpty()
-                val codeSuffix = code?.trim()?.takeIf { it.isNotEmpty() && !msg.contains(it, ignoreCase = true) }
-                return when {
-                    msg.isNotEmpty() && codeSuffix != null -> "发送失败（HTTP $status · $codeSuffix）：$msg"
-                    msg.isNotEmpty() -> "发送失败（HTTP $status）：$msg"
-                    codeSuffix != null -> "发送失败（HTTP $status · $codeSuffix）"
-                    else -> "发送失败（HTTP $status）"
-                }
-            }
-            val detail = message?.trim().orEmpty()
-            return if (detail.isNotEmpty()) "发送失败：$detail" else null
+        fun Exception.userReadableSendError(): String = when ((this as? ApiError)?.status) {
+            401, 403 -> "无法访问当前窗口，请检查手机授权。"
+            404 -> "找不到这个窗口，请刷新工作台。"
+            409 -> "窗口状态已变化，请先查看最新消息。"
+            413 -> "内容过大，请缩短消息或减少附件。"
+            429 -> "请求过于频繁，请稍后重试。"
+            else -> "暂时无法确认发送结果，请先查看会话再决定是否重试。"
         }
 
         fun Exception.parseBridgeMismatch(): BridgeMismatchState? {

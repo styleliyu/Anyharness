@@ -1,10 +1,11 @@
 import { logger } from '@/ui/logger'
-import { readdir, realpath, stat } from 'fs/promises'
-import { join, resolve } from 'path'
-import type { DirectoryEntry, FileMetadataEntry, ListDirectoryResponse, StatFilesResponse } from '@hapi/protocol/apiTypes'
+import { realpath } from 'fs/promises'
+import { resolve } from 'path'
+import type { ListDirectoryResponse, StatFilesResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { resolveRealPathWithinWorkingDirectory, validatePath } from '../pathSecurity'
+import { createDirectoryReader, mapDistinctFilePaths, statSearchResults, withMetadataRequest, withMetadataSlot } from '../fileMetadata'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 
 interface ListDirectoryRequest {
@@ -16,6 +17,7 @@ interface StatFilesRequest {
 }
 
 export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
+    const listDirectory = createDirectoryReader()
     rpcHandlerManager.registerHandler<ListDirectoryRequest, ListDirectoryResponse>(RPC_METHODS.ListDirectory, async (data) => {
         logger.debug('List directory request:', data.path)
 
@@ -27,57 +29,19 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
         }
 
         try {
-            const [realWorkingDirectory, resolvedPath] = await Promise.all([
-                realpath(workingDirectory),
-                realpath(resolve(workingDirectory, targetPath))
-            ])
-            const realValidation = validatePath(resolvedPath, realWorkingDirectory)
-            if (!realValidation.valid) {
-                return rpcError(realValidation.error ?? 'Access denied: resolved path is outside the working directory')
-            }
-            const entries = await readdir(resolvedPath, { withFileTypes: true })
-
-            const directoryEntries: DirectoryEntry[] = await Promise.all(
-                entries.map(async (entry) => {
-                    const fullPath = join(resolvedPath, entry.name)
-                    let type: 'file' | 'directory' | 'other' = 'other'
-                    let size: number | undefined
-                    let modified: number | undefined
-
-                    if (entry.isDirectory()) {
-                        type = 'directory'
-                    } else if (entry.isFile()) {
-                        type = 'file'
-                    } else if (entry.isSymbolicLink()) {
-                        type = 'other'
-                    }
-
-                    if (!entry.isSymbolicLink()) {
-                        try {
-                            const stats = await stat(fullPath)
-                            size = stats.size
-                            modified = stats.mtime.getTime()
-                        } catch (error) {
-                            logger.debug(`Failed to stat ${fullPath}:`, error)
-                        }
-                    }
-
-                    return {
-                        name: entry.name,
-                        type,
-                        size,
-                        modified
-                    }
-                })
-            )
-
-            directoryEntries.sort((a, b) => {
-                if (a.type === 'directory' && b.type !== 'directory') return -1
-                if (a.type !== 'directory' && b.type === 'directory') return 1
-                return a.name.localeCompare(b.name)
+            return await withMetadataRequest(rpcHandlerManager.fileSearchSignal, async request => {
+                const target = resolve(workingDirectory, targetPath)
+                const root = withMetadataSlot(() => realpath(workingDirectory), request.signal)
+                const [realWorkingDirectory, resolvedPath] = await Promise.all([
+                    root,
+                    target === resolve(workingDirectory) ? root : withMetadataSlot(() => realpath(target), request.signal),
+                ])
+                const realValidation = validatePath(resolvedPath, realWorkingDirectory)
+                if (!realValidation.valid) {
+                    return rpcError(realValidation.error ?? 'Access denied: resolved path is outside the working directory')
+                }
+                return listDirectory(realWorkingDirectory, resolvedPath, request)
             })
-
-            return { success: true, entries: directoryEntries }
         } catch (error) {
             logger.debug('Failed to list directory:', error)
             return rpcError(getErrorMessage(error, 'Failed to list directory'))
@@ -85,7 +49,7 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
     })
 
     rpcHandlerManager.registerHandler<StatFilesRequest, StatFilesResponse>(RPC_METHODS.StatFiles, async (data) => {
-        if (!Array.isArray(data.paths) || data.paths.length > 500) {
+        if (!Array.isArray(data?.paths) || data.paths.length > 500 || !data.paths.every(path => typeof path === 'string')) {
             return rpcError('Invalid file paths')
         }
 
@@ -100,39 +64,28 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
             return { success: true, entries: [] }
         }
 
-        const resolvedWorkingDirectory = await realpath(workingDirectory).catch(() => null)
-        if (!resolvedWorkingDirectory) {
-            return { success: true, entries: data.paths.map((path) => ({ path })) }
-        }
-
-        const entries = await Promise.all(data.paths.map(async (path) => {
-            try {
-                const resolvedPath = await resolveRealPathWithinWorkingDirectory(
-                    path,
-                    workingDirectory,
-                    resolvedWorkingDirectory
+        try {
+            return await withMetadataRequest(rpcHandlerManager.fileSearchSignal, async ({ signal }) => {
+                let resolvedWorkingDirectory: string
+                try {
+                    resolvedWorkingDirectory = await withMetadataSlot(() => realpath(workingDirectory), signal)
+                } catch (error) {
+                    signal.throwIfAborted()
+                    const code = (error as NodeJS.ErrnoException | null)?.code
+                    return rpcError(code === 'EACCES' || code === 'EPERM'
+                        ? 'Permission denied while reading the session directory'
+                        : 'Session path not available')
+                }
+                const resolved = await mapDistinctFilePaths(
+                    data.paths.map(path => resolve(workingDirectory, path)),
+                    path => resolveRealPathWithinWorkingDirectory(path, workingDirectory, resolvedWorkingDirectory),
+                    signal,
                 )
-                if (!resolvedPath) {
-                    return { path }
-                }
-                const stats = await stat(resolvedPath)
-                const type: FileMetadataEntry['type'] = stats.isFile()
-                    ? 'file'
-                    : stats.isDirectory()
-                        ? 'directory'
-                        : 'other'
-                return {
-                    path,
-                    type,
-                    size: stats.size,
-                    modified: stats.mtime.getTime()
-                }
-            } catch (error) {
-                logger.debug(`Failed to stat ${path}:`, error)
-                return { path }
-            }
-        }))
-
-        return { success: true, entries }
+                const entries = await statSearchResults(data.paths, resolved, signal)
+                return { success: true, entries }
+            })
+        } catch (error) {
+            return rpcError(getErrorMessage(error, 'Failed to inspect files'))
+        }
     })
 }

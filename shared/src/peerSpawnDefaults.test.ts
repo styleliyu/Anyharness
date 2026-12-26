@@ -12,9 +12,11 @@ describe('resolvePermissionModeForFlavor', () => {
         expect(resolvePermissionModeForFlavor('yolo', 'codex')).toBe('yolo')
     })
 
-    it('maps yolo to always-proceed for agy and auto for dsh', () => {
+    it('maps yolo to always-proceed for agy and keeps dsh on per-request approval', () => {
         expect(resolvePermissionModeForFlavor('yolo', 'agy')).toBe('always-proceed')
-        expect(resolvePermissionModeForFlavor('yolo', 'dsh')).toBe('auto')
+        expect(resolvePermissionModeForFlavor('yolo', 'dsh')).toBe('default')
+        expect(resolvePermissionModeForFlavor('plan', 'dsh')).toBe('default')
+        expect(resolvePermissionModeForFlavor('auto', 'dsh')).toBe('default')
     })
 
     it('maps auto-approval equivalents back onto codex yolo', () => {
@@ -39,7 +41,7 @@ describe('mergePeerSpawnDefaults', () => {
             models: { dsh: 'deepseek-reasoner' }
         })).toEqual({
             agent: 'dsh',
-            permissionMode: 'auto',
+            permissionMode: 'default',
             models: {
                 dsh: 'deepseek-reasoner'
             }

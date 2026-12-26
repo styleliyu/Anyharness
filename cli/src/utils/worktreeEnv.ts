@@ -1,13 +1,17 @@
-import { execFileSync } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { realpath, stat } from 'node:fs/promises';
+import { basename, dirname, resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 import type { WorktreeInfo } from '@/runner/worktree';
 import { logger } from '@/ui/logger';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 
-export function readWorktreeEnv(): WorktreeInfo | null {
-    return readWorktreeFromEnv() ?? readWorktreeFromGit();
+const execFileAsync = promisify(execFile);
+const PROBE_TIMEOUT_MS = 5_000;
+
+export async function readWorktreeEnv(): Promise<WorktreeInfo | null> {
+    return readWorktreeFromEnv() ?? readWorktreeFromGit(getInvokedCwd());
 }
 
 function readWorktreeFromEnv(): WorktreeInfo | null {
@@ -35,87 +39,80 @@ function readWorktreeFromEnv(): WorktreeInfo | null {
     };
 }
 
-function readWorktreeFromGit(): WorktreeInfo | null {
+export async function readWorktreeFromGit(cwd: string): Promise<WorktreeInfo | null> {
     const start = Date.now();
     let result: WorktreeInfo | null = null;
 
     try {
-        const cwd = getInvokedCwd();
-        const isInside = runGit(['rev-parse', '--is-inside-work-tree'], cwd);
-        if (isInside !== 'true') {
+        const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+        const git = async (args: string[]) => {
+            signal.throwIfAborted();
+            const { stdout } = await execFileAsync('git', args, {
+                cwd, encoding: 'utf8', windowsHide: true, signal, maxBuffer: 64 * 1024
+            });
+            return stdout.trim();
+        };
+        const output = await git([
+            'rev-parse', '--is-inside-work-tree', '--git-dir', '--git-common-dir',
+            '--show-toplevel', '--abbrev-ref', '--verify', '--quiet', 'HEAD'
+        ]).catch((error: { code?: number | string; stdout?: string }) => {
+            // An unborn branch still has a symbolic name. Git emits the four
+            // directory fields before --verify --quiet returns status 1.
+            if (error.code === 1 && typeof error.stdout === 'string') return error.stdout.trim();
+            throw error;
+        });
+        const [inside, gitDir, commonDir, root, ref, ...extra] = output.split(/\r?\n/);
+        if (inside !== 'true' || !gitDir || !commonDir || !root || extra.length || gitDir === commonDir) {
             return null;
         }
 
-        const gitDir = runGit(['rev-parse', '--git-dir'], cwd);
-        const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], cwd);
-        if (!gitDir || !gitCommonDir) {
-            return null;
-        }
-
-        const resolvedGitDir = normalizePath(gitDir, cwd);
-        const resolvedGitCommonDir = normalizePath(gitCommonDir, cwd);
+        const [resolvedGitDir, resolvedGitCommonDir] = await Promise.all([
+            normalizePath(gitDir, cwd), normalizePath(commonDir, cwd)
+        ]);
         if (resolvedGitDir === resolvedGitCommonDir) {
             return null;
         }
 
-        const worktreeRoot = runGit(['rev-parse', '--show-toplevel'], cwd);
-        if (!worktreeRoot) {
-            return null;
-        }
-        const worktreePath = normalizePath(worktreeRoot, cwd);
-        const basePath = dirname(resolvedGitCommonDir);
-
-        const branch = runGit(['symbolic-ref', '--short', 'HEAD'], cwd)
-            ?? runGit(['rev-parse', '--short', 'HEAD'], cwd);
-        if (!branch) {
+        const branch = ref === 'HEAD' ? await git(['rev-parse', '--short', 'HEAD'])
+            : ref || await git(['symbolic-ref', '--short', 'HEAD']);
+        if (!branch || /[\r\n]/.test(branch)) {
             return null;
         }
 
+        const worktreePath = await normalizePath(root, cwd);
         result = {
-            basePath,
+            basePath: dirname(resolvedGitCommonDir),
             branch,
             name: basename(worktreePath),
             worktreePath,
-            createdAt: readCreatedAt(worktreePath)
+            createdAt: await readCreatedAt(worktreePath)
         };
         return result;
+    } catch {
+        return null;
     } finally {
         const elapsedMs = Date.now() - start;
         logger.debug(`[WORKTREE] Git probe ${result ? 'hit' : 'miss'} in ${elapsedMs}ms`);
     }
 }
 
-function runGit(args: string[], cwd: string): string | null {
+async function normalizePath(rawPath: string, cwd: string): Promise<string> {
+    const resolved = resolve(cwd, rawPath);
     try {
-        const output = execFileSync('git', args, {
-            cwd,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-            windowsHide: process.platform === 'win32'
-        }).trim();
-        return output.length > 0 ? output : null;
-    } catch {
-        return null;
-    }
-}
-
-function normalizePath(rawPath: string, cwd: string): string {
-    const resolved = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
-    try {
-        return realpathSync(resolved);
+        return await realpath(resolved);
     } catch {
         return resolved;
     }
 }
 
-function readCreatedAt(worktreePath: string): number {
+async function readCreatedAt(worktreePath: string): Promise<number> {
     try {
-        const stat = statSync(worktreePath);
-        const birthtimeMs = Math.round(stat.birthtimeMs);
+        const info = await stat(worktreePath);
+        const birthtimeMs = Math.round(info.birthtimeMs);
         if (Number.isFinite(birthtimeMs) && birthtimeMs > 0) {
             return birthtimeMs;
         }
-        const ctimeMs = Math.round(stat.ctimeMs);
+        const ctimeMs = Math.round(info.ctimeMs);
         if (Number.isFinite(ctimeMs) && ctimeMs > 0) {
             return ctimeMs;
         }

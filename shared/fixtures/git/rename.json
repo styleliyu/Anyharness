@@ -1,0 +1,17 @@
+{
+    "fixtureVersion": 1,
+    "name": "rename",
+    "numstat": "0\t0\tsrc/{旧 名称.ts => 新 名称.ts}\n",
+    "request": {
+        "originalPath": "src/旧 名称.ts",
+        "path": "src/新 名称.ts",
+        "staged": true
+    },
+    "response": {
+        "exitCode": 0,
+        "stderr": "",
+        "stdout": "diff --git a/src/旧 名称.ts b/src/新 名称.ts\nsimilarity index 100%\nrename from src/旧 名称.ts\nrename to src/新 名称.ts\n",
+        "success": true
+    },
+    "status": "2 R. N... 100644 100644 100644 43372edea46de0470388d72da4ad490183f95954 43372edea46de0470388d72da4ad490183f95954 R100 src/新 名称.ts\tsrc/旧 名称.ts\n"
+}

@@ -5,12 +5,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Inline porcelain-v2 samples with expectations produced by running the exact
- * inputs through `web/src/lib/gitParsers.ts` (`parseStatusSummaryV2`,
- * `getCurrentBranchV2`, `buildGitStatusFiles`) — the Kotlin parser must match
- * the web behavior byte for byte, quirks included.
- */
 class GitStatusParserTest {
 
     private val fullStatus = listOf(
@@ -23,7 +17,7 @@ class GitStatusParserTest {
         "1 MM N... 100644 100644 100644 eeeeeeee ffffffff both.txt",
         "1 A. N... 000000 100644 100644 00000000 11111111 new file.txt",
         "1 .D N... 100644 100644 000000 22222222 33333333 gone.txt",
-        "2 R. N... 100644 100644 100644 44444444 55555555 R100 old/name.ts\tnew/name.ts",
+        "2 R. N... 100644 100644 100644 44444444 55555555 R100 new/name.ts\told/name.ts",
         "u UU N... 100644 100644 100644 100644 66666666 77777777 88888888 conflict.txt",
         "? untracked.txt",
         "? build/",
@@ -52,8 +46,6 @@ class GitStatusParserTest {
         // Paths with spaces survive (the path group is greedy).
         assertEquals(GitFileEntryV2(path = "new file.txt", index = "A", workingDir = "."), summary.files[3])
         assertEquals(GitFileEntryV2(path = "gone.txt", index = ".", workingDir = "D"), summary.files[4])
-        // Rename record: first tab-separated path -> from, second -> path
-        // (exactly how the web parser reads the payload).
         assertEquals(
             GitFileEntryV2(path = "new/name.ts", index = "R", workingDir = ".", from = "old/name.ts"),
             summary.files[5],

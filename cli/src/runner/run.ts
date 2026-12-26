@@ -5,6 +5,7 @@ import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { configuration } from '@/configuration';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
+import { printRunnerReady } from '@/ui/runnerStatus';
 import {
   acquireRunnerLock,
   releaseRunnerLock,
@@ -162,7 +163,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       sharedCodexRuntime: true,
       pid: process.pid,
       httpPort: controlPort,
-      startTime: new Date().toLocaleString(),
+      startTime: new Date().toISOString(),
       startedWithCliVersion: packageJson.version,
       startedWithCliMtimeMs,
       startedWithApiUrl: configuration.apiUrl,
@@ -186,7 +187,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     const api = await ApiClient.create();
     const workspaceRoots = resolveWorkspaceRoots(options.workspaceRoots);
-    logger.debug(`[RUNNER RUN] Workspace roots: ${workspaceRoots?.join(', ') ?? '(not set)'}`);
+    logger.debug(`[RUNNER RUN] Workspace roots: ${workspaceRoots?.length ?? '(not set)'}`);
 
     const machine = await withRetry(
       () => api.getOrCreateMachine({
@@ -223,14 +224,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // Keep runner startup lightweight without deprecated Cursor model prewarm.
     }
 
-    console.log('');
-    console.log('Hapi runner started.');
-    console.log(`  Workspace roots: ${workspaceRoots?.join(', ') ?? '(not set — browsing and spawning are unrestricted)'}`);
-    console.log(`  Hub URL:        ${configuration.apiUrl}`);
-    console.log(`  Machine ID:     ${machine.id}`);
-    console.log(`  Control port:   ${controlPort}`);
-    console.log('Waiting for sessions. Press Ctrl+C to stop.');
-    console.log('');
+    printRunnerReady(workspaceRoots);
 
     processManager.setReportSpawnOutcomeToHub((outcome) => {
       void apiMachine.updateRunnerState((state: RunnerState | null) => {
@@ -341,7 +335,7 @@ export async function startEmbeddedRunner(options: {
     sharedCodexRuntime: true,
     pid: process.pid,
     httpPort: controlPort,
-    startTime: new Date().toLocaleString(),
+    startTime: new Date().toISOString(),
     startedWithCliVersion: packageJson.version,
     startedWithCliMtimeMs,
     startedWithApiUrl: configuration.apiUrl,
@@ -423,7 +417,7 @@ export async function startEmbeddedRunner(options: {
     requestShutdown: (source) => options.onShutdownRequested?.(source),
   });
 
-  console.log(`[Host] Embedded runner ready (machine=${machine.id}, controlPort=${controlPort})`);
+  console.log('[Host] Embedded runner ready');
 
   let stopped = false;
   return {

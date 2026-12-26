@@ -51,9 +51,9 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("hapiVersionCode").map { value ->
             value.toInt().also { require(it > 0) { "hapiVersionCode must be positive" } }
-        }.orElse(20).get()
+        }.orElse(21).get()
         // AnyHarness distribution version; wire protocol is versioned independently.
-        versionName = providers.gradleProperty("hapiVersionName").orElse("0.19.0").get()
+        versionName = providers.gradleProperty("hapiVersionName").orElse("0.20.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -108,10 +108,9 @@ android {
         unitTests.all { test ->
             // Chat pipeline smoke tests replay golden fixtures from the repo
             // root (same wiring as :core:protocol / :core:data).
-            test.systemProperty(
-                "hapi.fixtures.dir",
-                rootDir.parentFile.resolve("shared/fixtures").absolutePath,
-            )
+            val fixtures = rootDir.parentFile.resolve("shared/fixtures")
+            test.inputs.dir(fixtures).withPathSensitivity(PathSensitivity.RELATIVE)
+            test.systemProperty("hapi.fixtures.dir", fixtures.absolutePath)
         }
     }
 }

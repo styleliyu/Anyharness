@@ -8,21 +8,21 @@ const {
     spawnHappyCLIMock,
     startRunnerMock,
     getLatestRunnerLogMock,
+    runnerStatusJsonMock,
     runDoctorCommandMock,
     initializeTokenMock,
-    existsSyncMock,
     statSyncMock
 } = vi.hoisted(() => ({
     checkIfRunnerRunningAndCleanupStaleStateMock: vi.fn(),
-    listRunnerSessionsMock: vi.fn(async () => []),
+    listRunnerSessionsMock: vi.fn<typeof import('@/runner/controlClient').listRunnerSessions>(async () => []),
     stopRunnerMock: vi.fn(async () => {}),
     stopRunnerSessionMock: vi.fn(async (_sessionId: string): Promise<'stopped' | 'already_gone' | 'still_alive'> => 'stopped'),
     spawnHappyCLIMock: vi.fn(() => ({ unref: vi.fn() })),
     startRunnerMock: vi.fn(async () => {}),
     getLatestRunnerLogMock: vi.fn(async () => null),
+    runnerStatusJsonMock: vi.fn<typeof import('@/ui/runnerStatusQuery').readRunnerStatus>(),
     runDoctorCommandMock: vi.fn(async () => {}),
     initializeTokenMock: vi.fn(async () => {}),
-    existsSyncMock: vi.fn(() => true),
     statSyncMock: vi.fn(() => ({ isDirectory: () => true }))
 }))
 
@@ -30,7 +30,6 @@ vi.mock('node:fs', async () => {
     const actual = await vi.importActual<typeof import('node:fs')>('node:fs')
     return {
         ...actual,
-        existsSync: existsSyncMock,
         statSync: statSyncMock
     }
 })
@@ -58,6 +57,8 @@ vi.mock('@/ui/doctor', () => ({
     runDoctorCommand: runDoctorCommandMock
 }))
 
+vi.mock('@/ui/runnerStatusQuery', () => ({ readRunnerStatus: runnerStatusJsonMock }))
+
 vi.mock('@/ui/tokenInit', () => ({
     initializeToken: initializeTokenMock
 }))
@@ -71,11 +72,135 @@ function createContext(commandArgs: string[]) {
     }
 }
 
+describe('runnerCommand guidance', () => {
+    it('advertises only the available management commands', async () => {
+        const output = vi.spyOn(console, 'log').mockImplementation(() => {})
+        try {
+            await runnerCommand.run(createContext(['--help']))
+            const text = output.mock.calls.flat().join(' ')
+            expect(text).toContain('hapi runner stop-session <id>')
+            expect(text).toContain('hapi runner status --details')
+            expect(text).toContain('hapi runner status --json')
+            expect(text).toContain('hapi runner logs')
+            expect(text).not.toContain('hapi doctor')
+        } finally {
+            output.mockRestore()
+        }
+    })
+
+    it.each([false, true])('requests technical runner details only on demand (%s)', async details => {
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+        try {
+            const args = details ? ['status', '--details'] : ['status']
+            await expect(runnerCommand.run(createContext(args))).rejects.toThrow('exit')
+            expect(runDoctorCommandMock).toHaveBeenLastCalledWith('runner', details)
+            expect(exit).toHaveBeenCalledWith(0)
+        } finally {
+            exit.mockRestore()
+        }
+    })
+})
+
+describe('runnerCommand status JSON', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+    })
+
+    it.each([
+        { flags: ['--json'], result: { status: 'stopped' } },
+        { flags: ['--json'], result: { status: 'unknown' } },
+        { flags: ['--json', '--details'], result: { status: 'running', pid: 31 } },
+        { flags: ['--details', '--json'], result: { status: 'running', pid: 31 } }
+    ] as const)('writes one JSON object and exits successfully for $flags ($result.status)', async ({ flags, result }) => {
+        runnerStatusJsonMock.mockResolvedValueOnce(result)
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+        try {
+            await expect(runnerCommand.run(createContext(['status', ...flags]))).rejects.toThrow('exit')
+            expect(runnerStatusJsonMock).toHaveBeenCalledExactlyOnceWith('pid' in result)
+            expect(log).toHaveBeenCalledExactlyOnceWith(JSON.stringify(result))
+            expect(error).not.toHaveBeenCalled()
+            expect(runDoctorCommandMock).not.toHaveBeenCalled()
+            expect(checkIfRunnerRunningAndCleanupStaleStateMock).not.toHaveBeenCalled()
+            expect(exit).toHaveBeenCalledExactlyOnceWith(0)
+        } finally {
+            log.mockRestore()
+            error.mockRestore()
+            exit.mockRestore()
+        }
+    })
+
+    it.each([
+        ['status', '--json', '--json'],
+        ['status', '--details', '--details'],
+        ['status', '--json', '--workspace-root', '/private-folder'],
+        ['status', '--json', '--verbose'],
+        ['status', '--json=true'],
+        ['status', '--json', 'private-value'],
+        ['start', '--json'],
+        ['stop', '--details']
+    ])('rejects invalid usage without printing supplied values or changing the runner (%s %s)', async (...args) => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+        try {
+            await expect(runnerCommand.run(createContext(args))).rejects.toThrow('exit')
+            expect(exit).toHaveBeenCalledExactlyOnceWith(1)
+            expect(error).toHaveBeenCalledExactlyOnceWith('Usage: hapi runner status [--json] [--details]')
+            expect(log).not.toHaveBeenCalled()
+            expect(runDoctorCommandMock).not.toHaveBeenCalled()
+            expect(runnerStatusJsonMock).not.toHaveBeenCalled()
+            expect(spawnHappyCLIMock).not.toHaveBeenCalled()
+            expect(stopRunnerMock).not.toHaveBeenCalled()
+            expect(statSyncMock).not.toHaveBeenCalled()
+        } finally {
+            log.mockRestore()
+            error.mockRestore()
+            exit.mockRestore()
+        }
+    })
+
+    it('retains the existing runner list output', async () => {
+        const sessions = [{ pid: 321, startedBy: 'runner', happySessionId: 'session-1' }]
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+        listRunnerSessionsMock.mockResolvedValueOnce(sessions)
+        try {
+            await runnerCommand.run(createContext(['list']))
+            expect(log.mock.calls).toEqual([['Active sessions:'], [JSON.stringify(sessions, null, 2)]])
+        } finally {
+            log.mockRestore()
+        }
+    })
+})
+
 describe('runnerCommand start', () => {
     beforeEach(() => {
         vi.clearAllMocks()
-        existsSyncMock.mockReturnValue(true)
         statSyncMock.mockReturnValue({ isDirectory: () => true })
+    })
+
+    it.each(['start', 'start-sync'])('identifies an inaccessible %s root by position without a private path', async command => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+        statSyncMock.mockReturnValueOnce({ isDirectory: () => true }).mockImplementationOnce(() => {
+            throw new Error('EACCES: unable to inspect /private-example')
+        })
+        try {
+            const args = [command, '--workspace-root', '/first', '--workspace-root=/private-example']
+            await expect(runnerCommand.run(createContext(args))).rejects.toThrow('exit')
+            expect(exit).toHaveBeenCalledWith(1)
+            const output = error.mock.calls.flat().join('\n')
+            expect(output).toContain('--workspace-root #2')
+            expect(output).toContain('permissions')
+            expect(output).not.toMatch(/first|private-example|EACCES/)
+            expect(spawnHappyCLIMock).not.toHaveBeenCalled()
+            expect(startRunnerMock).not.toHaveBeenCalled()
+            expect(stopRunnerMock).not.toHaveBeenCalled()
+        } finally {
+            exit.mockRestore()
+            error.mockRestore()
+        }
     })
 
     it('stops an existing runner before starting a new detached runner', async () => {

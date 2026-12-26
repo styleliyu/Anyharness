@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.preferences.preferencesDataStore
 import app.hapi.companion.fcm.PushNotifications
 import app.hapi.companion.feature.newsession.DataStoreNewSessionPrefs
+import app.hapi.companion.feature.newsession.LaunchAccount
+import app.hapi.companion.feature.newsession.isCurrentLaunchAccount
 import app.hapi.companion.feature.newsession.NewSessionPrefs
 import app.hapi.companion.feature.pairing.PairingClient
 import app.hapi.companion.feature.pairing.PairingClientFactory
@@ -121,12 +123,9 @@ class AppGraph(context: Context) {
 
     val hubRegistry: HubRegistry = HubRegistry(hubRegistryStorage)
 
-    /**
-     * Create-form persistence (last machine / recent paths / draft), app-wide
-     * like the web's localStorage twin — machine ids are globally unique, so
-     * hub scoping is unnecessary.
-     */
-    val newSessionPrefs: NewSessionPrefs = DataStoreNewSessionPrefs(appContext.hapiDataStore)
+    /** Creation preferences belong to the authorization that supplied the machine roster. */
+    internal fun newSessionPrefs(hub: HubGraph, account: LaunchAccount): NewSessionPrefs =
+        DataStoreNewSessionPrefs(appContext.hapiDataStore, account) { isCurrentLaunchAccount(this, hub, account) }
 
     /** Appearance choice (B-M4e); MainActivity reads it at setContent. */
     val themePrefs: ThemePrefs = ThemePrefs(appContext.hapiDataStore)
@@ -140,8 +139,7 @@ class AppGraph(context: Context) {
     /** Editable one-handed quick reply phrases (v0.9.0 Stage 1 · FR-1.2). */
     val quickPromptPrefs: QuickPromptPrefs = QuickPromptPrefs(appContext.hapiDataStore)
 
-    val quickPrompts: StateFlow<List<String>> = quickPromptPrefs.prompts
-        .stateIn(scope, SharingStarted.Eagerly, QuickPromptPrefs.DEFAULT_PROMPTS)
+    internal val quickPrompts = quickPromptPrefs.library(null)
 
     private val keepAliveController = KeepAlivePolicyController()
     private val localAlertEngine = LocalAlertEngine()
@@ -266,7 +264,7 @@ class AppGraph(context: Context) {
         release = { TaskWatchService.releaseKeepAlive(appContext) },
     )
 
-    private fun isCurrentHub(hub: HubGraph): Boolean {
+    internal fun isCurrentHub(hub: HubGraph): Boolean {
         val pairing = hubRegistry.state.value
         return hub === activeHubGraph.value && hub.scope.isActive &&
             hub.hubUrl == pairing.activeHubUrl && hub.pairingRevision == pairing.pairingRevision

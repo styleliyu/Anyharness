@@ -60,7 +60,8 @@ const MANIFEST_BY_ID = new Map(BUILTIN_CONNECTOR_MANIFESTS.map((m) => [m.id, m])
 
 function buildDescriptorFields(flavor: AgentFlavor): AgentConfigFieldDescriptor[] {
     const manifest = MANIFEST_BY_ID.get(flavor)
-    const permissionField = manifest?.capabilities.remoteApproval ? PERMISSION : MANAGED_PERMISSION
+    // DSH supports individual approval requests but has no session-wide permission switch.
+    const permissionField = flavor !== 'dsh' && manifest?.capabilities.remoteApproval ? PERMISSION : MANAGED_PERMISSION
     if (flavor === 'codex') {
         return [
             MODEL,
@@ -94,6 +95,6 @@ export function resolveHapiYoloPermissionMode(flavor: AgentFlavor): PermissionMo
         case 'codex':
             return 'yolo'
         case 'dsh':
-            return 'auto'
+            return null
     }
 }

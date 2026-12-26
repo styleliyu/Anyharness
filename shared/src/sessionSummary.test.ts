@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import type { Session } from './schemas'
+import { readFileSync } from 'node:fs'
+import { SessionPatchSchema, SessionSchema, type Session } from './schemas'
 import {
     PENDING_REQUEST_SUMMARY_CAP,
     computePendingRequestKinds,
@@ -71,6 +72,37 @@ describe('getPendingRequestKinds', () => {
 })
 
 describe('toSessionSummary', () => {
+    it('keeps serviceTier independent from both effort fields and never infers a default', () => {
+        const settings = { model: 'fixture-model', modelReasoningEffort: 'high', effort: 'low' }
+        for (const serviceTier of ['fast', 'standard', 'custom-preview', null]) {
+            const summary = toSessionSummary(makeSession({ ...settings, serviceTier }))
+            expect(summary).toMatchObject({ ...settings, serviceTier })
+        }
+        const legacy = SessionSchema.parse({ ...makeSession(settings), serviceTier: undefined })
+        expect(toSessionSummary(legacy).serviceTier).toBeNull()
+    })
+
+    it('matches the shared service tier fixture for full sessions and sequential patches', () => {
+        const fixture = JSON.parse(readFileSync(new URL('../fixtures/sessions/service-tier.json', import.meta.url), 'utf8'))
+        expect(fixture.fixtureVersion).toBe(1)
+        let session = SessionSchema.parse(fixture.session)
+        const summary = JSON.parse(JSON.stringify(toSessionSummary(session)))
+        expect(summary).toEqual(fixture.summary)
+        expect(fixture.legacySummary).not.toHaveProperty('serviceTier')
+        expect({ ...fixture.legacySummary, serviceTier: 'fast' }).toEqual(summary)
+
+        const tiers = []
+        for (const { patch, expectedSummary } of fixture.updates) {
+            const parsedPatch = SessionPatchSchema.parse(patch)
+            expect(parsedPatch).toEqual(patch)
+            session = SessionSchema.parse({ ...session, ...parsedPatch })
+            const next = toSessionSummary(session)
+            expect(JSON.parse(JSON.stringify(next))).toEqual(expectedSummary)
+            tiers.push(next.serviceTier)
+        }
+        expect(tiers).toEqual(['fast', 'standard', null, 'custom-preview'])
+    })
+
     it('carries createdAt for the fixed-order list sort', () => {
         expect(toSessionSummary(makeSession({ createdAt: 1_234 })).createdAt).toBe(1_234)
     })

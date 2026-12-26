@@ -441,7 +441,6 @@ export async function getDshCapabilities(options?: {
     currentModelId?: string | null
     currentEffort?: string | null
     effortOptions?: Array<{ value: string; name?: string }>
-    configOptions?: Array<{ id: string; category?: string; currentValue?: string; options: Array<{ value: string; name?: string }> }>
 }): Promise<SessionCapabilitiesResponse> {
     let availableModels = options?.availableModels
     let currentModelId = options?.currentModelId ?? null
@@ -467,23 +466,18 @@ export async function getDshCapabilities(options?: {
         isDefault: m.modelId === currentModelId
     }))
 
-    const modeOption = options?.configOptions?.find((opt) => opt.category === 'mode' || opt.id === 'mode')
-    const executionModes = modeOption
-        ? modeOption.options.map((opt) => ({ id: opt.value, label: opt.name || opt.value }))
-        : []
-
     const catalog: SessionCapabilitiesCatalog = {
         flavor: 'dsh',
         models,
         effortLevels: effortOptions.map((opt) => opt.value).filter((v) => v.length > 0),
-        executionModes,
-        permissionModes: getPermissionModeOptionsForFlavor('dsh'),
+        executionModes: [],
+        permissionModes: [],
         sandboxSupported: false,
         supportsSteer: isSteeringSupportedForFlavor('dsh'),
         supportsFileMentions: true,
         currentModel: currentModelId,
         currentEffort,
-        currentExecutionMode: modeOption?.currentValue ?? null,
+        currentExecutionMode: null,
         sandboxEnabled: false,
         fetchedAt: Date.now()
     }

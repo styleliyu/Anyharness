@@ -24,20 +24,20 @@ describe('agent config descriptors', () => {
         ])
     })
 
-    test('exposes DSH model, effort, and selectable permission fields', () => {
+    test('DSH lets users select the model and effort while the agent manages permissions', () => {
         const descriptor = getAgentConfigDescriptor('dsh')
         expect(descriptor.fields.map((field) => [field.id, field.kind, field.availability])).toEqual([
             ['model', 'select', 'both'],
             ['effort', 'select', 'both'],
-            ['permission', 'select', 'both']
+            ['permission', 'status', 'managed']
         ])
-        expect(resolveHapiYoloPermissionMode('dsh')).toBe('auto')
+        expect(descriptor.fields.find(field => field.id === 'permission')?.optionSource).toBeUndefined()
     })
 
     test('maps HAPI YOLO to each supported agent native permission mode', () => {
         expect(resolveHapiYoloPermissionMode('agy')).toBe('always-proceed')
         expect(resolveHapiYoloPermissionMode('codex')).toBe('yolo')
-        expect(resolveHapiYoloPermissionMode('dsh')).toBe('auto')
+        expect(resolveHapiYoloPermissionMode('dsh')).toBeNull()
     })
 
     test('validates descriptors received from a runner', () => {

@@ -39,6 +39,7 @@ data class SessionSummary(
     val model: String? = null,
     val modelReasoningEffort: String? = null,
     val effort: String? = null,
+    val serviceTier: String? = null,
     val contentRevision: Long? = null,
     val readState: SessionReadState? = null,
 )

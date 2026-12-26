@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +56,9 @@ internal fun AgentFlavorBadge(
     showLabel: Boolean = true,
 ) {
     if (!showLabel) {
-        AgentFlavorIcon(flavor = flavor, modifier = modifier.size(16.dp))
+        AgentFlavorIcon(flavor = flavor, modifier = modifier.size(16.dp).clearAndSetSemantics {
+            contentDescription = agentDisplayName(flavor)
+        })
         return
     }
     val tint = if (LocalHapiExtendedColors.current.isDark) {
@@ -87,8 +92,8 @@ internal fun AgentFlavorBadge(
 @Composable
 internal fun SessionOriginBadge(origin: String?, modifier: Modifier = Modifier) {
     val label = when (origin) {
-        "local-gui" -> "本地桌面"
-        "local-cli" -> "本地 CLI"
+        "local-gui" -> "电脑桌面"
+        "local-cli" -> "电脑终端"
         else -> null
     } ?: return
     Text(label, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -155,10 +160,12 @@ internal fun SessionWindowRow(
     onArchive: (() -> Unit)? = null,
     onUnarchive: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    followUp: FollowUpAction? = null,
     showFlavorBadge: Boolean = true,
     searchSnippet: String? = null,
     matchStart: Int = -1,
     matchEnd: Int = -1,
+    onConfiguration: (() -> Unit)? = null,
 ) {
     val status = sessionDisplayStatus(session, offline)
     val shortTitle = sessionShortTitle(session)
@@ -206,8 +213,16 @@ internal fun SessionWindowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (showFlavorBadge) {
-                        AgentFlavorIcon(flavor = session.metadata?.flavor, modifier = Modifier.size(14.dp))
-                        if (!compact) Text(agentDisplayName(session.metadata?.flavor), style = MaterialTheme.typography.labelSmall)
+                        val flavor = session.metadata?.flavor
+                        val icon = if (compact) Modifier.clearAndSetSemantics {
+                            contentDescription = agentDisplayName(flavor)
+                        } else Modifier
+                        AgentFlavorIcon(flavor = flavor, modifier = icon.size(14.dp))
+                        if (!compact) Text(
+                            agentDisplayName(flavor), style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 100.dp),
+                        )
                     }
                     if (!compact) SessionOriginBadge(session.metadata?.sessionOrigin)
                     Text(
@@ -257,11 +272,24 @@ internal fun SessionWindowRow(
                     )
                 }
             }
+            if (followUp?.marked == true) FollowUpButton(followUp)
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "更多操作", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (followUp != null) {
+                        DropdownMenuItem(
+                            text = { Text(followUp.label) },
+                            onClick = { menuOpen = false; followUp.open() },
+                        )
+                    }
+                    if (onConfiguration != null) {
+                        DropdownMenuItem(
+                            text = { Text("会话设置") },
+                            onClick = { menuOpen = false; onConfiguration() },
+                        )
+                    }
                     if (onUnarchive == null) {
                         if (onNewInDirectory != null && !session.metadata?.machineId.isNullOrBlank() &&
                             !session.metadata?.path.isNullOrBlank()) {
@@ -272,7 +300,13 @@ internal fun SessionWindowRow(
                         }
                         DropdownMenuItem(text = { Text("在灵动岛中关注") }, onClick = { menuOpen = false; onWatch() })
                         DropdownMenuItem(
-                            text = { Text(if (session.pinned == true) "取消置顶" else "置顶") },
+                            text = {
+                                Text(when {
+                                    session.globalPinned == true -> "取消全局置顶"
+                                    session.pinned == true -> "取消目录置顶"
+                                    else -> "目录置顶"
+                                })
+                            },
                             onClick = { menuOpen = false; onTogglePin() },
                         )
                         if (onRename != null) {

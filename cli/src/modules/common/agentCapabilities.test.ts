@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import dshCapabilities from '../../../../shared/fixtures/catalogs/dsh-capabilities.json'
+import { listDshModelsForMachine } from './dshModels'
 import {
     createTtlCache,
+    getDshCapabilities,
+    getMachineAgentCapabilities,
     parseAgyMcpListOutput,
     parseAgyPluginListOutput,
     parseCodexDeviceAuthOutput,
@@ -9,6 +13,39 @@ import {
 } from './agentCapabilities'
 import { buildAgyHeadlessArgs } from '@/agy/headless/agyHeadlessDriver'
 import { AgyPlannerAccumulator, parseAgyNdjsonLine } from '@/agy/headless/agyNdjsonParser'
+
+vi.mock('./dshModels', () => ({ listDshModelsForMachine: vi.fn() }))
+
+describe('DSH capabilities', () => {
+    it('publishes the same model and effort choices for a session and a machine', async () => {
+        const flash = '["deepseek-official","deepseek-flash"]'
+        const options = {
+            availableModels: [
+                { modelId: flash, name: 'DeepSeek-V41-Flash' },
+                { modelId: '["deepseek-official","deepseek-v4-pro"]', name: 'DeepSeek-V4-Pro' }
+            ],
+            currentModelId: flash,
+            currentEffort: '2',
+            effortOptions: [{ value: '', name: 'Provider default' }, { value: '2', name: 'High' }]
+        }
+        const now = vi.spyOn(Date, 'now').mockReturnValue(dshCapabilities.capabilities.fetchedAt)
+        try {
+            await expect(getDshCapabilities(options)).resolves.toEqual(dshCapabilities)
+            vi.mocked(listDshModelsForMachine).mockResolvedValueOnce({ success: true, ...options })
+            await expect(getMachineAgentCapabilities('dsh')).resolves.toEqual(dshCapabilities)
+        } finally {
+            now.mockRestore()
+        }
+    })
+
+    it('does not invent permission or execution choices if the machine probe fails', async () => {
+        vi.mocked(listDshModelsForMachine).mockResolvedValueOnce({ success: false, error: 'offline' })
+        await expect(getMachineAgentCapabilities('dsh')).resolves.toMatchObject({
+            success: false,
+            capabilities: { models: [], permissionModes: [], executionModes: [], currentExecutionMode: null }
+        })
+    })
+})
 
 describe('Stage 0 capabilities parsers & streaming primitives', () => {
     it('parses agy mcp list and plugin list output', () => {

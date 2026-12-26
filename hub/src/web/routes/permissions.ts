@@ -27,6 +27,11 @@ const denyBodySchema = z.object({
     decision: decisionSchema.optional()
 })
 
+// DSH resolves the explicit decision before the approve/deny flag. Unsupported
+// choices consume the pending ACP request as a cancellation if forwarded.
+const dshApproveBodySchema = z.object({ decision: z.literal('approved').optional() }).strict()
+const dshDenyBodySchema = z.object({ decision: z.enum(['denied', 'abort']).optional() }).strict()
+
 export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -55,6 +60,9 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
             return c.json({ error: 'Request not found' }, 404)
         }
 
+        if (session.metadata?.flavor === 'dsh' && !dshApproveBodySchema.safeParse(json).success) {
+            return c.json({ error: '此工具仅支持本次允许，请重新选择。' }, 400)
+        }
         const mode = parsed.data.mode
         if (mode !== undefined) {
             const flavor = session.metadata?.flavor ?? 'claude'
@@ -96,6 +104,9 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
         }
 
         const json = await c.req.json().catch(() => null)
+        if (session.metadata?.flavor === 'dsh' && !dshDenyBodySchema.safeParse(json).success) {
+            return c.json({ error: '此工具仅支持本次拒绝或中止，请重新选择。' }, 400)
+        }
         const parsed = denyBodySchema.safeParse(json ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)

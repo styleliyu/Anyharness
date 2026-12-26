@@ -79,6 +79,33 @@ data class SetSessionPinRequest(
     val mode: String,
 )
 
+/** Five required preconditions from the selected row for `POST /api/sessions/:id/cleanup`. */
+@Serializable
+data class CleanupSessionRequest(
+    val createdAt: Long,
+    val updatedAt: Long,
+    val metadataVersion: Long,
+    val agentStateVersion: Long,
+    val contentRevision: Long,
+) {
+    init {
+        require(valid(createdAt, updatedAt, metadataVersion, agentStateVersion, contentRevision))
+    }
+
+    companion object {
+        private fun valid(vararg values: Long) = values.all { it in 0L..9_007_199_254_740_991L }
+
+        fun from(summary: SessionSummary): CleanupSessionRequest? {
+            val created = summary.createdAt ?: return null
+            val revision = summary.contentRevision ?: return null
+            with(summary) {
+                if (!valid(created, updatedAt, metadataVersion, agentStateVersion, revision)) return null
+                return CleanupSessionRequest(created, updatedAt, metadataVersion, agentStateVersion, revision)
+            }
+        }
+    }
+}
+
 /** `POST /api/machines/:id/spawn` (`SpawnSessionRequestSchema`). */
 @Serializable
 data class SpawnSessionRequest(

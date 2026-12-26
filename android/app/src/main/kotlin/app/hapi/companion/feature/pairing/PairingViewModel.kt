@@ -10,6 +10,7 @@ import app.hapi.data.auth.HubUrls
 import app.hapi.protocol.pairing.BindLink
 import app.hapi.protocol.wire.SUPPORTED_PROTOCOL_VERSION
 import java.io.IOException
+import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -220,6 +221,7 @@ class PairingViewModel(
                     jwt = auth.token,
                     jwtObtainedAtMs = nowMs(),
                     lanUrl = lanUrl,
+                    localPairingId = UUID.randomUUID().toString(),
                 )
             )
         }

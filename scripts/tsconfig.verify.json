@@ -1,0 +1,9 @@
+{
+    "extends": "../tsconfig.base.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "types": ["node", "bun-types"],
+        "typeRoots": ["../shared/node_modules/@types", "../shared/node_modules"]
+    },
+    "include": ["verify-*.ts", "deliver-local*.ts", "android-test-results*.ts"]
+}

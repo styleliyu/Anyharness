@@ -38,7 +38,11 @@ internal fun CodexPlanActionsView(planId: String, interactions: ChatInteractions
     ) {
         state.error?.let { error ->
             Text(
-                error.detail ?: stringResource(R.string.chat_notice_request_failed),
+                if (error.detail == "This plan is no longer actionable. Refresh the conversation.") {
+                    "这份计划已失效，请刷新对话并查看最新计划。"
+                } else {
+                    "尚未确认计划是否开始执行。请先核对模式、队列和对话，避免重复提交。"
+                },
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.testTag("plan-error-$planId").semantics { liveRegion = LiveRegionMode.Polite },

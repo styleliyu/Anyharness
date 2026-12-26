@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,14 +28,14 @@ import kotlinx.coroutines.withContext
 
 enum class ViewerMode { DIFF, FILE }
 
+private const val MAX_SAVE_BYTES = 10 * 1024 * 1024
+
 /**
- * Fallback strings the viewer ViewModel needs (B-M5a Strings seam): defaults
- * are the pre-i18n English (JVM tests construct without arguments); production
- * passes resource-resolved values from the Navigation holder.
+ * Production passes resource-resolved labels from the Navigation holder.
  */
 class FileViewerStrings(
-    val loadDiffFailed: String = "Failed to load diff",
-    val readFileFailed: String = "Failed to read file",
+    val loadDiffFailed: String = "加载 Diff 失败",
+    val readFileFailed: String = "读取文件失败",
 )
 
 sealed interface DiffUiState {
@@ -54,12 +55,30 @@ sealed interface FileContentUiState {
     /** Undecodable or heuristically binary (web `isBinaryContent`). */
     data object Binary : FileContentUiState
 
-    data class Text(
+    // Identity distinguishes snapshots without comparing or hashing megabytes on the UI thread.
+    class Text(
         val text: String,
         /** Lowercased extension, fed to the `CodeBlock` highlighter. */
         val language: String?,
         val isMarkdown: Boolean,
-    ) : FileContentUiState
+    ) : FileContentUiState {
+        val preferReader = text.length > 128 * 1024 || exceedsLineBudget(text)
+
+        private fun exceedsLineBudget(text: String): Boolean {
+            var lines = 1
+            var start = 0
+            for (i in text.indices) {
+                if (text[i] == '\r' || text[i] == '\n') {
+                    if (text[i] != '\n' || i == 0 || text[i - 1] != '\r') lines++
+                    if (lines > 2_000) return true
+                    start = i + 1
+                } else if (i - start >= 8_192) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
 
     /** Raw image bytes for `BitmapFactory` (identity equality is fine here). */
     class Image(val bytes: ByteArray, val mimeType: String) : FileContentUiState
@@ -77,11 +96,15 @@ data class FileViewerUiState(
     val markdownPreview: Boolean = true,
     val sizeBytes: Long? = null,
     val modifiedAt: Long? = null,
-    /** Requested line from a chat citation; shown as a hint chip (no per-line highlight — see screen note). */
+    /** One-based source location from a chat citation. */
     val focusLine: Int? = null,
     /** Decoded file bytes (≤10 MiB) available for on-demand save via ACTION_CREATE_DOCUMENT (FR-5.2, RL-6). */
     val rawBytes: ByteArray? = null,
-)
+) {
+    val canSave: Boolean
+        get() = rawBytes != null && rawBytes.size <= MAX_SAVE_BYTES &&
+            (sizeBytes == null || sizeBytes <= MAX_SAVE_BYTES)
+}
 
 /**
  * One file, two modes (web `file.tsx`): **diff** — `git-diff-file` stdout
@@ -94,7 +117,7 @@ data class FileViewerUiState(
 class FileViewerViewModel(
     private val sessionId: String,
     private val path: String,
-    initialStaged: Boolean?,
+    private val initialStaged: Boolean?,
     initialMode: ViewerMode?,
     focusLine: Int?,
     private val gateway: FilesGateway,
@@ -105,12 +128,13 @@ class FileViewerViewModel(
     private val cacheDirOverride: File? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val originalPath: String? = null,
 ) {
     private val stateFlow = MutableStateFlow(
         FileViewerUiState(
             path = path,
             fileName = path.substringAfterLast('/').ifEmpty { path },
-            mode = initialMode ?: ViewerMode.DIFF,
+            mode = initialMode ?: if (focusLine != null) ViewerMode.FILE else ViewerMode.DIFF,
             staged = initialStaged ?: false,
             focusLine = focusLine,
         ),
@@ -118,17 +142,26 @@ class FileViewerViewModel(
     val state: StateFlow<FileViewerUiState> = stateFlow.asStateFlow()
 
     /** Explicit mode choice (initial `mode` arg or a chip tap) disables auto-fallback. */
-    private var modeChosen = initialMode != null
+    private var modeChosen = initialMode != null || originalPath != null
+    private var previewChoice: Boolean? = null
     private var started = false
     private var diffJob: Job? = null
     private var contentJob: Job? = null
+    private var pendingSave: ByteArray? = null
+
+    /** The picker can outlive both a cache refresh and an Activity recreation. */
+    @Synchronized
+    internal fun beginSave(displayed: FileViewerUiState): Boolean {
+        if (pendingSave != null || !displayed.canSave || displayed.rawBytes !== state.value.rawBytes) return false
+        pendingSave = displayed.rawBytes
+        return true
+    }
+
+    @Synchronized
+    internal fun takeSaveBytes(): ByteArray? = pendingSave.also { pendingSave = null }
 
     private fun fileCacheKey(): String? = cacheHubUrl?.let { hub ->
         FilePreviewCache.buildKey(hub, sessionId, path, mode = "file", staged = null)
-    }
-
-    private fun diffCacheKey(staged: Boolean): String? = cacheHubUrl?.let { hub ->
-        FilePreviewCache.buildKey(hub, sessionId, path, mode = "diff", staged = staged)
     }
 
     fun start() {
@@ -143,29 +176,41 @@ class FileViewerViewModel(
         loadContent(forceRefresh = true)
     }
 
+    @Synchronized
     fun setMode(mode: ViewerMode) {
         modeChosen = true
         stateFlow.update { it.copy(mode = mode) }
     }
 
     /** Staged/unstaged toggle: reloads the diff for the other side. */
+    @Synchronized
     fun setStaged(staged: Boolean) {
         if (stateFlow.value.staged == staged) return
-        stateFlow.update { it.copy(staged = staged) }
+        if (stateFlow.value.mode == ViewerMode.DIFF) modeChosen = true
+        stateFlow.update { it.copy(staged = staged, diff = DiffUiState.Loading) }
         loadDiff(forceRefresh = false)
     }
 
+    @Synchronized
     fun setMarkdownPreview(preview: Boolean) {
+        previewChoice = preview
         stateFlow.update { it.copy(markdownPreview = preview) }
     }
 
     // ---------------------------------------------------------------- diff --
 
+    @Synchronized
     private fun loadDiff(forceRefresh: Boolean = false) {
         diffJob?.cancel()
         val staged = stateFlow.value.staged
-        val cacheKey = diffCacheKey(staged)
+        val source = originalPath.takeIf { initialStaged == staged }
+        val cacheKey = cacheHubUrl?.let { FilePreviewCache.diffKey(it, sessionId, path, staged, source) }
         diffJob = scope.launch {
+            fun publish(diff: DiffUiState) = synchronized(this@FileViewerViewModel) {
+                ensureActive()
+                stateFlow.update { it.copy(diff = diff) }
+                autoSelectMode()
+            }
             val cachedDiffStdout = if (!forceRefresh && cacheKey != null) {
                 withContext(ioDispatcher) { FilePreviewCache.get(cacheContext, cacheKey, cacheDirOverride)?.content }
             } else {
@@ -177,45 +222,67 @@ class FileViewerViewModel(
                     if (cachedDiffStdout.isEmpty()) DiffUiState.Empty
                     else UnifiedDiffParser.parse(cachedDiffStdout).let { if (it.isEmpty()) DiffUiState.Empty else DiffUiState.Ready(it) }
                 }
-                stateFlow.update { it.copy(diff = cachedState) }
-                autoSelectMode()
+                publish(cachedState)
             } else {
-                stateFlow.update { it.copy(diff = DiffUiState.Loading) }
+                publish(DiffUiState.Loading)
             }
             val diff = try {
-                val response = gateway.gitDiffFile(sessionId, path, staged)
+                val response = gateway.gitDiffFile(sessionId, path, staged, source)
+                ensureActive()
                 when {
                     !response.success ->
-                        if (hadCache) return@launch
-                        else DiffUiState.Failed(response.error ?: response.stderr ?: strings.loadDiffFailed)
+                        if (source != null) DiffUiState.Failed(RENAME_CHANGED)
+                        else if (hadCache) return@launch
+                        else DiffUiState.Failed(fileFailureMessage(strings.loadDiffFailed, response.error ?: response.stderr))
+                    source != null && response.stdout.isNullOrEmpty() -> DiffUiState.Failed(RENAME_CHANGED)
                     response.stdout.isNullOrEmpty() -> {
                         if (cacheKey != null) withContext(ioDispatcher) { FilePreviewCache.put(cacheContext, cacheKey, "", cacheDirOverride) }
                         DiffUiState.Empty
                     }
                     else -> {
                         val stdout = response.stdout.orEmpty()
-                        if (cacheKey != null) withContext(ioDispatcher) { FilePreviewCache.put(cacheContext, cacheKey, stdout, cacheDirOverride) }
                         val files = withContext(computeDispatcher) { UnifiedDiffParser.parse(stdout) }
-                        if (files.isEmpty()) DiffUiState.Empty else DiffUiState.Ready(files)
+                        if (!files.matchesRename(path, source)) {
+                            DiffUiState.Failed(RENAME_CHANGED)
+                        } else {
+                            if (cacheKey != null) withContext(ioDispatcher) {
+                                FilePreviewCache.put(cacheContext, cacheKey, stdout, cacheDirOverride)
+                            }
+                            if (files.isEmpty()) DiffUiState.Empty else DiffUiState.Ready(files)
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (hadCache) return@launch
-                DiffUiState.Failed(e.message ?: strings.loadDiffFailed)
+                DiffUiState.Failed(fileFailureMessage(strings.loadDiffFailed, cause = e))
             }
-            stateFlow.update { it.copy(diff = diff) }
-            autoSelectMode()
+            publish(diff)
         }
     }
 
     // ------------------------------------------------------------- content --
 
+    @Synchronized
     private fun loadContent(forceRefresh: Boolean = false) {
         contentJob?.cancel()
         val cacheKey = fileCacheKey()
         contentJob = scope.launch {
+            fun publish(decoded: DecodedContent) = synchronized(this@FileViewerViewModel) {
+                ensureActive()
+                val text = decoded.state as? FileContentUiState.Text
+                stateFlow.update {
+                    it.copy(
+                        content = decoded.state,
+                        sizeBytes = decoded.size,
+                        modifiedAt = decoded.modified,
+                        rawBytes = decoded.rawBytes,
+                        markdownPreview = previewChoice ?: (text?.preferReader != true),
+                    )
+                }
+                autoSelectMode()
+            }
             val cachedResponse = if (!forceRefresh && cacheKey != null) {
                 withContext(ioDispatcher) { FilePreviewCache.getFileResponse(cacheContext, cacheKey, cacheDirOverride) }
             } else {
@@ -223,16 +290,7 @@ class FileViewerViewModel(
             }
             val hadCache = cachedResponse != null
             if (cachedResponse != null) {
-                val decoded = withContext(computeDispatcher) { decodeContent(cachedResponse) }
-                stateFlow.update {
-                    it.copy(
-                        content = decoded.state,
-                        sizeBytes = decoded.size,
-                        modifiedAt = decoded.modified,
-                        rawBytes = decoded.rawBytes,
-                    )
-                }
-                autoSelectMode()
+                publish(withContext(computeDispatcher) { decodeContent(cachedResponse) })
             }
             val response = try {
                 gateway.readFile(sessionId, path)
@@ -241,25 +299,15 @@ class FileViewerViewModel(
             } catch (e: ApiError) {
                 if (hadCache) return@launch
                 val (message, size) = formatReadApiError(e)
-                stateFlow.update {
-                    it.copy(
-                        content = FileContentUiState.Failed(message),
-                        sizeBytes = size ?: it.sizeBytes,
-                        rawBytes = null,
-                    )
-                }
-                autoSelectMode()
+                publish(DecodedContent(FileContentUiState.Failed(message), size, null))
                 return@launch
             } catch (e: Exception) {
                 if (hadCache) return@launch
-                stateFlow.update {
-                    it.copy(
-                        content = FileContentUiState.Failed(e.message ?: strings.readFileFailed),
-                        rawBytes = null,
-                    )
-                }
+                val message = fileFailureMessage(strings.readFileFailed, cause = e)
+                publish(DecodedContent(FileContentUiState.Failed(message), null, null))
                 return@launch
             }
+            ensureActive()
             if (response.success && cacheKey != null) {
                 withContext(ioDispatcher) { FilePreviewCache.putFileResponse(cacheContext, cacheKey, response, cacheDirOverride) }
             }
@@ -270,38 +318,27 @@ class FileViewerViewModel(
                 response.size == cachedResponse.size &&
                 response.content == cachedResponse.content
             if (!unchanged) {
-                val content = withContext(computeDispatcher) { decodeContent(response) }
-                stateFlow.update {
-                    it.copy(
-                        content = content.state,
-                        sizeBytes = content.size,
-                        modifiedAt = content.modified,
-                        rawBytes = content.rawBytes,
-                    )
-                }
-                autoSelectMode()
+                publish(withContext(computeDispatcher) { decodeContent(response) })
             }
         }
     }
 
     private fun formatReadApiError(error: ApiError): Pair<String, Long?> {
-        val parsedSize = error.body?.let { body ->
-            runCatching { Json.parseToJsonElement(body).objOrNull?.get("size")?.jsonPrimitive?.longOrNull }.getOrNull()
+        if (error.code == "outside_workspace" || error.status == 403) return OUTSIDE_WORKSPACE to null
+        if (error.status != 413 && error.code != "file_too_large") {
+            return fileFailureMessage(strings.readFileFailed, cause = error) to null
         }
-        return when {
-            error.status == 413 || error.code == "file_too_large" -> {
-                val sizeLabel = parsedSize?.let { String.format(java.util.Locale.US, "%.1f MiB", it / (1024.0 * 1024.0)) }
-                val message = if (sizeLabel != null) {
-                    "文件大小约 $sizeLabel，超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
-                } else {
-                    "文件超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
-                }
-                message to parsedSize
-            }
-            error.status == 403 || error.code == "outside_workspace" ->
-                "该文件路径超出电脑授权的工作区范围，已拦截访问。" to null
-            else -> (error.message ?: strings.readFileFailed) to parsedSize
+        val size = error.body?.takeIf { it.length <= 4096 && it.count { ch -> ch == '[' || ch == '{' } <= 16 }?.let { body ->
+            runCatching { Json.parseToJsonElement(body).objOrNull?.get("size")?.jsonPrimitive?.longOrNull }
+                .getOrNull()?.takeIf { it >= 0L }
         }
+        return fileSizeWarning(size) to size
+    }
+
+    private fun fileSizeWarning(size: Long?): String {
+        val label = size?.let { String.format(java.util.Locale.US, "%.1f MiB", it / (1024.0 * 1024.0)) }
+        val prefix = if (label == null) "文件" else "文件大小约 $label，"
+        return "${prefix}超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
     }
 
     private class DecodedContent(
@@ -314,13 +351,10 @@ class FileViewerViewModel(
     private fun decodeContent(response: FileReadResponse): DecodedContent {
         if (!response.success) {
             val message = when {
-                response.code == "file_too_large" || response.error?.contains("too large", ignoreCase = true) == true -> {
-                    val sizeLabel = response.size?.let { String.format(java.util.Locale.US, "%.1f MiB", it / (1024.0 * 1024.0)) }
-                    if (sizeLabel != null) "文件大小约 $sizeLabel，超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
-                    else "文件超过手机端 10 MiB 轻量传输上限，已拦截以节省流量与内存。"
-                }
-                response.code == "outside_workspace" -> "该文件路径超出电脑授权的工作区范围，已拦截访问。"
-                else -> response.error ?: strings.readFileFailed
+                response.code == "outside_workspace" -> OUTSIDE_WORKSPACE
+                response.code == "file_too_large" || response.error?.take(512)?.contains("too large", ignoreCase = true) == true ->
+                    fileSizeWarning(response.size)
+                else -> fileFailureMessage(strings.readFileFailed, response.error)
             }
             return DecodedContent(
                 FileContentUiState.Failed(message),

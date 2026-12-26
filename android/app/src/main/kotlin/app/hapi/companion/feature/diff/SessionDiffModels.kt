@@ -6,6 +6,8 @@ import app.hapi.companion.di.HubGraph
 import app.hapi.companion.feature.files.ApiFilesGateway
 import app.hapi.companion.feature.files.FilePreviewCache
 import app.hapi.companion.feature.files.FilesGateway
+import app.hapi.companion.feature.files.RENAME_CHANGED
+import app.hapi.companion.feature.files.fileFailureMessage
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.UserTextBlock
@@ -17,8 +19,10 @@ import app.hapi.protocol.git.GitStatusParser
 import app.hapi.protocol.git.UnifiedDiffParser
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -41,7 +45,17 @@ data class DiffReviewComment(
     val endLine: Int,
     val snippet: String,
     val comment: String,
-)
+    val staged: Boolean = false,
+    val snapshotId: String = "",
+    val inserted: Boolean = false,
+    val sourceFingerprint: String? = null,
+    val sourceUnverified: Boolean = false,
+) {
+    fun needsRecheck(currentSnapshot: String): Boolean = snapshotId != currentSnapshot || sourceUnverified
+
+    val side: String get() = if (staged) "已暂存" else "未暂存"
+    val lines: String get() = if (startLine == endLine) "L$startLine" else "L$startLine-L$endLine"
+}
 
 /**
  * Cross-agent `LAST_TURN` file path collector (`DESIGN#arch-stage1` §3.1):
@@ -125,9 +139,19 @@ object DiffScopeCollector {
         basePath: String?,
     ): List<GitFileStatus> {
         if (scope == DiffScope.UNCOMMITTED || lastTurnPaths.isEmpty()) return allFiles
+        // Preserve path-component suffix matching for workers whose reported roots differ.
+        // Build the reverse lookup only if exact lookup misses, never scan all paths per file.
+        val suffixes by lazy(LazyThreadSafetyMode.NONE) {
+            buildSet<String> {
+                for (path in lastTurnPaths) {
+                    for (offset in path.indices) if (path[offset] == '/') add(path.substring(offset + 1))
+                }
+            }
+        }
         val filtered = allFiles.filter { file ->
             val norm = normalizeRelativePath(file.fullPath, basePath) ?: file.fullPath
-            norm in lastTurnPaths || lastTurnPaths.any { it.endsWith("/$norm") || norm.endsWith("/$it") }
+            norm in lastTurnPaths || norm in suffixes ||
+                norm.indices.any { norm[it] == '/' && norm.substring(it + 1) in lastTurnPaths }
         }
         return filtered.ifEmpty { allFiles }
     }
@@ -147,33 +171,37 @@ object DiffScopeCollector {
 
 /** Formats single or multi-file diff review comments into structured Markdown for the Agent. */
 object DiffReviewFormatter {
-    fun formatSingle(item: DiffReviewComment): String = buildString {
-        val lineRef = if (item.startLine == item.endLine) "L${item.startLine}" else "L${item.startLine}-L${item.endLine}"
-        append("请修改 `${item.path}:$lineRef`：\n")
-        if (item.snippet.isNotBlank()) {
-            append("```diff\n")
-            append(item.snippet.trimEnd())
-            append("\n```\n")
-        }
-        append("意见：").append(item.comment.trim())
-    }
+    fun formatSingle(item: DiffReviewComment): String = "请修改 " + formatItem(item)
 
     fun formatBatch(items: List<DiffReviewComment>): String {
         if (items.isEmpty()) return ""
         if (items.size == 1) return formatSingle(items.first())
         return buildString {
-            append("请按以下 ${items.size} 条代码审查意见统一修改：\n\n")
+            append("请按以下 ${items.size} 条代码审查意见统一修改：")
             items.forEachIndexed { idx, item ->
-                val lineRef = if (item.startLine == item.endLine) "L${item.startLine}" else "L${item.startLine}-L${item.endLine}"
-                append("${idx + 1}. `${item.path}:$lineRef`\n")
-                if (item.snippet.isNotBlank()) {
-                    append("```diff\n")
-                    append(item.snippet.trimEnd())
-                    append("\n```\n")
-                }
-                append("   意见：").append(item.comment.trim()).append("\n\n")
+                append("\n\n${idx + 1}. ").append(formatItem(item))
             }
-        }.trimEnd()
+        }
+    }
+
+    private fun formatItem(item: DiffReviewComment): String = buildString {
+        val ticks = delimiter(item.path, 1)
+        append("$ticks${item.path}:${item.lines}$ticks（审阅时${item.side}）\n")
+        if (item.snippet.isNotEmpty()) {
+            val fence = delimiter(item.snippet, 3)
+            append(fence).append("diff\n").append(item.snippet).append('\n').append(fence).append('\n')
+        }
+        append("意见：").append(item.comment.trim())
+    }
+
+    private fun delimiter(text: String, minimum: Int): String {
+        var width = minimum
+        var run = 0
+        for (ch in text) {
+            run = if (ch == '`') run + 1 else 0
+            if (run >= width) width = run + 1
+        }
+        return "`".repeat(width)
     }
 }
 
@@ -190,21 +218,23 @@ internal suspend fun fetchSessionGitChanges(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Exception) {
-        return null to (failure.message ?: "无法读取 Git 状态")
+        return null to fileFailureMessage("无法读取 Git 状态", cause = failure)
     }
     if (!statusResult.success) {
-        return null to (statusResult.error ?: statusResult.stderr ?: "当前目录不是 Git 仓库")
+        return null to fileFailureMessage("无法读取 Git 状态", statusResult.error ?: statusResult.stderr)
     }
     val (unstaged, staged) = coroutineScope {
         val u = async { runCatching { gateway.gitDiffNumstat(sessionId, staged = false) }.getOrNull() }
         val s = async { runCatching { gateway.gitDiffNumstat(sessionId, staged = true) }.getOrNull() }
         u.await() to s.await()
     }
-    val parsed = GitStatusParser.buildGitStatusFiles(
-        statusOutput = statusResult.stdout.orEmpty(),
-        unstagedDiffOutput = if (unstaged?.success == true) unstaged.stdout.orEmpty() else "",
-        stagedDiffOutput = if (staged?.success == true) staged.stdout.orEmpty() else "",
-    )
+    val parsed = withContext(Dispatchers.Default) {
+        GitStatusParser.buildGitStatusFiles(
+            statusOutput = statusResult.stdout.orEmpty(),
+            unstagedDiffOutput = if (unstaged?.success == true) unstaged.stdout.orEmpty() else "",
+            stagedDiffOutput = if (staged?.success == true) staged.stdout.orEmpty() else "",
+        )
+    }
     return parsed to null
 }
 
@@ -214,41 +244,45 @@ internal suspend fun fetchSessionGitChanges(
     sessionId: String,
 ): Pair<GitStatusFiles?, String?> = fetchSessionGitChanges(ApiFilesGateway(hub.session.api), sessionId)
 
-/**
- * Loads and parses a single file's unified diff via [FilesGateway], reusing the shared
- * [FilePreviewCache] (same cache key as [app.hapi.companion.feature.files.FileViewerViewModel])
- * so switching between `[改动]` and full-file Diff view avoids redundant Hub/CLI RPCs.
- */
+/** A failed live read can return a cached, read-only preview together with its error. */
 internal suspend fun fetchSessionFileDiff(
     gateway: FilesGateway,
-    hubUrl: String,
+    hubUrl: String?,
     sessionId: String,
     path: String,
     staged: Boolean,
     cacheContext: Context? = null,
     forceRefresh: Boolean = false,
     cacheDirOverride: File? = null,
-): Pair<List<DiffFile>?, String?> {
-    val cacheKey = FilePreviewCache.buildKey(hubUrl, sessionId, path, mode = "diff", staged = staged)
-    if (!forceRefresh) {
-        val cached = FilePreviewCache.get(cacheContext, cacheKey, overrideDir = cacheDirOverride)?.content
-        if (cached != null) {
-            return UnifiedDiffParser.parse(cached) to null
-        }
+    originalPath: String? = null,
+): SessionFileDiff {
+    val cacheKey = hubUrl?.let { FilePreviewCache.diffKey(it, sessionId, path, staged, originalPath) }
+    suspend fun readCache(): List<DiffFile>? {
+        if (cacheKey == null) return null
+        val cached = withContext(Dispatchers.IO) {
+            FilePreviewCache.get(cacheContext, cacheKey, overrideDir = cacheDirOverride)?.content
+        } ?: return null
+        return withContext(Dispatchers.Default) { UnifiedDiffParser.parse(cached) }
     }
+    if (!forceRefresh) readCache()?.let { return SessionFileDiff(it, null) }
     val response = try {
-        gateway.gitDiffFile(sessionId, path, staged)
+        gateway.gitDiffFile(sessionId, path, staged, originalPath)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Exception) {
-        return null to (failure.message ?: "无法读取文件改动")
+        return SessionFileDiff(readCache(), fileFailureMessage("无法读取文件改动", cause = failure))
     }
     if (!response.success) {
-        return null to (response.error ?: response.stderr ?: "无法读取文件改动")
+        if (originalPath != null) return SessionFileDiff(readCache(), RENAME_CHANGED)
+        return SessionFileDiff(readCache(), fileFailureMessage("无法读取文件改动", response.error ?: response.stderr))
     }
     val rawDiff = response.stdout.orEmpty()
-    FilePreviewCache.put(cacheContext, cacheKey, rawDiff, overrideDir = cacheDirOverride)
-    return UnifiedDiffParser.parse(rawDiff) to null
+    val result = withContext(Dispatchers.Default) { parseLiveDiff(path, originalPath, rawDiff) }
+    if (result.error != null) return result
+    if (cacheKey != null) withContext(Dispatchers.IO) {
+        FilePreviewCache.put(cacheContext, cacheKey, rawDiff, overrideDir = cacheDirOverride)
+    }
+    return result
 }
 
 /**
@@ -257,16 +291,19 @@ internal suspend fun fetchSessionFileDiff(
  */
 internal suspend fun fetchFileLinesForGap(
     gateway: FilesGateway,
-    hubUrl: String,
+    hubUrl: String?,
     sessionId: String,
     path: String,
     cacheContext: Context? = null,
     cacheDirOverride: File? = null,
+    forceRefresh: Boolean = false,
 ): List<String>? {
-    val cacheKey = FilePreviewCache.buildKey(hubUrl, sessionId, path, mode = "file", staged = false)
-    val cached = FilePreviewCache.get(cacheContext, cacheKey, overrideDir = cacheDirOverride)?.content
+    val cacheKey = hubUrl?.let { FilePreviewCache.buildKey(it, sessionId, path, mode = "file", staged = false) }
+    val cached = if (cacheKey == null || forceRefresh) null else withContext(Dispatchers.IO) {
+        FilePreviewCache.get(cacheContext, cacheKey, overrideDir = cacheDirOverride)?.content
+    }
     if (cached != null) {
-        return cached.replace("\r\n", "\n").split('\n')
+        return withContext(Dispatchers.Default) { cached.replace("\r\n", "\n").split('\n') }
     }
     val response = try {
         gateway.readFile(sessionId, path)
@@ -276,9 +313,11 @@ internal suspend fun fetchFileLinesForGap(
         return null
     }
     if (!response.success || response.content == null) return null
-    val decoded = runCatching {
-        String(Base64.decode(response.content, Base64.DEFAULT), Charsets.UTF_8)
-    }.getOrNull() ?: return null
-    FilePreviewCache.put(cacheContext, cacheKey, decoded, overrideDir = cacheDirOverride)
-    return decoded.replace("\r\n", "\n").split('\n')
+    return withContext(Dispatchers.IO) {
+        val decoded = runCatching {
+            String(Base64.decode(response.content, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull() ?: return@withContext null
+        if (cacheKey != null) FilePreviewCache.put(cacheContext, cacheKey, decoded, overrideDir = cacheDirOverride)
+        decoded.replace("\r\n", "\n").split('\n')
+    }
 }

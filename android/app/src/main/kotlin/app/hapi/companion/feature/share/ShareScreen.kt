@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -36,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,8 +48,31 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
+import app.hapi.companion.feature.files.formatFileSize
 import app.hapi.companion.feature.sessions.SessionListViewModel
+import app.hapi.companion.feature.sessions.SessionRowUi
 import app.hapi.companion.ui.components.AgentFlavorIcon
+
+@Composable
+private fun computerLabel(url: String, index: Int): String {
+    val address = remember(url) {
+        val uri = Uri.parse(url)
+        uri.encodedAuthority?.substringAfterLast('@')?.takeIf {
+            uri.scheme in listOf("https", "http") && it.isNotBlank() && it.none(Char::isWhitespace)
+        }
+    }
+    return address ?: stringResource(R.string.share_computer, index.coerceAtLeast(0) + 1)
+}
+
+@Composable
+private fun ShareDestination(row: SessionRowUi, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(stringResource(R.string.share_target_name, row.title), style = MaterialTheme.typography.titleSmall)
+        val directory = row.summary.metadata?.path?.takeIf(String::isNotBlank) ?: row.meta
+        val context = listOfNotNull(row.machine?.label, directory).joinToString(" · ")
+        if (context.isNotBlank()) Text(context, style = MaterialTheme.typography.bodySmall)
+    }
+}
 
 /** A destination picker; list management actions deliberately stay on Home. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,9 +88,15 @@ fun ShareScreen(
     onRemoveFile: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
-    val list by sessions.uiState.collectAsState()
-    val selection by target.state.collectAsState()
-    var hubMenu by remember { mutableStateOf(false) }
+    val list by key(sessions) { sessions.uiState.collectAsState() }
+    val selection by key(target) { target.state.collectAsState() }
+    var hubMenu by remember(target) { mutableStateOf(false) }
+    var selectedRow by remember(target, batch.id) { mutableStateOf<SessionRowUi?>(null) }
+    val selectedId = selection.confirmSessionId ?: selection.failedSessionId
+    val destination = if (selectedId == null) null else {
+        list.rows.firstOrNull { it.id == selectedId } ?: selectedRow?.takeIf { it.id == selectedId }
+    }
+    val nonEmptyRows = remember(list.rows) { list.rows.filter { it.summary.active || it.summary.hasConversationContent } }
     BackHandler(onBack = onCancel)
     DisposableEffect(sessions) {
         sessions.start()
@@ -81,13 +113,13 @@ fun ShareScreen(
                     Column {
                         TextButton(onClick = { hubMenu = true }, enabled = !selection.busy,
                             modifier = Modifier.testTag("share-hub")) {
-                            Text(Uri.parse(hubUrl).authority ?: hubUrl, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            Text(computerLabel(hubUrl, pairedHubs.indexOf(hubUrl)), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 160.dp))
                         }
                         DropdownMenu(expanded = hubMenu, onDismissRequest = { hubMenu = false }) {
-                            pairedHubs.forEach { hub ->
+                            pairedHubs.forEachIndexed { index, hub ->
                                 DropdownMenuItem(
-                                    text = { Text(Uri.parse(hub).authority ?: hub) },
+                                    text = { Text(computerLabel(hub, index)) },
                                     trailingIcon = { if (hub == hubUrl) Icon(Icons.Default.Check, null) },
                                     onClick = { hubMenu = false; onSwitchHub(hub) },
                                 )
@@ -104,22 +136,30 @@ fun ShareScreen(
                     modifier = Modifier.padding(16.dp))
             }
             items(batch.files, key = { it.id }) { file ->
+                val failed = file.status != SharedFileStatus.Ready && file.status != SharedFileStatus.Copying
                 ListItem(
                     headlineContent = { Text(file.filename, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = { Text(when (file.status) {
-                        SharedFileStatus.Copying -> stringResource(R.string.share_copying)
-                        SharedFileStatus.Ready -> "${file.size / 1024} KiB"
-                        SharedFileStatus.TooLarge -> stringResource(R.string.share_too_large)
-                        SharedFileStatus.Unreadable -> stringResource(R.string.share_unreadable)
-                        SharedFileStatus.Interrupted -> stringResource(R.string.share_interrupted)
-                    }) },
-                    trailingContent = {
-                        Row {
-                            if (file.status !in setOf(SharedFileStatus.Ready, SharedFileStatus.Copying)) {
+                    supportingContent = {
+                        Column {
+                            Text(when (file.status) {
+                                SharedFileStatus.Copying -> stringResource(R.string.share_copying)
+                                SharedFileStatus.Ready -> formatFileSize(file.size).orEmpty()
+                                SharedFileStatus.TooLarge -> stringResource(R.string.share_too_large)
+                                SharedFileStatus.Unreadable -> stringResource(R.string.share_unreadable)
+                                SharedFileStatus.Interrupted -> stringResource(R.string.share_interrupted)
+                            })
+                            if (failed) Row {
                                 TextButton(onClick = { onRetryFile(file.id) }, enabled = !selection.busy) {
                                     Text(stringResource(R.string.share_retry))
                                 }
+                                TextButton(onClick = { onRemoveFile(file.id) }, enabled = !selection.busy) {
+                                    Text(stringResource(R.string.share_remove))
+                                }
                             }
+                        }
+                    },
+                    trailingContent = if (failed) null else {
+                        {
                             TextButton(onClick = { onRemoveFile(file.id) }, enabled = !selection.busy) {
                                 Text(stringResource(R.string.share_remove))
                             }
@@ -143,17 +183,17 @@ fun ShareScreen(
                 )
                 if (list.isOffline) Text(stringResource(R.string.share_offline),
                     color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
-                if (selection.failedSessionId != null) {
+                selection.failedSessionId?.let { failedId ->
+                    destination?.let { ShareDestination(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                     Text(selection.error ?: stringResource(R.string.share_target_failed),
-                        color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
-                    TextButton(onClick = { target.select(selection.failedSessionId!!) }) {
+                        color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
+                    TextButton(enabled = batch.canImport && !selection.busy, onClick = { target.select(failedId) }) {
                         Text(stringResource(R.string.share_retry))
                     }
                 }
                 if (list.isRefreshing && !list.hasLoaded) CircularProgressIndicator(Modifier.padding(16.dp))
-                else if (list.rows.isEmpty()) Text(stringResource(R.string.share_no_sessions), modifier = Modifier.padding(16.dp))
+                else if (nonEmptyRows.isEmpty() && !list.isOffline) Text(stringResource(R.string.share_no_sessions), modifier = Modifier.padding(16.dp))
             }
-            val nonEmptyRows = list.rows.filter { it.summary.active || it.summary.hasConversationContent }
             items(nonEmptyRows, key = { "session:${it.id}" }) { row ->
                 ListItem(
                     headlineContent = { Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
@@ -164,7 +204,10 @@ fun ShareScreen(
                         if (!row.summary.active) Text(stringResource(R.string.share_restore_label))
                     } },
                     leadingContent = { AgentFlavorIcon(row.flavor) },
-                    modifier = Modifier.clickable(enabled = batch.canImport && !selection.busy) { target.select(row.id) }
+                    modifier = Modifier.clickable(enabled = batch.canImport && !selection.busy) {
+                        selectedRow = row
+                        target.select(row.id)
+                    }
                         .testTag("share-session-${row.id}"),
                 )
             }
@@ -174,8 +217,14 @@ fun ShareScreen(
         AlertDialog(
             onDismissRequest = target::dismissConfirmation,
             title = { Text(stringResource(R.string.share_restore_title)) },
-            text = { Text(stringResource(R.string.share_restore_message)) },
-            confirmButton = { TextButton(onClick = { target.select(sessionId, confirmReopen = true) }) {
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    destination?.let { ShareDestination(it) }
+                    Text(stringResource(R.string.share_restore_message))
+                }
+            },
+            confirmButton = { TextButton(enabled = batch.canImport && !selection.busy,
+                onClick = { target.select(sessionId, confirmReopen = true) }) {
                 Text(stringResource(R.string.share_restore_confirm))
             } },
             dismissButton = { TextButton(onClick = target::dismissConfirmation) { Text(stringResource(R.string.share_cancel)) } },

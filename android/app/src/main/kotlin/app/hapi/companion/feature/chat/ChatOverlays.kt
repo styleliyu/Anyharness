@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -99,6 +100,7 @@ internal fun WindowStatusPopover(
     onCopySessionId: (String) -> Unit,
     onOpenFiles: () -> Unit,
     onOpenChatSearch: () -> Unit,
+    onOpenAgentRuns: (() -> Unit)?,
     onJumpToTop: () -> Unit,
     onJumpToPendingApproval: (() -> Unit)?,
     onExportMarkdown: () -> Unit,
@@ -178,11 +180,7 @@ internal fun WindowStatusPopover(
                     },
                 ) {
                     Text(
-                        text = if (header.bridgeTarget != null && header.bridgeChannel == "desktop-bridge") {
-                            "$bridgeLabel · ${header.bridgeTarget}"
-                        } else {
-                            bridgeLabel
-                        },
+                        text = bridgeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (header.bridgeChannel == "desktop-bridge" && header.active) {
                             MaterialTheme.colorScheme.onPrimaryContainer
@@ -193,28 +191,13 @@ internal fun WindowStatusPopover(
                     )
                 }
             }
-            header.fullPath?.takeIf { it.isNotBlank() }?.let { fullPath ->
-                Text(
-                    text = fullPath,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.MiddleEllipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onDismiss()
-                            onCopyPath(fullPath)
-                        }
-                        .padding(vertical = 2.dp),
-                )
-            }
         }
 
         val originLabel = when (header.sessionOrigin) {
-            "local-gui" -> "来源：电脑本地桌面"
-            "local-cli" -> "来源：电脑本地 CLI"
-            else -> "来源：AnyHarness 远端操控"
+            "local-gui" -> "在电脑桌面打开"
+            "local-cli" -> "在电脑终端打开"
+            "remote" -> "通过 AnyHarness 打开"
+            else -> null
         }
         val codexQuotas = usageSummary?.quotaWindows
             ?.filter { it.agent.equals("codex", ignoreCase = true) }
@@ -230,7 +213,7 @@ internal fun WindowStatusPopover(
                 .padding(horizontal = 14.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
+            if (originLabel != null) Text(
                 text = originLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -316,7 +299,7 @@ internal fun WindowStatusPopover(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "DSH 余额 ${bal ?: "—"}",
+                                        text = "DeepSeek 余额 ${bal ?: "—"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -332,20 +315,6 @@ internal fun WindowStatusPopover(
                         }
                     }
                 }
-            }
-            header.nativeSessionId?.takeIf { it.isNotBlank() }?.let { nativeId ->
-                Text(
-                    text = "原生会话 #${nativeId.take(12)}（点按复制）",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.hapi.hint,
-                    modifier = Modifier
-                        .clickable {
-                            onDismiss()
-                            onCopySessionId(nativeId)
-                        }
-                        .padding(vertical = 2.dp),
-                )
             }
         }
 
@@ -392,6 +361,18 @@ internal fun WindowStatusPopover(
             text = { Text("对话内搜索") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = onOpenChatSearch,
+        )
+        if (onOpenAgentRuns != null) {
+            DropdownMenuItem(
+                text = { Text("子代理记录") },
+                leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = onOpenAgentRuns,
+            )
+        }
+        ChatWindowDetails(
+            header = header,
+            onCopyPath = { onDismiss(); onCopyPath(it) },
+            onCopySessionId = { onDismiss(); onCopySessionId(it) },
         )
         DropdownMenuItem(
             text = { Text("跳回顶部") },
@@ -442,30 +423,66 @@ internal fun WindowStatusPopover(
     }
 }
 
-// Hub detail text takes precedence over client fallback strings.
+@Composable
+internal fun ChatWindowDetails(
+    header: ChatHeaderUi,
+    onCopyPath: (String) -> Unit,
+    onCopySessionId: (String) -> Unit,
+) {
+    val path = header.fullPath?.takeIf { it.isNotBlank() }
+    val session = header.nativeSessionId?.takeIf { it.isNotBlank() }
+    if (path == null && session == null) return
+    var showDetails by remember(path, session) { mutableStateOf(false) }
+    DropdownMenuItem(
+        text = { Text(if (showDetails) "收起技术信息" else "技术信息") },
+        onClick = { showDetails = !showDetails },
+    )
+    if (showDetails) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (path != null) {
+                Text("工作目录", style = MaterialTheme.typography.labelMedium)
+                Text(path, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { onCopyPath(path) }) { Text("复制完整路径") }
+            }
+            if (session != null) {
+                Text("原生会话 ID", style = MaterialTheme.typography.labelMedium)
+                Text(session, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                TextButton(onClick = { onCopySessionId(session) }) { Text("复制会话 ID") }
+            }
+        }
+    }
+}
+
 internal fun chatNoticeText(context: Context, notice: ChatNotice): String = when (notice) {
     ChatNotice.AttachmentsUploading -> context.getString(R.string.chat_notice_attachments_uploading)
     is ChatNotice.ResumeFailed -> notice.detail?.takeIf { it.isNotBlank() } ?: context.getString(R.string.chat_notice_resume_failed)
-    is ChatNotice.SendFailed -> notice.detail?.takeIf { it.isNotBlank() } ?: "发送消息失败，请点击消息下方重试"
+    is ChatNotice.SendFailed -> notice.detail?.takeIf { it.isNotBlank() } ?: "暂时无法确认发送结果，请先查看会话。"
     ChatNotice.QueuedEditKeptDraft -> context.getString(R.string.chat_notice_edit_kept_draft)
     ChatNotice.QueuedEditScheduleDropped -> context.getString(R.string.chat_notice_edit_schedule_dropped)
     ChatNotice.ScheduleAttachmentConflict -> context.getString(R.string.chat_notice_schedule_attachment_conflict)
     ChatNotice.QueuedAlreadyDelivered -> context.getString(R.string.chat_notice_already_delivered)
     ChatNotice.PermissionAlreadyHandled -> context.getString(R.string.chat_notice_request_already_handled)
+    ChatNotice.PermissionOnceOnly -> "当前助手只支持逐次授权，尚未提交。请核对后选择「允许一次」或「拒绝」。"
     ChatNotice.DeleteConflictActive -> context.getString(R.string.sessions_error_delete_active)
-    is ChatNotice.AbortFailed -> notice.detail ?: context.getString(R.string.chat_notice_abort_failed)
-    is ChatNotice.RenameFailed -> notice.detail ?: context.getString(R.string.chat_notice_rename_failed)
-    is ChatNotice.DeleteFailed -> notice.detail ?: context.getString(R.string.chat_notice_delete_failed)
+    is ChatNotice.AbortFailed -> "尚未确认任务是否已停止，请核对当前进度。"
+    is ChatNotice.RenameFailed -> context.getString(R.string.chat_notice_rename_failed)
+    is ChatNotice.DeleteFailed -> "尚未确认删除结果，请刷新工作台后核对。"
     is ChatNotice.ReopenFailed -> notice.detail ?: context.getString(R.string.sessions_reopen_failed_fallback)
-    is ChatNotice.CancelQueuedFailed -> notice.detail ?: context.getString(R.string.chat_notice_cancel_failed)
-    is ChatNotice.SteerFailed -> notice.detail ?: context.getString(R.string.chat_notice_steer_failed)
-    is ChatNotice.PermissionRequestFailed -> notice.detail ?: context.getString(R.string.chat_notice_request_failed)
-    is ChatNotice.ModelsLoadFailed -> notice.detail ?: context.getString(R.string.chat_notice_models_failed)
-    is ChatNotice.ReadStateFailed -> notice.detail ?: context.getString(R.string.chat_notice_read_state_failed)
-    is ChatNotice.ConfigUpdateFailed -> notice.detail ?: context.getString(R.string.chat_notice_config_failed)
-    is ChatNotice.BridgeUiMismatch -> notice.detail ?: "桌面窗口界面不匹配，已阻止发送以防误触，可一键转后台 CLI 继续聊"
-    is ChatNotice.AgyBridgeRelaunched -> notice.detail
-    is ChatNotice.AgyBridgeRelaunchFailed -> notice.detail ?: "远程重挂 Antigravity 调试端口失败，请在电脑端手动重启"
+    ChatNotice.NewWindowUnconfirmed -> "暂时无法确认是否已切换到新窗口。指令已保留，请先核对工作台。"
+    is ChatNotice.CancelQueuedFailed -> "未能确认取消结果，请先核对队列和最近消息。"
+    is ChatNotice.SteerFailed -> "未能确认插入结果，请先检查当前任务。"
+    is ChatNotice.PermissionRequestFailed -> if (notice.notSubmitted) {
+        "未能核对当前连接、目录和请求，尚未提交。请重新核对。"
+    } else "无法确认审批结果，请先核对最新请求。"
+    is ChatNotice.ModelsLoadFailed -> context.getString(R.string.chat_notice_models_failed)
+    is ChatNotice.ReadStateFailed -> context.getString(R.string.chat_notice_read_state_failed)
+    is ChatNotice.ConfigUpdateFailed -> context.getString(R.string.chat_notice_config_failed)
+    is ChatNotice.BridgeUiMismatch -> "无法确认电脑当前打开的对话，已阻止操作。"
+    is ChatNotice.AgyBridgeRelaunched -> "Antigravity 直连已恢复，草稿已保留。"
+    is ChatNotice.AgyBridgeRelaunchFailed -> "直连未恢复，请在电脑上检查 Antigravity。"
 }
 
 @Composable
@@ -475,14 +492,12 @@ internal fun ProjectFileReferenceDialog(
     onDismiss: () -> Unit,
     onSelectFile: (String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var items by remember { mutableStateOf<List<app.hapi.protocol.wire.FileSearchItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var query by remember(hub, sessionId) { mutableStateOf("") }
+    var items by remember(hub, sessionId, query) { mutableStateOf<List<app.hapi.protocol.wire.FileSearchItem>>(emptyList()) }
+    var loading by remember(hub, sessionId, query) { mutableStateOf(true) }
+    var error by remember(hub, sessionId, query) { mutableStateOf<String?>(null) }
 
-    androidx.compose.runtime.LaunchedEffect(sessionId, query) {
-        loading = true
-        error = null
+    androidx.compose.runtime.LaunchedEffect(hub, sessionId, query) {
         try {
             if (query.isNotEmpty()) kotlinx.coroutines.delay(150)
             val res = hub.session.api.searchSessionFiles(sessionId, query.trim(), limit = 40)
@@ -490,13 +505,12 @@ internal fun ProjectFileReferenceDialog(
                 items = res.files.orEmpty()
             } else {
                 items = emptyList()
-                error = res.error ?: "暂无法读取该项目文件列表"
+                error = "暂时无法获取项目文件，请核对电脑上的工作目录。"
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (err: Exception) {
-            items = emptyList()
-            error = err.message ?: "读取项目文件失败"
+        } catch (_: Exception) {
+            error = "读取项目文件失败，请检查电脑连接后重试。"
         } finally {
             loading = false
         }

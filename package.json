@@ -30,7 +30,10 @@
         "test:shared": "cd shared && bun run test",
         "clean-session": "bun run hub/scripts/cleanup-sessions.ts",
         "verify": "bun run scripts/verify-repo.ts",
+        "docs:check": "bun run scripts/verify-docs.ts",
         "verify:anyharness": "bun run scripts/verify-anyharness.ts",
+        "verify:emulator": "bun run scripts/verify-emulator.ts",
+        "verify:delivery": "bun run scripts/verify-delivery.ts",
         "deliver": "bun run scripts/deliver-local.ts",
         "deliver:hot": "bun run scripts/deliver-local.ts --hot"
     }

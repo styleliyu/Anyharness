@@ -276,6 +276,29 @@ class RoundSummaryDecodeTest {
         )
     }
 
+    @Test fun `Codex report provenance follows the exact counter object chosen by the decoder`() {
+        fun decode(info: String): UsageData? {
+            val raw = json("""{"type":"codex","data":{"type":"token_count","flavor":"codex","info":$info}}""")
+            return normalizeAgentRecord("usage", null, 1, raw, null)?.usage
+        }
+        val recent = """{"input_tokens":0,"output_tokens":10}"""
+        val cumulative = """{"inputTokens":1234,"outputTokens":500}"""
+        for (field in listOf("last", "lastTokenUsage", "last_token_usage")) {
+            val usage = decode("""{"total":$cumulative,"$field":$recent}""")
+            assertEquals(CodexUsageSource.LAST, usage?.codexSource)
+            assertEquals(0.0, usage?.inputTokens)
+            assertEquals(10.0, usage?.outputTokens)
+        }
+        for (field in listOf("total", "totalTokenUsage", "total_token_usage")) {
+            val usage = decode("""{"last":null,"$field":$cumulative}""")
+            assertEquals(CodexUsageSource.TOTAL, usage?.codexSource)
+            assertEquals(1234.0, usage?.inputTokens)
+        }
+        assertNull(decode(cumulative)?.codexSource)
+        assertEquals(500.0, decode(cumulative)?.outputTokens)
+        assertNull(decode("""{"last":{"input_tokens":5},"total":$cumulative}"""))
+    }
+
     @Test fun `codex token counts stamp provider, turn id and model`() {
         val message = normalizeAgentRecord("m1", null, 0, tokenCount("codex"), null)
         val event = assertIs<NormalizedMessage.Event>(message)

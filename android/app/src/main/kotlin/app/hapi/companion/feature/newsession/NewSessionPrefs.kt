@@ -22,12 +22,7 @@ data class NewSessionPrefsData(
     val lastMachineId: String? = null,
     /** Machine id → most-recent-first spawn directories (cap [NewSessionLogic.MAX_RECENT_PATHS]). */
     val recentPaths: Map<String, List<String>> = emptyMap(),
-    /**
-     * Machine id → agent flavor → remembered launch defaults (web
-     * `hapi:newSession:launchSettings:v1:<machine>:<agent>`). Saved as the form changes;
-     * stale shapes degrade field-by-field in
-     * [NewSessionLogic.resolvePreferredLaunchSettings], never crash.
-     */
+    /** Last successful full-form launch by computer and agent, independent of the current draft. */
     val launchSettings: Map<String, Map<String, PreferredLaunchSettings>> = emptyMap(),
 )
 
@@ -56,38 +51,65 @@ data class PreferredLaunchSettings(
 interface NewSessionPrefs {
     suspend fun readPrefs(): NewSessionPrefsData
     suspend fun writePrefs(data: NewSessionPrefsData)
+    suspend fun updatePrefs(change: (NewSessionPrefsData) -> NewSessionPrefsData): NewSessionPrefsData {
+        val updated = change(readPrefs())
+        writePrefs(updated)
+        return updated
+    }
 
     /** Null when no draft is stored (or it fails to decode). */
     suspend fun readDraft(): NewSessionForm?
     suspend fun writeDraft(draft: NewSessionForm)
     suspend fun clearDraft()
+    suspend fun hasUnassignedDraft(): Boolean = false
 }
 
 /**
- * DataStore-backed production impl. Both blobs are JSON under single string
- * keys in the app-wide `hapi_prefs` store; corrupt data degrades to defaults
- * (the roster storage sets the same precedent).
+ * The old app-wide entries have no trustworthy account information. Leave them
+ * intact without loading their paths, drafts or permission defaults into a new account.
  */
-class DataStoreNewSessionPrefs(
+internal class DataStoreNewSessionPrefs(
     private val dataStore: DataStore<Preferences>,
+    account: LaunchAccount,
+    private val isCurrent: () -> Boolean = { true },
 ) : NewSessionPrefs {
+    internal val prefsKey = stringPreferencesKey("new_session_prefs_v2:${account.key}")
+    private val draftKey = stringPreferencesKey("new_session_draft_v2:${account.key}")
+
+    override suspend fun hasUnassignedDraft(): Boolean = read(legacyDraftKey) != null
 
     override suspend fun readPrefs(): NewSessionPrefsData =
-        decode(read(PREFS_KEY), NewSessionPrefsData.serializer()) ?: NewSessionPrefsData()
+        decode(read(prefsKey), NewSessionPrefsData.serializer()) ?: NewSessionPrefsData()
 
     override suspend fun writePrefs(data: NewSessionPrefsData) {
-        dataStore.edit { it[PREFS_KEY] = HapiJson.encodeToString(NewSessionPrefsData.serializer(), data) }
+        dataStore.edit {
+            if (isCurrent()) it[prefsKey] = HapiJson.encodeToString(NewSessionPrefsData.serializer(), data)
+        }
+    }
+
+    // Another launch may have updated permissions while the current request was in flight.
+    override suspend fun updatePrefs(change: (NewSessionPrefsData) -> NewSessionPrefsData): NewSessionPrefsData {
+        val serializer = NewSessionPrefsData.serializer()
+        val result = dataStore.edit { values ->
+            if (isCurrent()) {
+                val latest = decode(values[prefsKey], serializer) ?: NewSessionPrefsData()
+                values[prefsKey] = HapiJson.encodeToString(serializer, change(latest))
+            }
+        }
+        return decode(result[prefsKey], serializer) ?: NewSessionPrefsData()
     }
 
     override suspend fun readDraft(): NewSessionForm? =
-        decode(read(DRAFT_KEY), NewSessionForm.serializer())
+        decode(read(draftKey), NewSessionForm.serializer())
 
     override suspend fun writeDraft(draft: NewSessionForm) {
-        dataStore.edit { it[DRAFT_KEY] = HapiJson.encodeToString(NewSessionForm.serializer(), draft) }
+        dataStore.edit {
+            if (isCurrent()) it[draftKey] = HapiJson.encodeToString(NewSessionForm.serializer(), draft)
+        }
     }
 
     override suspend fun clearDraft() {
-        dataStore.edit { it.remove(DRAFT_KEY) }
+        dataStore.edit { if (isCurrent()) it.remove(draftKey) }
     }
 
     private suspend fun read(key: Preferences.Key<String>): String? =
@@ -105,7 +127,6 @@ class DataStoreNewSessionPrefs(
     }
 
     companion object {
-        val PREFS_KEY: Preferences.Key<String> = stringPreferencesKey("new_session_prefs")
-        val DRAFT_KEY: Preferences.Key<String> = stringPreferencesKey("new_session_draft")
+        private val legacyDraftKey = stringPreferencesKey("new_session_draft")
     }
 }

@@ -1,0 +1,234 @@
+{
+    "fixtureVersion": 1,
+    "legacySummary": {
+        "active": true,
+        "activeAt": 2000,
+        "agentStateVersion": 0,
+        "backgroundTaskCount": 0,
+        "createdAt": 1000,
+        "effort": "low",
+        "futureScheduledMessageCount": 0,
+        "globalPinned": false,
+        "hasConversationContent": true,
+        "id": "fixture-service-tier",
+        "metadata": {
+            "flavor": "codex",
+            "name": "Session settings",
+            "path": "/fixture/project"
+        },
+        "metadataVersion": 1,
+        "model": "fixture-model",
+        "modelReasoningEffort": "high",
+        "nextScheduledAt": null,
+        "pendingRequestKinds": [],
+        "pendingRequests": [],
+        "pendingRequestsCount": 0,
+        "pinned": false,
+        "thinking": false,
+        "todoProgress": null,
+        "todosUpdatedAt": 0,
+        "updatedAt": 2000
+    },
+    "name": "service-tier",
+    "session": {
+        "active": true,
+        "activeAt": 2000,
+        "agentState": null,
+        "agentStateVersion": 0,
+        "backgroundTaskCount": 0,
+        "createdAt": 1000,
+        "effort": "low",
+        "globalPinned": false,
+        "hasConversationContent": true,
+        "id": "fixture-service-tier",
+        "metadata": {
+            "flavor": "codex",
+            "host": "fixture-host",
+            "name": "Session settings",
+            "path": "/fixture/project"
+        },
+        "metadataVersion": 1,
+        "model": "fixture-model",
+        "modelReasoningEffort": "high",
+        "namespace": "fixture",
+        "pinned": false,
+        "seq": 0,
+        "serviceTier": "fast",
+        "thinking": false,
+        "thinkingAt": 0,
+        "todosUpdatedAt": 0,
+        "updatedAt": 2000
+    },
+    "summary": {
+        "active": true,
+        "activeAt": 2000,
+        "agentStateVersion": 0,
+        "backgroundTaskCount": 0,
+        "createdAt": 1000,
+        "effort": "low",
+        "futureScheduledMessageCount": 0,
+        "globalPinned": false,
+        "hasConversationContent": true,
+        "id": "fixture-service-tier",
+        "metadata": {
+            "flavor": "codex",
+            "name": "Session settings",
+            "path": "/fixture/project"
+        },
+        "metadataVersion": 1,
+        "model": "fixture-model",
+        "modelReasoningEffort": "high",
+        "nextScheduledAt": null,
+        "pendingRequestKinds": [],
+        "pendingRequests": [],
+        "pendingRequestsCount": 0,
+        "pinned": false,
+        "serviceTier": "fast",
+        "thinking": false,
+        "todoProgress": null,
+        "todosUpdatedAt": 0,
+        "updatedAt": 2000
+    },
+    "updates": [
+        {
+            "expectedSummary": {
+                "active": true,
+                "activeAt": 2000,
+                "agentStateVersion": 0,
+                "backgroundTaskCount": 0,
+                "createdAt": 1000,
+                "effort": "low",
+                "futureScheduledMessageCount": 0,
+                "globalPinned": false,
+                "hasConversationContent": true,
+                "id": "fixture-service-tier",
+                "metadata": {
+                    "flavor": "codex",
+                    "name": "Session settings",
+                    "path": "/fixture/project"
+                },
+                "metadataVersion": 1,
+                "model": "fixture-model",
+                "modelReasoningEffort": "xhigh",
+                "nextScheduledAt": null,
+                "pendingRequestKinds": [],
+                "pendingRequests": [],
+                "pendingRequestsCount": 0,
+                "pinned": false,
+                "serviceTier": "fast",
+                "thinking": false,
+                "todoProgress": null,
+                "todosUpdatedAt": 0,
+                "updatedAt": 2000
+            },
+            "patch": {
+                "modelReasoningEffort": "xhigh"
+            }
+        },
+        {
+            "expectedSummary": {
+                "active": true,
+                "activeAt": 2000,
+                "agentStateVersion": 0,
+                "backgroundTaskCount": 0,
+                "createdAt": 1000,
+                "effort": "low",
+                "futureScheduledMessageCount": 0,
+                "globalPinned": false,
+                "hasConversationContent": true,
+                "id": "fixture-service-tier",
+                "metadata": {
+                    "flavor": "codex",
+                    "name": "Session settings",
+                    "path": "/fixture/project"
+                },
+                "metadataVersion": 1,
+                "model": "fixture-model",
+                "modelReasoningEffort": "xhigh",
+                "nextScheduledAt": null,
+                "pendingRequestKinds": [],
+                "pendingRequests": [],
+                "pendingRequestsCount": 0,
+                "pinned": false,
+                "serviceTier": "standard",
+                "thinking": false,
+                "todoProgress": null,
+                "todosUpdatedAt": 0,
+                "updatedAt": 2000
+            },
+            "patch": {
+                "serviceTier": "standard"
+            }
+        },
+        {
+            "expectedSummary": {
+                "active": true,
+                "activeAt": 2000,
+                "agentStateVersion": 0,
+                "backgroundTaskCount": 0,
+                "createdAt": 1000,
+                "effort": "low",
+                "futureScheduledMessageCount": 0,
+                "globalPinned": false,
+                "hasConversationContent": true,
+                "id": "fixture-service-tier",
+                "metadata": {
+                    "flavor": "codex",
+                    "name": "Session settings",
+                    "path": "/fixture/project"
+                },
+                "metadataVersion": 1,
+                "model": "fixture-model",
+                "modelReasoningEffort": "xhigh",
+                "nextScheduledAt": null,
+                "pendingRequestKinds": [],
+                "pendingRequests": [],
+                "pendingRequestsCount": 0,
+                "pinned": false,
+                "serviceTier": null,
+                "thinking": false,
+                "todoProgress": null,
+                "todosUpdatedAt": 0,
+                "updatedAt": 2000
+            },
+            "patch": {
+                "serviceTier": null
+            }
+        },
+        {
+            "expectedSummary": {
+                "active": true,
+                "activeAt": 2000,
+                "agentStateVersion": 0,
+                "backgroundTaskCount": 0,
+                "createdAt": 1000,
+                "effort": "low",
+                "futureScheduledMessageCount": 0,
+                "globalPinned": false,
+                "hasConversationContent": true,
+                "id": "fixture-service-tier",
+                "metadata": {
+                    "flavor": "codex",
+                    "name": "Session settings",
+                    "path": "/fixture/project"
+                },
+                "metadataVersion": 1,
+                "model": "fixture-model",
+                "modelReasoningEffort": "xhigh",
+                "nextScheduledAt": null,
+                "pendingRequestKinds": [],
+                "pendingRequests": [],
+                "pendingRequestsCount": 0,
+                "pinned": false,
+                "serviceTier": "custom-preview",
+                "thinking": false,
+                "todoProgress": null,
+                "todosUpdatedAt": 0,
+                "updatedAt": 2000
+            },
+            "patch": {
+                "serviceTier": "custom-preview"
+            }
+        }
+    ]
+}

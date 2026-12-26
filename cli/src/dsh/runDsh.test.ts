@@ -7,6 +7,7 @@ const harness = vi.hoisted(() => {
         keepAlive: vi.fn(),
         emitMessagesConsumed: vi.fn(),
         updateMetadata: vi.fn(),
+        flushMetadata: vi.fn(async () => true),
         onUserMessage: vi.fn(),
         onReconnect: vi.fn(),
         setQueueRuntime: vi.fn(),
@@ -40,6 +41,7 @@ const harness = vi.hoisted(() => {
         registerKillSessionHandler: vi.fn(),
         registerSessionConfigRpc: vi.fn(),
         launcherLaunch: vi.fn(async () => {}),
+        launcherConfigure: vi.fn(async (applied: unknown) => ({ status: 'applied', applied })),
         launcherConstructor: vi.fn()
     }
 })
@@ -68,6 +70,7 @@ vi.mock('@/ui/logger', () => ({
 vi.mock('./dshRemoteLauncher', () => ({
     DshRemoteLauncher: class {
         queueControl = { runtimeId: 'runtime', pause() {} }
+        configure = harness.launcherConfigure
         constructor(...args: unknown[]) {
             harness.launcherConstructor(...args)
         }
@@ -87,6 +90,9 @@ describe('runDsh', () => {
         harness.session.rpcHandlerManager.registerHandler.mockClear()
         harness.session.onUserMessage.mockClear()
         harness.session.sendSessionEvent.mockClear()
+        harness.session.updateMetadata.mockClear()
+        harness.session.flushMetadata.mockClear()
+        harness.lifecycle.markCrash.mockClear()
         harness.lifecycleOptions.stopKeepAlive = undefined
         harness.lifecycleOptions.onBeforeClose = undefined
         harness.bootstrapExistingSession.mockReset()
@@ -96,6 +102,7 @@ describe('runDsh', () => {
         harness.registerKillSessionHandler.mockClear()
         harness.registerSessionConfigRpc.mockClear()
         harness.launcherLaunch.mockReset()
+        harness.launcherConfigure.mockClear()
         harness.launcherConstructor.mockClear()
         harness.bootstrapExistingSession.mockResolvedValue({
             api: {},
@@ -105,6 +112,44 @@ describe('runDsh', () => {
                 metadata: { dshSessionId: 'dsh-session-1' }
             }
         })
+    })
+
+    async function getConfigHandler() {
+        await runDsh({ existingSessionId: 'hapi-session-dsh', workingDirectory: '/tmp/project', model: 'initial', effort: '1' })
+        expect(harness.lifecycle.markCrash).not.toHaveBeenCalled()
+        const [, configure] = harness.session.rpcHandlerManager.registerHandler.mock.calls
+            .find(([method]) => method === RPC_METHODS.SetSessionConfig)!
+        harness.session.updateMetadata.mockClear()
+        return configure as (request: unknown) => Promise<unknown>
+    }
+
+    it.each([
+        { permissionMode: 'plan' },
+        { permissionMode: 'auto' },
+        { permissionMode: 'default' },
+        { executionMode: 'plan' },
+        { sandbox: true },
+        { permissionMode: 'plan', model: 'other', effort: '2' }
+    ])('rejects unsupported settings without changing the model or session metadata (%j)', async request => {
+        const configure = await getConfigHandler()
+        await expect(configure(request)).rejects.toThrow('DSH 暂不支持切换工具权限、执行模式或沙盒')
+        expect(harness.launcherConfigure).not.toHaveBeenCalled()
+        expect(harness.session.updateMetadata).not.toHaveBeenCalled()
+        expect(harness.session.flushMetadata).not.toHaveBeenCalled()
+    })
+
+    it('still applies model and effort independently after an unsupported request', async () => {
+        const configure = await getConfigHandler()
+        await expect(configure({ permissionMode: 'plan' })).rejects.toThrow('逐次确认')
+        await expect(configure({ model: 'other' })).resolves.toEqual({
+            status: 'applied', applied: { model: 'other' }
+        })
+        await expect(configure({ effort: '2' })).resolves.toEqual({
+            status: 'applied', applied: { model: 'other', effort: '2' }
+        })
+        expect(harness.session.flushMetadata).toHaveBeenCalledTimes(2)
+        const [update] = harness.session.updateMetadata.mock.calls[1]
+        expect(update({})).toEqual({ dshDesiredConfiguration: { model: 'other', effort: '2' } })
     })
 
     it('restores held input with its original three-state model instead of the current preference', async () => {
